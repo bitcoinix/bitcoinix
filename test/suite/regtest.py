@@ -75,6 +75,13 @@ def test_trustedcoin():
         machine.wait_until_succeeds(log_has_string("clightning", str))
 
     expect_clightning_log(r"plugin-trustedcoin\b.*?\bbitcoind RPC working")
+    # The startup line names the RPC user but must not show the password
+    expect_clightning_log(r"plugin-trustedcoin\b.*?\bbitcoind RPC settings: .*password: <redacted>")
+    status, _ = machine.execute(
+        "journalctl -b --output=cat -u clightning | "
+        "grep -Ff /secrets/bitcoin-rpcpassword-clightning >/dev/null"
+    )
+    assert status == 1, f"Expected no RPC password in the clightning journal (grep exited {status})"
     if "regtest" in enabled_tests:
         num_blocks = test_data["num_blocks"]
         expect_clightning_log(rf"plugin-trustedcoin\b.*?\breturning block {num_blocks}")
