@@ -52,6 +52,13 @@ let self = {
 
     trustedcoin = pkgs.trustedcoin.overrideAttrs (old: {
       patches = (old.patches or []) ++ [
+        # Redact the bitcoind RPC password in the startup log.
+        # https://github.com/nbd-wtf/trustedcoin/pull/43
+        (pkgs.fetchpatch {
+          url = "https://github.com/nbd-wtf/trustedcoin/commit/e0b3c10f031b6a9b5267dee92c473e75ef9d9a42.patch";
+          hash = "sha256-GlEe4jD6oViqB9C2rl45kBiYStvP8dWpMAq+uVDWh/M=";
+        })
+
         # Fix getchaininfo initialization races and reporting height 0 without a source.
         # https://github.com/nbd-wtf/trustedcoin/pull/44
         (pkgs.fetchpatch {
