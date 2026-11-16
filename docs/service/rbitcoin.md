@@ -43,6 +43,9 @@ Things to know before enabling it:
   rbitcoin restarts, sees the addresses looked up in the explorer and can
   answer with forged data. Enable it when other users have accounts on the
   host.
+- **Esplora.** `services.rbitcoin.esplora.enable` serves the Esplora REST API
+  on port 3002 (rbitcoin's own default, 3000, is RTL's). Like Electrum, it has
+  no authentication.
 - **RPC.** With `services.rbitcoin.rpc.enable`, rbitcoin serves a Bitcoin Core
   compatible JSON-RPC subset over TCP. When rbitcoin opens the RPC port
   depends on its address index. On a fresh node, until the index is built
