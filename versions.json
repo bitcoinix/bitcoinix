@@ -103,6 +103,10 @@
     "channel": "unstable",
     "version": "0.10.0"
   },
+  "rbitcoin-space": {
+    "channel": "local",
+    "version": "0.2.0"
+  },
   "rtl": {
     "channel": "unstable",
     "version": "0.15.17"
