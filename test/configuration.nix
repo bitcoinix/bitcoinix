@@ -215,6 +215,21 @@ let
     services.bitcoind.enable = true;
     nix-bitcoin.netns-isolation.enable = true;
   };
+  # Ids that disabled module entries have, given to enabled entries
+  disabledEntryIds = [
+    # electrs's and fulcrum's
+    { bitcoind = 16; custom = 31; }
+  ];
+  # Enabled entries that share an id, and the shared ids in the error
+  sharedIdCases = [
+    {
+      module = {
+        services.electrs.enable = true;
+        nix-bitcoin.netns-isolation.services.electrs.id = lib.mkForce 12;
+      };
+      shared = "12 (bitcoind, electrs)";
+    }
+  ];
   # Whether netns-isolation rejects a node that forwards for other networks
   netnsRejectsForwarding = module: lib.any (lib.hasInfix "so this node forwards traffic for other networks")
     (failedAssertions (evaluate { imports = [ netnsBitcoind module ]; }));
@@ -1996,6 +2011,40 @@ let
         }
       ];
       expected = [ [ true ] [ true ] [ true ] ];
+    };
+    # Every entry the modules define, enabled or not, has its own id. The
+    # assertion only checks enabled entries, so this checks all of them.
+    testNetnsIdsAreUnique = let
+      inherit (netns.nix-bitcoin.netns-isolation) services;
+    in {
+      expr = lib.filterAttrs (_: names: lib.length names > 1)
+        (lib.groupBy (name: toString services.${name}.id) (lib.attrNames services));
+      expected = {};
+    };
+    # A node whose own entries have the ids of disabled module entries, as
+    # existing nodes may when a new service takes an id, still evaluates
+    testNetnsAllowsIdsOfDisabledEntries = let
+      withIds = ids: failedAssertions (evaluate {
+        imports = [ netnsBitcoind ];
+        options.services.custom.enable = lib.mkEnableOption "a custom service";
+        config = {
+          services.custom.enable = true;
+          nix-bitcoin.netns-isolation.services = {
+            bitcoind.id = lib.mkForce ids.bitcoind;
+            custom.id = ids.custom;
+          };
+        };
+      });
+    in {
+      expr = map withIds disabledEntryIds;
+      expected = map (_: []) disabledEntryIds;
+    };
+    testNetnsRejectsSharedIds = let
+      sharedIds = module: builtins.filter (lib.hasInfix "must have unique ids")
+        (failedAssertions (evaluate { imports = [ netnsBitcoind module ]; }));
+    in {
+      expr = map (c: sharedIds c.module) sharedIdCases;
+      expected = map (c: [ "`nix-bitcoin.netns-isolation.services` entries must have unique ids. Shared ids: ${c.shared}. Give each entry its own `id`." ]) sharedIdCases;
     };
     testNetnsRejectsDeclaredForwarding = {
       expr = map netnsRejectsForwarding [
