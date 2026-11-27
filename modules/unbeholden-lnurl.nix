@@ -53,7 +53,7 @@ let
           outbound_proxy = mkOption {
             type = with types; nullOr str;
             default = null;
-            description = "SOCKS5 proxy for ntfy notifications and Nostr publishing.";
+            description = "SOCKS5 proxy for notifications, webhooks, Nostr publishing and Lightning Address lookups.";
           };
           verify_key_file = mkOption {
             type = types.str;
@@ -98,6 +98,23 @@ let
               the token stays out of the Nix store.
             '';
           };
+          notifications.webhooks = mkOption {
+            type = with types; attrsOf (attrsOf yaml.type);
+            default = {};
+            description = ''
+              Signed webhook endpoints by name. Set `secret_file` instead of `secret`, so
+              that the signing key stays out of the Nix store.
+            '';
+          };
+          payments.clients = mkOption {
+            type = with types; attrsOf (attrsOf yaml.type);
+            default = {};
+            description = ''
+              Payments API clients by name. Each client can pay from the node's Lightning
+              balance. Set `token_file` instead of `token`, so that the token stays out of
+              the Nix store.
+            '';
+          };
           nostr = mkOption {
             type = types.nullOr (types.submodule {
               freeformType = yaml.type;
@@ -135,7 +152,9 @@ let
   isLnd = cfg.backend == "lnd";
   receiving = cfg.settings.addresses != {};
   withdraw = cfg.settings.withdraw != [];
-  subscribing = cfg.settings.notifications.ntfy != null || cfg.settings.nostr != null;
+  paying = withdraw || cfg.settings.payments.clients != {};
+  notifies = cfg.settings.notifications.ntfy != null || cfg.settings.notifications.webhooks != {};
+  subscribing = notifies || cfg.settings.nostr != null;
   generateWithdrawSecret = cfg.settings.withdraw_secret_file != null;
 
   runeFile = "${cfg.dataDir}/cln-rune";
@@ -173,11 +192,15 @@ let
       "/lnrpc.Lightning/ListInvoices"
       "/lnrpc.Lightning/SubscribeInvoices"
     ]
-    ++ optionals withdraw [ "/routerrpc.Router/SendPaymentV2" "/lnrpc.Lightning/GetInfo" ];
+    ++ optionals paying [
+      "/routerrpc.Router/SendPaymentV2"
+      "/routerrpc.Router/TrackPaymentV2"
+      "/lnrpc.Lightning/GetInfo"
+    ];
   clnMethods = optional receiving "invoice"
     ++ optional (receiving || subscribing) "listinvoices"
     ++ optional subscribing "waitanyinvoice"
-    ++ optionals withdraw [ "pay" "listpays" "getinfo" ];
+    ++ optionals paying [ "pay" "listpays" "getinfo" ];
   runeRestrictions = builtins.toJSON [ (map (method: "method=${method}") clnMethods) ];
 
   # clightning has no IDs of our own for runes. So it records the rune it
@@ -257,8 +280,8 @@ in {
     systemd.services.clightning.postStart = mkAfter revokeRecordedRune;
   }) (mkIf cfg.enable {
     assertions = [ {
-      assertion = receiving || withdraw || subscribing;
-      message = "services.unbeholden-lnurl requires addresses, withdraw vouchers, notifications or nostr in its settings.";
+      assertion = receiving || paying || subscribing;
+      message = "services.unbeholden-lnurl requires addresses, withdraw vouchers, payments clients, notifications or nostr in its settings.";
     } ];
 
     services.lnd = mkIf isLnd {

@@ -773,6 +773,45 @@ let
         "/lnrpc.Lightning/SubscribeInvoices"
       ];
     };
+    testLnurlPaymentsPermissions = {
+      expr = builtins.fromJSON ("[" + (evaluate {
+        services.unbeholden-lnurl = {
+          enable = true;
+          settings.payments.clients.shop.token_file = "/run/shop";
+        };
+      }).services.lnd.macaroons.unbeholden-lnurl.permissions + "]");
+      expected = map (action: { entity = "uri"; inherit action; }) [
+        "/routerrpc.Router/SendPaymentV2"
+        "/routerrpc.Router/TrackPaymentV2"
+        "/lnrpc.Lightning/GetInfo"
+      ];
+    };
+    testLnurlWebhooksOnlyPermissions = let
+      config = evaluate {
+        services.unbeholden-lnurl = {
+          enable = true;
+          settings.notifications.webhooks.hook = {
+            url = "https://example.com/hook";
+            events = [ "payment.received" ];
+            secret_file = "/run/hook";
+          };
+        };
+      };
+    in {
+      expr = {
+        assertions = failedAssertions config;
+        permissions = builtins.fromJSON
+          ("[" + config.services.lnd.macaroons.unbeholden-lnurl.permissions + "]");
+      };
+      expected = {
+        assertions = [];
+        permissions = map (action: { entity = "uri"; inherit action; }) [
+          "/lnrpc.Lightning/LookupInvoice"
+          "/lnrpc.Lightning/ListInvoices"
+          "/lnrpc.Lightning/SubscribeInvoices"
+        ];
+      };
+    };
     testLnurlRevokesUnusedRune = {
       expr = lib.mapAttrs (_: config: lib.hasInfix "unbeholden-lnurl-rune"
         config.systemd.services.clightning.postStart) {
@@ -792,7 +831,7 @@ let
       expected = { enforce = true; proxy = "socks5://127.0.0.1:9050"; };
     };
     testLnurlRequiresFeature = {
-      expr = builtins.elem "services.unbeholden-lnurl requires addresses, withdraw vouchers, notifications or nostr in its settings."
+      expr = builtins.elem "services.unbeholden-lnurl requires addresses, withdraw vouchers, payments clients, notifications or nostr in its settings."
         (failedAssertions (evaluate { services.unbeholden-lnurl.enable = true; }));
       expected = true;
     };
@@ -1102,6 +1141,19 @@ let
         {}
       ];
       expected = [ false false true true ];
+    };
+    # Before 0.2.1, Unbeholden LNURL titled voucher payouts "Voucher claimed" in ntfy
+    testVersioningLnurlVoucherNtfy = let
+      lnurl = settings: { services.unbeholden-lnurl = { enable = true; inherit settings; }; };
+      ntfy.notifications.ntfy = { url = "https://ntfy.sh"; topic = "test"; };
+      withdraw.withdraw = [ { id = "tip"; domain = "example.com"; description = "Tip"; amount = 1000; } ];
+    in {
+      expr = map (hasNotice "titles the ntfy message for a voucher payout") [
+        (lnurl (ntfy // withdraw))
+        (lnurl ntfy)
+        (lnurl withdraw)
+      ];
+      expected = [ true false false ];
     };
     # Before 0.2.1, group bitcoin could write the bitcoind data dir
     testVersioningBitcoindDataDir = {

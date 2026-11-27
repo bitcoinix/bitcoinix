@@ -4,13 +4,13 @@
 }:
 buildGo126Module rec {
   pname = "unbeholden-lnurl";
-  version = "0.4.0";
+  version = "0.7.0";
 
   src = fetchFromGitHub {
     owner = "unbeholdendev";
     repo = "unbeholden-lnurl";
     tag = "v${version}";
-    hash = "sha256-kYQXhBUweOSuQbOgB2A8f+e1qI8gtp6E2C8LwJggFGE=";
+    hash = "sha256-grEVN0Mq0UY2XhPJrvUnkjjpkCmg0q+8KtbpleO4iPM=";
   };
 
   vendorHash = "sha256-KpeTQidAXnCdpaMCRTIk5TubovDGqRhhtcW/RjBJr1Q=";

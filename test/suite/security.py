@@ -764,24 +764,13 @@ def test_rtl_permissions():
         status, output = machine.execute(f"{lncli} --macaroonpath {macaroon} bakemacaroon info:read 2>&1")
         assert status != 0 and "permission denied" in output, (status, output)
 
-        def has_permissions(rpc):
-            # lnd checks the macaroon for the RPC's permissions. The admin macaroon
-            # authenticates the check.
-            body = (f"base64 -w0 {macaroon} | jq -Rs --arg rpc {rpc} "
-                    "'{macaroon: ., fullMethod: $rpc, check_default_perms_from_full_method: true}'")
-            curl = ("curl -sS --max-time 30 --cacert /secrets/lnd-cert "
-                    "-H @<(printf 'Grpc-Metadata-macaroon: %s\\n' "
-                    f"\"$(xxd -ps -c 99999 {lnd['networkDir']}/admin.macaroon)\") --data-binary @- "
-                    f"https://{ip('lnd')}:{lnd['restPort']}/v1/macaroon/checkpermissions")
-            return succeed_json(f"{body} | runuser -u {lnd['user']} -- bash -c {shlex.quote(curl)}")
-
         for rpc in rpcs:
-            response = has_permissions(rpc)
+            response = lnd_check_permissions(lnd, macaroon, rpc)
             assert response.get("valid") is True, (rpc, response)
         # lnd answers an unknown RPC with another error
         for rpc in ("/lnrpc.Lightning/BakeMacaroon", "/lnrpc.Lightning/StopDaemon",
                     "/lnrpc.Lightning/DeleteAllPayments", "/signrpc.Signer/SignOutputRaw"):
-            response = has_permissions(rpc)
+            response = lnd_check_permissions(lnd, macaroon, rpc)
             assert response.get("message") == "permission denied", (rpc, response)
         succeed(f"rm {macaroon}")
 

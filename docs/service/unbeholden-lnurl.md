@@ -30,14 +30,17 @@ addresses or CIDRs if it forwards `X-Forwarded-Host` or `X-Forwarded-For`.
 With namespace isolation, use the service's namespace address as the proxy target.
 Onion domains can use HTTP through `nix-bitcoin.onionServices.unbeholden-lnurl.enable`.
 
-`settings.withdraw` defines vouchers, `settings.notifications.ntfy` enables payment
-notifications, and `settings.nostr = {};` enables zap receipts. Amounts are in
+`settings.withdraw` defines vouchers, `settings.payments.clients` the clients of the
+payments API, `settings.notifications.ntfy` and `settings.notifications.webhooks` payment
+notifications, and `settings.nostr = {};` zap receipts. Amounts are in
 millisatoshis. `settings` takes the keys of the
 [example config](https://github.com/unbeholdendev/unbeholden-lnurl/blob/main/config.example.yaml),
 except `listen`, `state_dir` and the node connection, which the module sets.
 
-The config is world-readable in the Nix store. Store an ntfy token in a runtime file
-and set `settings.notifications.ntfy.token_file` to its path. On a public ntfy server,
+The config is world-readable in the Nix store. Store ntfy and payments API tokens and
+webhook signing keys in runtime files readable by the `unbeholden-lnurl` user, and set
+their `token_file` or `secret_file` to the path. The module doesn't generate these,
+since the receiving service or client needs the same value. On a public ntfy server,
 anyone who knows the topic can read the notifications, so choose a topic that is hard
 to guess or protect it with a token. The module generates persistent verification,
 voucher and Nostr keys through Bitcoinix secrets. Setting `settings.withdraw_secret`
@@ -51,14 +54,17 @@ secret changes its URLs; changing the verification key invalidates old verify UR
 Treat voucher URLs as bearer secrets. A restored backup restores the voucher secret
 but not the claims made since the backup, so those vouchers can be claimed again.
 
-With vouchers, the service can pay any invoice from the node's Lightning balance
-(LND `SendPaymentV2`, Core Lightning `pay`). Only the service itself enforces the
-voucher amounts.
+With vouchers or payments clients, the service can pay any invoice from the node's
+Lightning balance (LND `SendPaymentV2`, Core Lightning `pay`). Only the service itself
+enforces the voucher amounts and the clients' limits. The payments API runs on the same
+listener: don't route `/payments` through a public reverse proxy.
 
 Rate limits apply per client address. Behind the onion service every client comes
 from Tor's address, so they all share one limit, and one client can use it up.
 
-Set `services.unbeholden-lnurl.tor.proxy = true;` to send notifications and Nostr
-publishing through Tor. The local node connection stays direct. Zap receipts go to
-relays that the payer chooses, so without the proxy anyone who pays a zap learns the
-node's IP address, even when the Lightning Address is published only as an onion.
+Set `services.unbeholden-lnurl.tor.proxy = true;` to send notifications, webhooks, Nostr
+publishing and the payments API's Lightning Address lookups through Tor. Without the
+proxy, the service can't pay onion Lightning Addresses. The local node connection stays
+direct. Zap receipts go to relays that the payer chooses, so without the proxy anyone who
+pays a zap learns the node's IP address, even when the Lightning Address is published
+only as an onion.

@@ -84,6 +84,17 @@ def wait_for_lnd_server():
     else:
         machine.wait_until_succeeds("runuser -u operator -- lncli getinfo")
 
+def lnd_check_permissions(lnd, macaroon, rpc):
+    """lnd checks the macaroon for the RPC's permissions. The admin macaroon
+    authenticates the check."""
+    body = (f"base64 -w0 {macaroon} | jq -Rs --arg rpc {rpc} "
+            "'{macaroon: ., fullMethod: $rpc, check_default_perms_from_full_method: true}'")
+    curl = ("curl -sS --max-time 30 --cacert /secrets/lnd-cert "
+            "-H @<(printf 'Grpc-Metadata-macaroon: %s\\n' "
+            f"\"$(xxd -ps -c 99999 {lnd['networkDir']}/admin.macaroon)\") --data-binary @- "
+            f"https://{ip('lnd')}:{lnd['restPort']}/v1/macaroon/checkpermissions")
+    return succeed_json(f"{body} | runuser -u {lnd['user']} -- bash -c {shlex.quote(curl)}")
+
 def wait_for_open_port(address, port):
     def is_port_open(_):
         status, _ = machine.execute(f"nc -z {address} {port}")

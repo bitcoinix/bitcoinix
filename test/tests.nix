@@ -51,6 +51,8 @@ let
         # Needed to trace the commands run by secret generation
         (mkIfTest "secrets-no-argv" [ strace ])
         # Talks to the Electrum relay
+        # Checks the permissions of Unbeholden LNURL's macaroon
+        (mkIfTest "unbeholden-lnurl" [ curl xxd ])
         (mkIfTest "unbeholden-wallet" [ websocat ])
         # Check that initialization guards reject ACL write access.
         (mkIfTest "cdk-mintd" [ acl ])
@@ -277,9 +279,16 @@ let
       };
 
       tests.unbeholden-lnurl = cfg.unbeholden-lnurl.enable;
-      test.data.unbeholden-lnurl = {
+      test.data.unbeholden-lnurl = let
+        settings = cfg.unbeholden-lnurl.settings;
+      in {
         inherit (cfg.unbeholden-lnurl) port backend dataDir;
         clnDataDir = cfg.clightning.dataDir;
+        lnd = { inherit (cfg.lnd) networkDir user restPort; };
+        receives = settings.addresses != {};
+        pays = settings.withdraw != [] || settings.payments.clients != {};
+        notifies = settings.notifications.ntfy != null
+          || settings.notifications.webhooks != {} || settings.nostr != null;
       };
 
       tests.unbeholden-wallet = cfg.unbeholden-wallet.enable;
@@ -908,11 +917,32 @@ let
           min_sendable = 1000;
           max_sendable = 1000000;
         };
+        settings.payments.clients.test.token = "0123456789abcdef0123456789abcdef";
       };
     };
 
     unbeholden-lnurl-cln = {
       imports = [ scenarios.unbeholden-lnurl-lnd ];
+      services.unbeholden-lnurl.backend = lib.mkForce "clightning";
+    };
+
+    # Only notifications: the service opens no HTTP listener
+    unbeholden-lnurl-webhooks-lnd = {
+      imports = [ scenarios.unbeholden-lnurl-lnd ];
+      services.unbeholden-lnurl.settings = {
+        addresses = lib.mkForce {};
+        payments.clients = lib.mkForce {};
+        notifications.webhooks.test = {
+          url = "https://127.0.0.1/hook";
+          events = [ "payment.received" ];
+          # Split, so that secret scanners don't take this test key for a Stripe secret
+          secret = "whsec_" + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+        };
+      };
+    };
+
+    unbeholden-lnurl-webhooks-cln = {
+      imports = [ scenarios.unbeholden-lnurl-webhooks-lnd ];
       services.unbeholden-lnurl.backend = lib.mkForce "clightning";
     };
 

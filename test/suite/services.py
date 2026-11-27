@@ -826,10 +826,67 @@ def test_secure_node():
     assert_running("onion-addresses")
 
 
+# The RPCs that Unbeholden LNURL calls for each feature
+LNURL_LND_RPCS = {
+    "receives": ["/lnrpc.Lightning/AddInvoice"],
+    "receives_or_notifies": [f"/lnrpc.Lightning/{rpc}" for rpc in (
+        "LookupInvoice", "ListInvoices", "SubscribeInvoices")],
+    "pays": ["/routerrpc.Router/SendPaymentV2", "/routerrpc.Router/TrackPaymentV2",
+             "/lnrpc.Lightning/GetInfo"],
+}
+LNURL_CLN_METHODS = {
+    "receives": ["invoice"],
+    "receives_or_notifies": ["listinvoices"],
+    "notifies": ["waitanyinvoice"],
+    "pays": ["pay", "listpays", "getinfo"],
+}
+
+
+def check_unbeholden_lnurl_credential(data):
+    features = {
+        "receives": data["receives"],
+        "notifies": data["notifies"],
+        "pays": data["pays"],
+        "receives_or_notifies": data["receives"] or data["notifies"],
+    }
+    if data["backend"] == "lnd":
+        table, unused = LNURL_LND_RPCS, "/lnrpc.Lightning/WalletBalance"
+    else:
+        table, unused = LNURL_CLN_METHODS, "listfunds"
+    expected = {m for feature, methods in table.items() if features[feature] for m in methods}
+    # Methods of the features that are off, and one that no feature uses
+    refused = {m for methods in table.values() for m in methods} - expected | {unused}
+    if data["backend"] == "lnd":
+        macaroon = "/run/lnd/unbeholden-lnurl.macaroon"
+        for rpc in expected:
+            response = lnd_check_permissions(data["lnd"], macaroon, rpc)
+            assert response.get("valid") is True, (rpc, response)
+        for rpc in refused:
+            response = lnd_check_permissions(data["lnd"], macaroon, rpc)
+            assert response.get("message") == "permission denied", (rpc, response)
+    else:
+        rune = shlex.quote(succeed(f"cat {data['dataDir']}/cln-rune").strip())
+        for method in expected:
+            succeed(f"lightning-cli -k checkrune rune={rune} method={method} | jq -e .valid")
+        for method in refused:
+            assert_matches(
+                f"lightning-cli -k checkrune rune={rune} method={method} 2>&1 || true",
+                "Not permitted",
+            )
+
+
 @test("unbeholden-lnurl")
 def test_unbeholden_lnurl():
     data = test_data["unbeholden-lnurl"]
     assert_running("unbeholden-lnurl")
+    check_unbeholden_lnurl_credential(data)
+    if not (data["receives"] or data["pays"]):
+        # Without a listener, the service checks the node at startup and keeps
+        # watching it for settled invoices
+        machine.sleep(15)
+        assert_running("unbeholden-lnurl")
+        assert_full_match("systemctl show -P NRestarts unbeholden-lnurl", "0\n")
+        return
     url = f"http://{ip('unbeholden-lnurl')}:{data['port']}"
     wait_for_open_port(ip("unbeholden-lnurl"), data["port"])
     assert_full_match(f"curl -fsS {url}/health", "ok")
@@ -843,6 +900,11 @@ def test_unbeholden_lnurl():
     assert_full_match(
         f"curl -sS -o /dev/null -w '%{{http_code}}' {url}/.well-known/lnurlp/unknown", "404"
     )
+    if data["pays"]:
+        payments = f"curl -sS {url}/payments"
+        assert_full_match(f"{payments} -o /dev/null -w '%{{http_code}}'", "401")
+        token = "Authorization: Bearer 0123456789abcdef0123456789abcdef"
+        assert succeed_json(f"{payments} -f -H '{token}'")["payments"] == []
     invalid = succeed_json(f"curl -fsS '{address}/invoice?amount=999'")
     assert invalid["status"] == "ERROR", invalid
     command = f"curl -fsS '{address}/invoice?amount=1000'"
