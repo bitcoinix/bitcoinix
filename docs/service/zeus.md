@@ -80,6 +80,14 @@ onion address.
 For LND, the onion service forwards to a Unix socket where lnd also serves REST. lnd
 keeps listening on `services.lnd.restAddress` for RTL and local clients.
 
+> [!WARNING]
+> For Core Lightning, the onion service forwards to clnrest's port, by default
+> `127.0.0.1:3010`. While clnrest is down, for example while clightning restarts or
+> updates, any other local user can listen on this port, and ZEUS then sends it the admin
+> rune. With [network namespace isolation](../configuration.md#network-namespace-isolation),
+> clnrest listens on its namespace's address, which no other local user can take. Without
+> it, don't give untrusted users an account on the node.
+
 ### Connecting without Tor or WireGuard
 Enabling `lndconnect` or `lnconnect` does not change the address that the REST server
 listens on. By default, the LND and clnrest REST servers only listen
@@ -91,6 +99,11 @@ explicitly. In the examples below, `192.168.1.10` is the address of your node an
 is the interface of the trusted network. The snippets use `config`, so the module that
 contains them must take it as an argument (`{ config, ... }: { ... }`).\
 These examples don't apply when using `netns-isolation`.
+
+> [!WARNING]
+> While the REST server is down, for example while lnd or clightning restarts or updates,
+> any other local user can listen on its port, and ZEUS then sends it the macaroon or
+> rune. Don't give untrusted users an account on the node.
 
 `tor.enforce = false` lifts the Tor-only network restriction for the whole service, not
 just the REST server. With `tor.proxy`, outgoing connections still use Tor.
@@ -168,6 +181,12 @@ The preset binds the LND and clnrest REST servers to `0.0.0.0` and only allows R
 connections from the WireGuard peer through the firewall. It also sets `tor.enforce = false`
 for the service whose connection helper you enable (see
 [Connecting without Tor or WireGuard](#connecting-without-tor-or-wireguard)).
+
+> [!WARNING]
+> The firewall doesn't stop local users. While lnd or clightning restarts or updates, any
+> other local user can listen on the REST port, and ZEUS then sends it the macaroon or
+> rune through the tunnel. The preset can't be combined with `netns-isolation`, so don't
+> give untrusted users an account on the node.
 
 ### Set up WireGuard and ZEUS
 
