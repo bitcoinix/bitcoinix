@@ -10,7 +10,8 @@ let
         description = ''
           Enable Mempool, a fully featured Bitcoin visualizer, explorer, and API service.
 
-          Note: Mempool enables `txindex` in bitcoind (this is a requirement).
+          Note: With `electrumServer` set to `electrs` or `fulcrum`, Mempool
+          enables `txindex` in bitcoind (this is a requirement).
 
           This module has two components:
           - A backend service (systemd service `mempool`)
@@ -94,7 +95,7 @@ let
         description = "Mempool backend port.";
       };
       electrumServer = mkOption {
-        type = types.enum [ "electrs" "fulcrum" ];
+        type = types.enum [ "electrs" "fulcrum" "rbitcoin" ];
         default = "electrs";
         description = ''
           The Electrum server to use for fetching address information.
@@ -104,6 +105,19 @@ let
             Small database size, slow when querying new addresses.
           - fulcrum:
             Large database size, quickly serves arbitrary address queries.
+          - rbitcoin:
+            Use rbitcoin as the node (instead of bitcoind) and as the Electrum
+            server. Mempool calls rbitcoin's RPC through its unix socket
+            (`services.rbitcoin.rpcSocket`), not over TCP, where another local
+            user could listen on the port while rbitcoin doesn't. This doesn't
+            enable bitcoind's `txindex`. Addresses with more than
+            `services.rbitcoin.maxShCreates` outputs cannot be shown.
+
+            WARNING: Mempool joins group `rbitcoinrpc` to use the socket, which
+            serves every RPC method. With bitcoind, mempool only holds the
+            `public` user, limited by an RPC whitelist. rbitcoin has no such
+            restricted access, so a compromised mempool backend can stop the
+            node or invalidate blocks.
         '';
       };
       settings = mkOption {
@@ -171,7 +185,9 @@ let
   configFile = builtins.toFile "mempool-config" (builtins.toJSON cfg.settings);
   cacheDir = "/var/cache/mempool";
 
-  inherit (config.services) bitcoind;
+  inherit (config.services) bitcoind rbitcoin;
+
+  useRbitcoin = cfg.electrumServer == "rbitcoin";
 
   # See the `services.nginx` definition further below below
   # on how to use these snippets.
@@ -252,20 +268,35 @@ in {
           See docs/configuration.md, "Secrets dir".
         '';
       }
+      # mempool labels its blocks with the deployment's network
+      { assertion = !useRbitcoin || rbitcoin.network == bitcoind.network;
+        message = ''
+          services.mempool with electrumServer = "rbitcoin" shows rbitcoin's chain as
+          services.bitcoind.network (${bitcoind.network}), but services.rbitcoin.network
+          is ${rbitcoin.network}. Unset services.rbitcoin.network, which defaults to
+          services.bitcoind.network.
+        '';
+      }
     ];
 
-    services.bitcoind.txindex = true;
-    # Its own user, see ./bitcoind-rpc-public-whitelist.nix
-    services.bitcoind.rpc.users.mempool = {
-      passwordHMACFromFile = true;
-      # An empty public whitelist disables whitelisting, so it stays empty here too.
-      # mempool's block indexer calls `gettxoutsetinfo` when bitcoind has
-      # `coinstatsindex` enabled.
-      rpcwhitelist = let public = bitcoind.rpc.users.public.rpcwhitelist; in
-        optionals (public != []) (public ++ [ "gettxoutsetinfo" ]);
+    services.bitcoind = mkIf (!useRbitcoin) {
+      txindex = true;
+      # Its own user, see ./bitcoind-rpc-public-whitelist.nix
+      rpc.users.mempool = {
+        passwordHMACFromFile = true;
+        # An empty public whitelist disables whitelisting, so it stays empty here too.
+        # mempool's block indexer calls `gettxoutsetinfo` when bitcoind has
+        # `coinstatsindex` enabled.
+        rpcwhitelist = let public = bitcoind.rpc.users.public.rpcwhitelist; in
+          optionals (public != []) (public ++ [ "gettxoutsetinfo" ]);
+      };
     };
     services.electrs.enable = mkIf (cfg.electrumServer == "electrs" ) true;
     services.fulcrum.enable = mkIf (cfg.electrumServer == "fulcrum" ) true;
+    services.rbitcoin = mkIf useRbitcoin {
+      enable = true;
+      electrum.enable = true;
+    };
     services.mysql = {
       enable = true;
       package = pkgs.mariadb;
@@ -302,7 +333,15 @@ in {
         STDOUT_LOG_MIN_PRIORITY = mkDefault "info";
         AUTOMATIC_POOLS_UPDATE = true;
       };
-      CORE_RPC = {
+      # Not rbitcoin's TCP port: without netns isolation, any local user can
+      # listen there while rbitcoin doesn't (after a restart, until it has
+      # caught up), and mempool would send its requests there. `SOCKET` is
+      # added by ../pkgs/mempool/0004-core-rpc-unix-socket.patch.
+      CORE_RPC = if useRbitcoin then {
+        SOCKET = rbitcoin.rpcSocket;
+        # The socket takes no credential, and an empty user sends none
+        USERNAME = "";
+      } else {
         HOST = nbLib.address bitcoind.rpc.address;
         PORT = bitcoind.rpc.port;
         USERNAME = bitcoind.rpc.users.mempool.name;
@@ -310,7 +349,7 @@ in {
         PASSWORD = null;
       };
       ELECTRUM = let
-        server = config.services.${cfg.electrumServer};
+        server = if useRbitcoin then rbitcoin.electrum else config.services.${cfg.electrumServer};
       in {
         HOST = nbLib.address server.address;
         PORT = server.port;
@@ -334,20 +373,29 @@ in {
     };
 
     systemd.services.mempool = rec {
+      # With rbitcoin, nothing waits for its socket, which after a restart
+      # opens only once rbitcoin has caught up: mempool retries its calls
+      # until then.
       wantedBy = [ "multi-user.target" ];
       requires = [ "mysql.service" ];
       wants = [ "${cfg.electrumServer}.service" "nix-bitcoin-secrets.target" ];
       after = requires ++ wants;
       preStart = ''
         mkdir -p '${cacheDir}/cache'
-        # jq reads the password from the file itself. A sed program would carry
-        # the password in its argv, readable by every local user through
-        # /proc/<pid>/cmdline while it runs. jq also escapes it as JSON.
-        conf=$(${pkgs.jq}/bin/jq --rawfile pw '${secretsDir}/bitcoin-rpcpassword-mempool' \
-          '.CORE_RPC.PASSWORD = ($pw | sub("\n+$"; ""))' ${configFile})
-        # config.json holds mempool's RPC password. Replace it in one step with mode 600,
-        # also when an earlier version left a file with laxer permissions.
-        install -T -m 600 <(echo "$conf") '${cacheDir}/config.json'
+        ${if useRbitcoin then ''
+          # The socket takes no credential, so the config holds no secret.
+          # Same mode as below.
+          install -T -m 600 ${configFile} '${cacheDir}/config.json'
+        '' else ''
+          # jq reads the password from the file itself. A sed program would carry
+          # the password in its argv, readable by every local user through
+          # /proc/<pid>/cmdline while it runs. jq also escapes it as JSON.
+          conf=$(${pkgs.jq}/bin/jq --rawfile pw '${secretsDir}/bitcoin-rpcpassword-mempool' \
+            '.CORE_RPC.PASSWORD = ($pw | sub("\n+$"; ""))' ${configFile})
+          # config.json holds mempool's RPC password. Replace it in one step with mode 600,
+          # also when an earlier version left a file with laxer permissions.
+          install -T -m 600 <(echo "$conf") '${cacheDir}/config.json'
+        ''}
       '';
       environment.MEMPOOL_CONFIG_FILE = "${cacheDir}/config.json";
       # Outside production mode, Express error pages show stack traces with /nix/store paths
@@ -387,17 +435,19 @@ in {
     users.users.${cfg.user} = {
       isSystemUser = true;
       inherit (cfg) group;
+      # Connect to rbitcoin's RPC socket
+      extraGroups = optional useRbitcoin "rbitcoinrpc";
     };
     users.groups.${cfg.group} = {};
 
-    nix-bitcoin.secrets = {
+    nix-bitcoin.secrets = mkIf (!useRbitcoin) {
       bitcoin-rpcpassword-mempool = {
         inherit (bitcoind) user;
         inherit (cfg) group;
       };
       bitcoin-HMAC-mempool.user = bitcoind.user;
     };
-    nix-bitcoin.generateSecretsCmds.mempool = ''
+    nix-bitcoin.generateSecretsCmds.mempool = mkIf (!useRbitcoin) ''
       makeBitcoinRPCPassword mempool
     '';
   };

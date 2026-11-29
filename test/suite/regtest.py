@@ -37,6 +37,17 @@ def test_regtest():
         machine.wait_until_succeeds(current_run_log_has_string("fulcrum", "listening for connections"))
         assert_full_match(get_block_height(ip('fulcrum'), 50002), f"{num_blocks}\n")
 
+    if enabled("rbitcoin"):
+        # rbitcoin syncs bitcoind's chain (its only peer) and agrees on the tip
+        machine.wait_until_succeeds(
+            f"[[ $(runuser -u operator -- rbitcoin-cli getblockcount) == {num_blocks} ]]"
+        )
+        best = succeed("runuser -u operator -- rbitcoin-cli getbestblockhash").strip().strip('"')
+        assert best == succeed("bitcoin-cli getbestblockhash").strip(), best
+        if test_data["rbitcoin"]["electrum"]:
+            wait_for_open_port(ip("rbitcoin"), 50003)
+            assert_full_match(get_block_height(ip('rbitcoin'), 50003), f"{num_blocks}\n")
+
     if enabled("clightning"):
         machine.wait_until_succeeds(
             f"[[ $(runuser -u operator -- lightning-cli getinfo | jq -M .blockheight) == {num_blocks} ]]"
@@ -67,6 +78,110 @@ def test_regtest():
         assert_full_match(
             f"curl -fsS http://{ip('nginx')}:60845/api/block-height/0", genesis
         )
+
+
+# Impure: mines a block. Runs after `regtest`, which checks the block count.
+@test("rbitcoin-mempool")
+def test_rbitcoin_mempool():
+    api = f"http://{ip('nginx')}:60845/api/v1"
+    num_blocks = test_data["num_blocks"]
+
+    # mempool uses rbitcoin's RPC socket, so it gets no bitcoind RPC user, and
+    # holds no RPC credential
+    succeed("! test -e /secrets/bitcoin-rpcpassword-mempool")
+    assert_full_match(
+        "jq -c '.CORE_RPC' /var/cache/mempool/config.json",
+        '{"SOCKET":"/run/rbitcoin-rpc-socket/rpc.sock","USERNAME":""}\n',
+    )
+
+    # Address data comes from rbitcoin's Electrum server, not its RPC.
+    # Query by scripthash: mempool decodes addresses as mainnet, so a regtest
+    # address would fail before reaching Electrum.
+    script = succeed(
+        "bitcoin-cli getblock $(bitcoin-cli getblockhash 1) 2"
+        " | jq -r '.tx[0].vout[0].scriptPubKey.hex'"
+    ).strip()
+    scripthash = succeed(
+        f"printf \"$(echo {script} | sed 's/../\\\\x&/g')\" | sha256sum | cut -d' ' -f1"
+    ).strip()
+    machine.wait_until_succeeds(
+        f"[[ $(curl -fsS {api}/scripthash/{scripthash} | jq .chain_stats.tx_count) -ge 1 ]]"
+    )
+
+    tip = num_blocks
+
+    def mine_and_follow():
+        nonlocal tip
+        succeed(
+            "bitcoin-cli -rpcwallet=test generatetoaddress 1"
+            " $(bitcoin-cli -rpcwallet=test getnewaddress)"
+        )
+        tip += 1
+        machine.wait_until_succeeds(f"[[ $(curl -fsS {api}/blocks/tip/height) == {tip} ]]")
+
+    # mempool calls rbitcoin through its unix socket, never the TCP RPC port.
+    # Without netns isolation, any local user can listen on that port while
+    # rbitcoin doesn't hold it, and a client of the port would send its
+    # requests there. Close rbitcoin's RPC listener while its process keeps
+    # running, as an accept error or a shutdown that is still flushing leaves
+    # it, and listen on the port as another user, who records every
+    # connection.
+    if test_data["rbitcoin"]["rpc"] and "netns-isolation" not in enabled_tests:
+        connections = "/tmp/rbitcoin-mempool-squatter.log"
+        succeed(
+            f"install -o nobody -m 600 /dev/null {connections}",
+            "printf '%s\\n' '#!/bin/sh'"
+            f" 'echo connection >> {connections}'"
+            f" 'timeout 1 cat >> {connections}'"
+            " 'printf \"HTTP/1.1 401 Unauthorized\\r\\nContent-Length: 0\\r\\n\\r\\n\"'"
+            " > /tmp/rbitcoin-mempool-squatter",
+            "chmod 755 /tmp/rbitcoin-mempool-squatter",
+        )
+        since = succeed(
+            "ss -K -tl 'sport = :18453' >/dev/null"
+            " && systemd-run --uid=nobody --unit=rbitcoin-mempool-squatter"
+            " --setenv=PATH=/run/current-system/sw/bin"
+            " \"$(readlink -f \"$(command -v socat)\")\""
+            " TCP-LISTEN:18453,bind=127.0.0.1,reuseaddr,fork EXEC:/tmp/rbitcoin-mempool-squatter"
+            " >/dev/null && date +%s"
+        ).strip()
+        count = f"grep -c '^connection$' {connections} || true"
+        # The squatter records the test driver's check of the port
+        wait_for_open_port("127.0.0.1", 18453)
+        succeed("systemctl is-active rbitcoin")
+        # and a client of the port
+        before = int(succeed(count))
+        succeed("curl -s -o /dev/null http://127.0.0.1:18453/ || true")
+        seen = int(succeed(count))
+        assert seen == before + 1, f"the squatter recorded {seen - before} connections of curl"
+        # mempool keeps following the chain, and polls rbitcoin every 2 s,
+        # while the squatter records no more connections
+        mine_and_follow()
+        machine.sleep(10)
+        assert_full_match(count, f"{seen}\n")
+        # mempool doesn't depend on the cookie publisher, which exits now
+        machine.wait_until_succeeds("test ! -e /run/rbitcoin-rpc/rpc.cookie")
+        machine.fail(f"journalctl -u mempool --since=@{since} --grep '^Stopped mempool'")
+        succeed("systemctl stop rbitcoin-mempool-squatter")
+
+    # rbitcoin opens the socket only once it has caught up (after a restart,
+    # when it has its address index). mempool doesn't wait for it in a start
+    # job or its start script: it runs without the socket, and follows the
+    # chain once it is there.
+    sock = "/run/rbitcoin-rpc-socket/rpc.sock"
+    since = succeed("date +%s").strip()
+    succeed(f"mv {sock} {sock}.away", "timeout 30 systemctl restart mempool")
+    machine.sleep(20)
+    succeed("systemctl is-active mempool")
+    machine.fail(f"journalctl -u mempool --since=@{since} --grep 'Scheduled restart job|Failed with result'")
+    succeed(f"mv {sock}.away {sock}")
+    mine_and_follow()
+
+    # rbitcoin replaces the socket on every start (here also reopening the
+    # TCP listener closed above), and mempool keeps following the chain
+    # through the new one
+    succeed("systemctl restart rbitcoin")
+    mine_and_follow()
 
 
 @test("trustedcoin")
