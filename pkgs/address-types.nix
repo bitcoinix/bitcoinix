@@ -63,6 +63,28 @@ let
        else if length halves == 1 then left
        else left + fixedWidthString (128 - stringLength left) "0" (side (last halves));
 
+  # The spelling that glibc's `inet_ntop` gives a bare IP literal, and so the
+  # one that `ss` and the kernel's other tools print: IPv6 in lowercase
+  # without leading zeros, the first longest run of two or more zero groups
+  # as `::`, and IPv4 after `::` or `::ffff:` in dotted form.
+  canonicalIPAddress = addr: let
+    bits = ipAddressBits addr;
+    fromBits = foldl (n: bit: 2 * n + (if bit == "1" then 1 else 0)) 0;
+    groups = genList (i: fromBits (stringToCharacters (substring (16 * i) 16 bits))) 8;
+    group = elemAt groups;
+    zerosFrom = i: if i < 8 && group i == 0 then 1 + zerosFrom (i + 1) else 0;
+    # The first longest run wins
+    run = foldl (best: i: let len = zerosFrom i; in if len > best.len then { base = i; inherit len; } else best)
+      { base = 0; len = 0; } (genList id 8);
+    hex = list: concatMapStringsSep ":" (n: toLower (toHexString n)) list;
+    ipv4 = concatMapStringsSep "." (i: toString (fromBits (stringToCharacters (substring (96 + 8 * i) 8 bits)))) (genList id 4);
+  in
+    if !hasInfix ":" addr then addr
+    else if run.base == 0 && run.len == 6 then "::${ipv4}"
+    else if run.base == 0 && run.len == 5 && group 5 == 65535 then "::ffff:${ipv4}"
+    else if run.len < 2 then hex groups
+    else "${hex (sublist 0 run.base groups)}::${hex (sublist (run.base + run.len) 8 groups)}";
+
   # Bare numeric IP or CIDR range
   isIPAddressOrRange = value:
     isIPAddress value || matches "${ipv4}/${ipv4PrefixLen}" value || matches "${ipv6}/${ipv6PrefixLen}" value;
@@ -101,7 +123,7 @@ let
   in withNotes [];
 
 in {
-  inherit mkAddressType ipAddressBits isIPv4 isIPv6 isIPAddress;
+  inherit mkAddressType ipAddressBits canonicalIPAddress isIPv4 isIPv6 isIPAddress;
 
   types = mapAttrs mkAddressType {
     # Accepts bare IPv4/IPv6 or bracketed IPv6 and normalizes to bare on merge.
