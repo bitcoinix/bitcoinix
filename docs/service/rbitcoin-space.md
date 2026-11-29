@@ -1,7 +1,7 @@
 # rbitcoin.space
 
 [rbitcoin.space](https://github.com/smolcars/rbitcoin-space) is a block explorer for
-[rbitcoin](#rbitcoin): blocks, transactions, addresses, the live mempool with projected
+[rbitcoin](rbitcoin.md): blocks, transactions, addresses, the live mempool with projected
 blocks and fee recommendations, mining pools and block audits, and an Esplora-compatible
 API. It is **experimental**, like rbitcoin.
 
@@ -35,7 +35,7 @@ Things to know:
   answers and its Electrum server is up (with `netns-isolation`, use the
   `local_address` from `nodeinfo`).
 - **The RPC cookie.** The explorer reads rbitcoin's RPC cookie at every start, so it joins
-  group `rbitcoinrpc`, and the cookie is an admin credential (see [rbitcoin](#rbitcoin)).
+  group `rbitcoinrpc`, and the cookie is an admin credential (see [rbitcoin](rbitcoin.md)).
   rbitcoin writes a new cookie on every start, so the explorer stops and starts with it:
   `systemctl restart rbitcoin` also restarts `rbitcoin-space`, stopping rbitcoin stops it,
   and after a crash it comes back once rbitcoin's RPC port is open again.
@@ -51,7 +51,7 @@ Things to know:
   default 50). Only those block rows come back if the file is lost. The block audits,
   the mempool history and the replacement record are recorded as blocks and
   transactions arrive, and are lost for good with the file. The
-  [backups](#backups) do not include `dataDir`. To keep that history, back the store
+  [backups](backups.md) do not include `dataDir`. To keep that history, back the store
   up with `sqlite3` (package `sqlite`). Its own backup command gives a consistent copy
   while the explorer runs, unlike copying the file, whose recent writes are still in
   `mainnet.sqlite-wal`:
