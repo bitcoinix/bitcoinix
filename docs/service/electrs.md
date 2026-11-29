@@ -5,6 +5,13 @@
 Electrum wallets can connect to your electrs (or Fulcrum) server through its onion
 service, which the `secure-node.nix` and `enable-tor.nix` presets create.
 
+> [!WARNING]
+> The onion service forwards to the server's port, by default `127.0.0.1:50001`. While
+> the server is down, for example during a restart or an update, any other local user can
+> listen on this port, and a wallet that connects then sends it the wallet's addresses.
+> With [network namespace isolation](../configuration.md#network-namespace-isolation),
+> the server listens on its namespace's address, which no other local user can take.
+
 <a id="requirements-android"></a>
 
 ## Android requirements
