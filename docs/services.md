@@ -35,6 +35,10 @@ systemctl cat bitcoind
 systemctl show bitcoind
 ```
 
+## Bitcoin nodes
+
+- [rbitcoin](service/rbitcoin.md): run the experimental Rust full node, also as mempool's node.
+
 ## Wallets and apps
 
 - [electrs and Fulcrum](service/electrs.md): connect Electrum wallets through Tor.
