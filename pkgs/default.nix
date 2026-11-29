@@ -46,6 +46,7 @@ let self = {
       lndconnect
       lndinit
       nbxplorer
+      rbitcoin
       rtl;
 
     inherit pkgs;
