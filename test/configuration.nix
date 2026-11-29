@@ -219,6 +219,8 @@ let
   disabledEntryIds = [
     # electrs's and fulcrum's
     { bitcoind = 16; custom = 31; }
+    # rbitcoin's
+    { bitcoind = 35; custom = 38; }
   ];
   # Enabled entries that share an id, and the shared ids in the error
   sharedIdCases = [
@@ -228,6 +230,13 @@ let
         nix-bitcoin.netns-isolation.services.electrs.id = lib.mkForce 12;
       };
       shared = "12 (bitcoind, electrs)";
+    }
+    {
+      module = {
+        services.rbitcoin.enable = true;
+        nix-bitcoin.netns-isolation.services.bitcoind.id = lib.mkForce 35;
+      };
+      shared = "35 (bitcoind, rbitcoin)";
     }
   ];
   # Whether netns-isolation rejects a node that forwards for other networks
@@ -1473,6 +1482,151 @@ let
     testElectrsRejectsPruning = {
       expr = failedAssertions prunedElectrs;
       expected = [ "electrs does not support bitcoind pruning." ];
+    };
+    # rbitcoin syncs the deployment's network, and so does mempool on it.
+    # Every network bitcoind accepts, so a new one fails here until rbitcoin's
+    # module supports it.
+    testRbitcoinFollowsDeploymentNetwork = let
+      networks = base.options.services.bitcoind.network.type.functor.payload.values;
+      onRbitcoin = network: let
+        config = evaluate {
+          services.bitcoind.network = network;
+          services.mempool = { enable = true; electrumServer = "rbitcoin"; };
+        };
+      in {
+        inherit (config.services.rbitcoin) network port;
+        rpcPort = config.services.rbitcoin.rpc.port;
+        mempool = config.services.mempool.settings.MEMPOOL.NETWORK;
+        failedAssertions = failedAssertions config;
+      };
+    in {
+      expr = map onRbitcoin networks;
+      expected = map (network: {
+        inherit network;
+        port = { mainnet = 8333; regtest = 18444; signet = 38333; testnet4 = 48333; }.${network};
+        rpcPort = { mainnet = 8332; regtest = 18443; signet = 38332; testnet4 = 48332; }.${network};
+        mempool = network;
+        failedAssertions = [];
+      }) networks;
+    };
+    testMempoolRejectsRbitcoinOnAnotherNetwork = {
+      expr = failedAssertions (evaluate {
+        services.bitcoind.network = "signet";
+        services.mempool = { enable = true; electrumServer = "rbitcoin"; };
+        services.rbitcoin.network = "mainnet";
+      });
+      expected = [ ''
+        services.mempool with electrumServer = "rbitcoin" shows rbitcoin's chain as
+        services.bitcoind.network (signet), but services.rbitcoin.network
+        is mainnet. Unset services.rbitcoin.network, which defaults to
+        services.bitcoind.network.
+      '' ];
+    };
+    # Listeners collide by address family and value, not spelling. The IPv6
+    # wildcard also takes IPv4 addresses, the IPv4 wildcard no IPv6 ones.
+    testRbitcoinCollisionComparesAddresses = let
+      collides = mine: bitcoind: lib.any (lib.hasInfix "collides\nwith services.bitcoind.rpc.port")
+        (failedAssertions (evaluate {
+          services.bitcoind = { enable = true; rpc.address = bitcoind; };
+          services.rbitcoin = { enable = true; rpc = { enable = true; address = mine; port = 8332; }; };
+        }));
+    in {
+      expr = map (c: collides (lib.elemAt c 0) (lib.elemAt c 1)) [
+        [ "::1" "0:0:0:0:0:0:0:1" ]
+        [ "2001:DB8::1" "2001:db8:0:0:0:0:0:1" ]
+        [ "::ffff:127.0.0.1" "127.0.0.1" ]
+        [ "::" "127.0.0.1" ]
+        [ "0:0::0" "::1" ]
+        [ "0.0.0.0" "127.0.0.1" ]
+        [ "0.0.0.0" "::1" ]
+        [ "127.0.0.1" "::1" ]
+        [ "127.0.0.2" "127.0.0.1" ]
+        [ "::2" "::1" ]
+      ];
+      expected = [ true true true true true true false false false false ];
+    };
+    # The port check matches listeners as `ss` prints them, whatever the
+    # spelling of the configured address
+    testRbitcoinPortCheckCanonicalizesAddresses = let
+      listeners = address: let
+        script = builtins.readFile (evaluate {
+          services.rbitcoin = { enable = true; rpc = { enable = true; inherit address; port = 8332; }; };
+        }).services.rbitcoin.rpc.portOwnedBy;
+      in lib.head (builtins.match ".*-v listeners='([^']*)'.*" script);
+    in {
+      expr = map listeners [ "0:0:0:0:0:0:0:1" "2001:DB8:0::0001" "0:0::0" "::ffff:127.0.0.1" "[::1]" ];
+      expected = [
+        "[::1]:8332 [::]:8332 *:8332"
+        "[2001:db8::1]:8332 [::]:8332 *:8332"
+        "[::1]:8332 [::]:8332 *:8332"
+        "127.0.0.1:8332 [::]:8332 *:8332 0.0.0.0:8332 [::ffff:127.0.0.1]:8332"
+        "[::1]:8332 [::]:8332 *:8332"
+      ];
+    };
+    # Data directories are compared after normalizing their text, and `/` is
+    # refused, before tmpfiles takes ownership of them
+    testRbitcoinRejectsSharedDataDirs = let
+      failures = rbitcoin: builtins.filter (m: lib.hasInfix "services.rbitcoin.dataDir and coldDataDir must not" m)
+        (failedAssertions (evaluate {
+          services.bitcoind = { enable = true; dataDir = "/srv/bitcoin"; };
+          services.rbitcoin = { enable = true; } // rbitcoin;
+        }));
+      rejected = rbitcoin: failures rbitcoin != [];
+    in {
+      expr = map rejected [
+        { dataDir = "/srv/./bitcoin"; }
+        { dataDir = "/srv//bitcoin/"; }
+        { dataDir = "/srv/rbitcoin/../bitcoin/blocks"; }
+        { coldDataDir = "/srv/x/../"; }
+        { dataDir = "/"; }
+        { coldDataDir = "/."; }
+        { dataDir = "/srv/rbitcoin"; coldDataDir = "/srv/./rbitcoin-cold"; }
+      ];
+      expected = [ true true true true true true false ];
+    };
+    testRbitcoinNormalizesDataDirs = let
+      config = evaluate {
+        services.rbitcoin = { enable = true; dataDir = "/srv/./rbitcoin//"; coldDataDir = "/srv/a/../cold"; };
+      };
+    in {
+      expr = lib.filter (lib.hasInfix "rbitcoin") config.systemd.tmpfiles.rules;
+      expected = [
+        "d '/srv/rbitcoin' 0750 rbitcoin rbitcoin - -"
+        "d '/srv/cold' 0750 rbitcoin rbitcoin - -"
+      ];
+    };
+    # systemd splits unquoted paths at spaces
+    testRbitcoinQuotesUnitPaths = let
+      config = evaluate {
+        services.rbitcoin = { enable = true; coldDataDir = "/srv/Bitcoin Archive"; };
+      };
+      lines = lib.filter (line: lib.hasPrefix "RequiresMountsFor=" line || lib.hasPrefix "ReadWritePaths=" line)
+        (lib.splitString "\n" config.systemd.units."rbitcoin.service".text);
+    in {
+      expr = lines;
+      expected = [
+        ''RequiresMountsFor="/var/lib/rbitcoin"''
+        ''RequiresMountsFor="/srv/Bitcoin Archive"''
+        ''ReadWritePaths="/var/lib/rbitcoin"''
+        ''ReadWritePaths="/srv/Bitcoin Archive"''
+      ];
+    };
+    # Tor refuses local and private peers, see `torRefuses` in the module
+    testRbitcoinRejectsLocalPeersThroughTor = let
+      refused = proxy: peer: lib.any (lib.hasInfix "services.rbitcoin.connect has local or private peers")
+        (failedAssertions (evaluate {
+          services.rbitcoin = { enable = true; tor.proxy = proxy; connect = [ peer ]; };
+        }));
+      peers = [
+        "127.0.0.1:8333" "10.1.2.3:8333" "172.31.0.1:8333" "192.168.1.1:8333" "169.254.1.12:8333"
+        "100.64.0.1:8333" "0.1.2.3:8333" "[::1]:8333" "[::]:8333" "[fd00::1]:8333" "[fe80::1]:8333"
+        "[::ffff:127.0.0.1]:8333" "localhost:8333" "Node.LOCAL:8333"
+        "1.2.3.4:8333" "172.32.0.1:8333" "[2001:db8::1]:8333" "[::ffff:1.2.3.4]:8333"
+        "example.com:8333" "abcdefghijklmnop.onion:8333"
+      ];
+    in {
+      expr = map (refused true) peers ++ map (refused false) peers;
+      expected = lib.genList (_: true) 14 ++ lib.genList (_: false) 6 ++ lib.genList (_: false) 20;
     };
     testLightningRejectsPortCollision = {
       expr = map (lib.hasInfix "LND and clightning can't both bind")
