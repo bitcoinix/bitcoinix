@@ -107,6 +107,10 @@
     "channel": "unstable",
     "version": "2.6.25"
   },
+  "rbitcoin": {
+    "channel": "unstable",
+    "version": "0.10.0"
+  },
   "rtl": {
     "channel": "unstable",
     "version": "0.15.18"
