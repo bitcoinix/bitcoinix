@@ -140,6 +140,15 @@ let
   # Where lncli looks for profiles: the lnd user's home from the passwd entry
   lncliDir = "${config.users.users.${cfg.user}.home}/.lncli";
   systemctl = "${config.systemd.package}/bin/systemctl";
+  lncliAsLnd = "${runuser} -u ${cfg.user} -- ${cfg.package}/bin/lncli --profile="
+    + " --rpcserver ${escapeShellArg cfg.rpcEndpoint} --tlscertpath '${cfg.certPath}'";
+
+  # systemd sees lnd as started before lnd starts its server, which lnd does
+  # once its chain has synced. A SIGTERM while the server starts makes lnd panic.
+  # So the restart waits for the server, but only for about this long, as a node
+  # can sync for days while the streams opened with the deleted root keys stay
+  # open. Before its chain has synced, lnd stops cleanly.
+  serverStartTimeoutSec = 60;
 
   # Restarts lnd after deleting stale root keys, unless lnd was stopped meanwhile.
   # `--job-mode=fail` keeps a queued stop from being replaced by the restart.
@@ -151,6 +160,34 @@ let
   # `Restart=` starts lnd again, and a stop would cancel that.
   restartLnd = nbLib.script "lnd-restart-after-macaroon-cleanup" ''
     invocation=$(${systemctl} show -P InvocationID lnd.service)
+    # True only when systemd reports another invocation of lnd. A failed read
+    # counts as no change, so that it can't skip the restart.
+    changed() {
+      local now
+      now=$(${systemctl} show -P InvocationID lnd.service) &&
+        [[ $invocation && $now && $now != "$invocation" ]]
+    }
+    # `lncli state` needs no macaroon
+    serverIsActive() {
+      ${pkgs.coreutils}/bin/timeout -k 5 10 ${lncliAsLnd} state 2>/dev/null |
+        ${pkgs.coreutils}/bin/head -c 4096 | ${jq} -e '.state == "SERVER_ACTIVE"' >/dev/null
+    }
+    # Seconds since boot. Unlike the wall clock, NTP doesn't step them.
+    read -r up _ < /proc/uptime
+    deadline=$(( ''${up%.*} + ${toString serverStartTimeoutSec} ))
+    # Wait only while the same lnd process runs without a queued job, like a
+    # stop. Otherwise `try-restart` below decides.
+    while ! changed && ${systemctl} is-active --quiet lnd.service &&
+      [[ -z $(${systemctl} list-jobs --no-legend lnd.service) ]] && ! serverIsActive; do
+      read -r up _ < /proc/uptime
+      if (( ''${up%.*} > deadline )); then
+        echo "lnd's server didn't start in ${toString serverStartTimeoutSec} s. Restart lnd now."
+        break
+      fi
+      ${pkgs.coreutils}/bin/sleep 1
+    done
+    # The old process is gone, and with it the streams of the deleted root keys
+    changed && exit 0
     if ! ${systemctl} try-restart --job-mode=fail lnd.service; then
       if [[ $(${systemctl} show -P InvocationID lnd.service) == "$invocation" ]] &&
         ${systemctl} is-active --quiet lnd.service; then
@@ -216,9 +253,7 @@ let
     # in between, lncli fails.
     ${runuser} -u ${cfg.user} -- ${createProfileFile}
     lncli() {
-      ${runuser} -u ${cfg.user} -- ${cfg.package}/bin/lncli --profile= \
-        --rpcserver ${escapeShellArg cfg.rpcEndpoint} --tlscertpath '${cfg.certPath}' \
-        --macaroonpath '${cfg.networkDir}/admin.macaroon' "$@"
+      ${lncliAsLnd} --macaroonpath '${cfg.networkDir}/admin.macaroon' "$@"
     }
     # A larger size limit, so that many root keys don't block the start
     staleIds() {
