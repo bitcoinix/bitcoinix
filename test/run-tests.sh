@@ -319,6 +319,7 @@ buildable=(
     rtlIPv6
     bitcoindGroupRead
     lnconnectNoOperatorRole
+    lndconnect-onion-switch
     i2p
     i2pLocal
     btcpayserverClightning
