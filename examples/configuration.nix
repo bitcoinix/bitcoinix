@@ -195,10 +195,10 @@
   # nix-bitcoin.onionServices.btcpayserver.enable = true;
 
   # Orchard dashboard (also enables the Cashu mint):
-  # https://docs.bitcoinix.net/services/orchard.html
+  # https://docs.bitcoinix.net/service/orchard.html
   # services.orchard.enable = true;
 
-  # Cashu mint (see https://docs.bitcoinix.net/services/cdk-mint.html)
+  # Cashu mint (see https://docs.bitcoinix.net/service/cdk-mint.html)
   # services.cdk-mintd = {
   #   enable = true;
   #   backend = "lnd"; # or "clightning"
@@ -310,5 +310,5 @@
   # error and provide instructions for migrating your config to the new release.
   # On master, unreleased migrations warn; keep this at the latest released version.
   # Keep this explicit: importing version.nix would automatically acknowledge migrations.
-  nix-bitcoin.configVersion = "0.2.0";
+  nix-bitcoin.configVersion = "0.2.1";
 }
