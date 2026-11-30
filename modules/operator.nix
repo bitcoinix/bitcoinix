@@ -53,6 +53,9 @@ in {
       sudo.extraConfig = mkIf (!config.security.doas.enable) ''
         ${cfg.name} ALL=(${builtins.concatStringsSep "," cfg.allowRunAsUsers}) NOPASSWD: ALL
       '';
+      sudo-rs.extraConfig = mkIf (!config.security.doas.enable) ''
+        ${cfg.name} ALL=(${builtins.concatStringsSep "," cfg.allowRunAsUsers}) NOPASSWD: ALL
+      '';
     };
   };
 }
