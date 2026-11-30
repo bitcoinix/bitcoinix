@@ -1281,6 +1281,15 @@ let
       ];
       expected = [ ":9736" ":9735" ":9736" "" ];
     };
+    # Another mapping before clightning's peer port
+    testClightningAnnouncesPeerOnionPort = {
+      expr = lib.hasInfix ''"announce-addr=$publicAddress:9999"'' (evaluate {
+        services.clightning.enable = true;
+        nix-bitcoin.onionServices.clightning = { public = true; externalPort = 9999; };
+        services.tor.relay.onionServices.clightning.map = lib.mkBefore [ { port = 8443; target.port = 8080; } ];
+      }).systemd.services.clightning.preStart;
+      expected = true;
+    };
     # Before 0.2.1, bitcoind, lnd and clightning used the output of a failed custom
     # command. Without their onion address, they already failed later.
     testVersioningPublicAddressCommandMustSucceed = let
