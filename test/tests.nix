@@ -50,9 +50,9 @@ let
         (mkIfTest "lndconnect-onion-lnd-restart" [ curl netcat ])
         # Needed to trace the commands run by secret generation
         (mkIfTest "secrets-no-argv" [ strace ])
-        # Talks to the Electrum relay
         # Checks the permissions of Unbeholden LNURL's macaroon
         (mkIfTest "unbeholden-lnurl" [ curl xxd ])
+        # Talks to the Electrum relay
         (mkIfTest "unbeholden-wallet" [ websocat ])
         # Check that initialization guards reject ACL write access.
         (mkIfTest "cdk-mintd" [ acl ])
@@ -287,8 +287,10 @@ let
         lnd = { inherit (cfg.lnd) networkDir user restPort; };
         receives = settings.addresses != {};
         pays = settings.withdraw != [] || settings.payments.clients != {};
-        notifies = settings.notifications.ntfy != null
-          || settings.notifications.webhooks != {} || settings.nostr != null;
+        # Watches settled invoices
+        notifies = settings.notifications.ntfy != null || settings.nostr != null
+          || lib.any (hook: lib.elem "payment.received" (hook.events or []))
+            (lib.attrValues settings.notifications.webhooks);
       };
 
       tests.unbeholden-wallet = cfg.unbeholden-wallet.enable;
@@ -917,7 +919,16 @@ let
           min_sendable = 1000;
           max_sendable = 1000000;
         };
-        settings.payments.clients.test.token = "0123456789abcdef0123456789abcdef";
+        settings.payments.clients.test.token_file = "/etc/unbeholden-lnurl/payments-token";
+      };
+      environment.etc = lib.mapAttrs (_: text: {
+        inherit text;
+        user = "unbeholden-lnurl";
+        mode = "0400";
+      }) {
+        "unbeholden-lnurl/payments-token" = "0123456789abcdef0123456789abcdef";
+        # Split, so that secret scanners don't take this test key for a Stripe secret
+        "unbeholden-lnurl/webhook-secret" = "whsec_" + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
       };
     };
 
@@ -935,8 +946,7 @@ let
         notifications.webhooks.test = {
           url = "https://127.0.0.1/hook";
           events = [ "payment.received" ];
-          # Split, so that secret scanners don't take this test key for a Stripe secret
-          secret = "whsec_" + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+          secret_file = "/etc/unbeholden-lnurl/webhook-secret";
         };
       };
     };

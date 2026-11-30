@@ -39,7 +39,9 @@ except `listen`, `state_dir` and the node connection, which the module sets.
 
 The config is world-readable in the Nix store. Store ntfy and payments API tokens and
 webhook signing keys in runtime files readable by the `unbeholden-lnurl` user, and set
-their `token_file` or `secret_file` to the path. The module doesn't generate these,
+their `token_file` or `secret_file` to the path, as a string. The module rejects `token`
+and `secret` for payments clients and webhooks, and Nix paths such as `./token`, which
+copy the file into the store. The module doesn't generate these,
 since the receiving service or client needs the same value. On a public ntfy server,
 anyone who knows the topic can read the notifications, so choose a topic that is hard
 to guess or protect it with a token. The module generates persistent verification,
@@ -53,11 +55,31 @@ preserves voucher claims, settlement cursors and zap receipts. Changing a vouche
 secret changes its URLs; changing the verification key invalidates old verify URLs.
 Treat voucher URLs as bearer secrets. A restored backup restores the voucher secret
 but not the claims made since the backup, so those vouchers can be claimed again.
+It also rolls back `payments.json`: daily budgets reset, and a client that retries a
+Lightning Address payment with the same ID after the restore gets paid again.
 
 With vouchers or payments clients, the service can pay any invoice from the node's
 Lightning balance (LND `SendPaymentV2`, Core Lightning `pay`). Only the service itself
-enforces the voucher amounts and the clients' limits. The payments API runs on the same
-listener: don't route `/payments` through a public reverse proxy.
+enforces the voucher amounts and the clients' limits. A client without `max_payment` and
+`daily_budget` can spend the whole balance, and a client without `allowed_ips` accepts
+requests from any address.
+
+The payments API runs on the same listener as the Lightning Addresses:
+
+- Don't route `/payments` through a public reverse proxy.
+- The onion service forwards the whole listener, `/payments` included. Anyone with the
+  onion address and a client's token can pay. `allowed_ips` can't tell onion clients
+  from local processes: Tor connects from `127.0.0.1`, or with namespace isolation from
+  the host's bridge address, which every host process uses.
+- If `settings.trusted_proxies` contains the address Tor connects from, an onion client
+  can send `X-Forwarded-For` with an allowed address and pass any `allowed_ips`. A local
+  reverse proxy connects from the same address as Tor, so this happens when you list
+  that proxy and enable the onion service.
+- Without [network namespace isolation](../configuration.md#network-namespace-isolation),
+  the listener is plain HTTP on the host's loopback address. While the service is down,
+  for example during a restart, or while it connects to its node at startup, another
+  local user can listen on its port and receive the tokens that clients send. Enable
+  namespace isolation if you use payments clients.
 
 Rate limits apply per client address. Behind the onion service every client comes
 from Tor's address, so they all share one limit, and one client can use it up.

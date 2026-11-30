@@ -812,6 +812,46 @@ let
         ];
       };
     };
+    testLnurlSentWebhookPermissions = {
+      expr = builtins.fromJSON ("[" + (evaluate {
+        services.unbeholden-lnurl = {
+          enable = true;
+          settings.payments.clients.shop.token_file = "/run/shop";
+          settings.notifications.webhooks.hook = {
+            url = "https://example.com/hook";
+            events = [ "payment.sent" "payment.failed" ];
+            secret_file = "/run/hook";
+          };
+        };
+      }).services.lnd.macaroons.unbeholden-lnurl.permissions + "]");
+      expected = map (action: { entity = "uri"; inherit action; }) [
+        "/routerrpc.Router/SendPaymentV2"
+        "/routerrpc.Router/TrackPaymentV2"
+        "/lnrpc.Lightning/GetInfo"
+      ];
+    };
+    testLnurlRejectsStoredSecrets = let
+      rejected = settings: lib.any (lib.hasInfix "instead of `token`, `secret` or a Nix path")
+        (failedAssertions (evaluate {
+          services.unbeholden-lnurl = { enable = true; inherit settings; };
+        }));
+      client = token: { payments.clients.shop = token; };
+      hook = secret: {
+        notifications.webhooks.hook = { url = "https://example.com/hook";
+          events = [ "payment.received" ]; } // secret;
+      };
+    in {
+      expr = map rejected [
+        (client { token_file = "/run/shop"; })
+        (client { token = "0123456789abcdef0123456789abcdef"; })
+        (client { token_file = ./configuration.nix; })
+        (client { token_file = "${./configuration.nix}"; })
+        (hook { secret_file = "/run/hook"; })
+        (hook { secret = "whsec_" + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="; })
+        (hook { secret_file = ./configuration.nix; })
+      ];
+      expected = [ false true true true false true true ];
+    };
     testLnurlRevokesUnusedRune = {
       expr = lib.mapAttrs (_: config: lib.hasInfix "unbeholden-lnurl-rune"
         config.systemd.services.clightning.postStart) {

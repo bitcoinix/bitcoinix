@@ -102,8 +102,9 @@ let
             type = with types; attrsOf (attrsOf yaml.type);
             default = {};
             description = ''
-              Signed webhook endpoints by name. Set `secret_file` instead of `secret`, so
-              that the signing key stays out of the Nix store.
+              Signed webhook endpoints by name. Each endpoint sets `secret_file` to the
+              path of a runtime file, as a string. `secret` would put the signing key in
+              the Nix store.
             '';
           };
           payments.clients = mkOption {
@@ -111,8 +112,8 @@ let
             default = {};
             description = ''
               Payments API clients by name. Each client can pay from the node's Lightning
-              balance. Set `token_file` instead of `token`, so that the token stays out of
-              the Nix store.
+              balance. Each client sets `token_file` to the path of a runtime file, as a
+              string. `token` would put the token in the Nix store.
             '';
           };
           nostr = mkOption {
@@ -153,8 +154,20 @@ let
   receiving = cfg.settings.addresses != {};
   withdraw = cfg.settings.withdraw != [];
   paying = withdraw || cfg.settings.payments.clients != {};
-  notifies = cfg.settings.notifications.ntfy != null || cfg.settings.notifications.webhooks != {};
-  subscribing = notifies || cfg.settings.nostr != null;
+  ntfy = cfg.settings.notifications.ntfy != null;
+  nostr = cfg.settings.nostr != null;
+  webhooks = attrValues cfg.settings.notifications.webhooks;
+  subscribing = ntfy || nostr
+    || any (hook: elem "payment.received" (hook.events or [])) webhooks;
+  # A path value, or a string with store context, copies the secret to the store
+  isRuntimePath = value: isString value && !hasContext value;
+  storedSecrets =
+    mapAttrsToList (name: _: "payments.clients.${name}.token_file")
+      (filterAttrs (_: client: client ? token || !isRuntimePath (client.token_file or null))
+        cfg.settings.payments.clients)
+    ++ mapAttrsToList (name: _: "notifications.webhooks.${name}.secret_file")
+      (filterAttrs (_: hook: hook ? secret || !isRuntimePath (hook.secret_file or null))
+        cfg.settings.notifications.webhooks);
   generateWithdrawSecret = cfg.settings.withdraw_secret_file != null;
 
   runeFile = "${cfg.dataDir}/cln-rune";
@@ -280,8 +293,15 @@ in {
     systemd.services.clightning.postStart = mkAfter revokeRecordedRune;
   }) (mkIf cfg.enable {
     assertions = [ {
-      assertion = receiving || paying || subscribing;
+      assertion = receiving || paying || ntfy || webhooks != [] || nostr;
       message = "services.unbeholden-lnurl requires addresses, withdraw vouchers, payments clients, notifications or nostr in its settings.";
+    } {
+      assertion = storedSecrets == [];
+      message = ''
+        services.unbeholden-lnurl: set ${concatStringsSep ", " storedSecrets} to the path
+        of a runtime file, as a string, instead of `token`, `secret` or a Nix path.
+        These would put the secret in the world-readable Nix store.
+      '';
     } ];
 
     services.lnd = mkIf isLnd {
@@ -345,7 +365,7 @@ in {
     nix-bitcoin.secrets = {
       unbeholden-lnurl-verify.user = cfg.user;
       unbeholden-lnurl-withdraw = mkIf generateWithdrawSecret { inherit (cfg) user; };
-      unbeholden-lnurl-nostr = mkIf (cfg.settings.nostr != null) { inherit (cfg) user; };
+      unbeholden-lnurl-nostr = mkIf nostr { inherit (cfg) user; };
     };
     nix-bitcoin.generateSecretsCmds.unbeholden-lnurl = concatMapStrings (name: ''
       if isAbsent ${name}; then
@@ -355,6 +375,6 @@ in {
       fi
     '') ([ "unbeholden-lnurl-verify" ]
       ++ optional generateWithdrawSecret "unbeholden-lnurl-withdraw"
-      ++ optional (cfg.settings.nostr != null) "unbeholden-lnurl-nostr");
+      ++ optional nostr "unbeholden-lnurl-nostr");
   }) ];
 }
