@@ -39,6 +39,21 @@ def test_lndconnect_onion_lnd():
     ports = onion_service_ports(succeed(f"cat {torrc}"), "lnd-rest")
     port = test_data["lndconnect-onion-lnd"]["restPort"]
     assert ports == [f"{port} unix:{lnd_rest_socket}"], ports
+    # Tor requires the `nosymfollow` mount of the socket dir and starts after it.
+    # lnd stops or restarts with the mount, before it. `systemctl show` quotes and
+    # escapes the mount's name.
+    for unit, prop in (("tor", "Requires"), ("tor", "After"), ("lnd", "PartOf"), ("lnd", "After")):
+        assert lnd_rest_mount in shlex.split(succeed(f"systemctl show -P {prop} {unit}")), (unit, prop)
+    def timestamp(unit, prop):
+        return int(succeed(f"systemctl show -P {prop} '{unit}'"))
+    # 0 for a mount that never started
+    mount_start = timestamp(lnd_rest_mount, "ActiveEnterTimestampMonotonic")
+    assert 0 < mount_start <= timestamp("tor", "ExecMainStartTimestampMonotonic")
+    # No ordering cycle at boot, which systemd would break by dropping a start job.
+    # systemd logs a cycle under the unit where it finds it, or without a unit
+    # before journald starts.
+    journal = succeed("journalctl -b -o cat -t systemd")
+    assert "ordering cycle" not in journal, journal
     assert_lnd_rest_socket()
     assert_no_lnd_rest_access()
     # lnd keeps its TCP listener
@@ -57,22 +72,57 @@ def test_lndconnect_onion_lnd_restart():
     # The preceding tests may have left lnd down
     succeed(reset, "systemctl start lnd")
     wait_for_lnd_server()
-    succeed(*[f"systemctl stop {unit}" for unit in timers + ["lnd"]])
+    succeed(f"[[ -S {lnd_rest_socket} ]]")
+    # lnd started after the mount, so lnd's mount namespace has a copy of it,
+    # which lnd's socket keeps busy
+    mount_start, lnd_start = (
+        int(succeed(f"systemctl show -P {prop} '{unit}'"))
+        for unit, prop in ((lnd_rest_mount, "ActiveEnterTimestampMonotonic"),
+                           ("lnd", "ExecMainStartTimestampMonotonic"))
+    )
+    assert 0 < mount_start <= lnd_start, (mount_start, lnd_start)
+    lnd_pid = succeed("systemctl show -P MainPID lnd").strip()
+    assert "nosymfollow" in mount_options(lnd_pid, lnd_rest_socket_dir)
+    # If lnd's onion service is public, lnd is also ordered after onion-addresses,
+    # which is ordered after tor and so after the mount. Stop it first, so that
+    # only lnd's own dependencies on the mount apply.
+    succeed(*[f"systemctl stop {unit}" for unit in timers + ["onion-addresses"]])
+    # Stopping only the mount stops lnd first, like a switch that changes the
+    # mount unit. Tor stops with the mount.
+    succeed(f"systemctl stop '{lnd_rest_mount}'")
     try:
+        machine.fail("systemctl is-active lnd")
+        machine.fail("systemctl is-active tor")
+        machine.fail(f"mountpoint -q {lnd_rest_socket_dir}")
         # lnd removes the socket when it stops
         succeed(f"[[ ! -e {lnd_rest_socket} ]]")
         assert_no_lnd_rest_access()
         # A crash leaves the socket behind. nc can't remove it after a SIGKILL.
         machine.execute(f"runuser -u lnd -- timeout -s KILL 2 nc -lU {lnd_rest_socket}")
         succeed(f"[[ -S {lnd_rest_socket} ]]")
+        # Without the dir, the mount and tor fail to start. systemd doesn't
+        # create the dir.
+        succeed(f"mv -T {lnd_rest_socket_dir} {lnd_rest_socket_dir}.orig")
+        try:
+            machine.fail("systemctl start tor")
+            succeed(f"[[ ! -e {lnd_rest_socket_dir} ]]")
+            machine.fail("systemctl is-active tor")
+            machine.fail(f"systemctl is-active '{lnd_rest_mount}'")
+        finally:
+            succeed(f"mv -T {lnd_rest_socket_dir}.orig {lnd_rest_socket_dir}")
+        # Tor's start mounts the dir again before tor starts, like a switch that
+        # adds the onion service
+        succeed("systemctl start tor", f"systemctl is-active '{lnd_rest_mount}'")
     finally:
-        succeed(reset, "systemctl start lnd", *[f"systemctl start {unit}" for unit in timers])
+        succeed(reset, "systemctl start tor lnd", *[f"systemctl start {unit}" for unit in timers])
     assert_lnd_rest_socket()
 
 
 # Only lnd can create entries in this dir, and only lnd and tor can enter it
 lnd_rest_socket_dir = "/run/lnd-rest"
 lnd_rest_socket = f"{lnd_rest_socket_dir}/rest.sock"
+# Mounts the dir on itself with `nosymfollow`
+lnd_rest_mount = r"run-lnd\x2drest.mount"
 
 
 def lnd_rest_state(curl="curl", url=f"--unix-socket {lnd_rest_socket} https://localhost"):
@@ -91,6 +141,32 @@ def assert_lnd_rest_socket():
     curl = succeed("readlink -f $(command -v curl)").strip()
     as_tor = f"nsenter -t {pid} -m -S $(id -u tor) -G $(id -g tor) --"
     assert succeed_json(f"{as_tor} {lnd_rest_state(curl)}")["state"]
+    # Tor doesn't follow symlinks in the dir, also not to lnd's socket
+    for mount_pid, mode in ((1, "rw"), (pid, "ro")):
+        options = mount_options(mount_pid, lnd_rest_socket_dir)
+        assert {"nosymfollow", mode} <= set(options), (mount_pid, options)
+    link = f"{lnd_rest_socket_dir}/link.sock"
+    succeed(f"runuser -u lnd -- ln -s rest.sock {link}")
+    try:
+        status, output = machine.execute(
+            f"{as_tor} {lnd_rest_state(curl, f'-v --unix-socket {link} https://localhost')} 2>&1"
+        )
+    finally:
+        succeed(f"rm {link}")
+    assert status == 7 and "Too many levels of symbolic links" in output, output
+    assert succeed_json(f"{as_tor} {lnd_rest_state(curl)}")["state"]
+
+
+def mount_options(pid, path):
+    """The options of the mount on `path` that process `pid` sees"""
+    options = None
+    for line in succeed(f"cat /proc/{pid}/mountinfo").splitlines():
+        fields = line.split(" ")
+        # A later mount on the same path covers the earlier ones
+        if fields[4] == path:
+            options = fields[5].split(",")
+    assert options is not None, f"{path} is no mount point in the view of process {pid}"
+    return options
 
 
 def assert_no_lnd_rest_access():

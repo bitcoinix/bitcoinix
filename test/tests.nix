@@ -1100,6 +1100,7 @@ in {
     in
       {
         clightning-replication = import ./clightning-replication.nix makeTestVM pkgs;
+        lndconnect-onion-switch = import ./lndconnect-onion-switch.nix makeTestVM pkgs;
         wireguard-lndconnect = import ./wireguard-lndconnect.nix makeTestVM pkgs;
       } // mainTests;
 

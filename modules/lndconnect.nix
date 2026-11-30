@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, utils, ... }:
 
 with lib;
 let
@@ -97,6 +97,8 @@ let
   # The `lnd-rest` onion service forwards to this socket of lnd
   lndRestSocketDir = "/run/lnd-rest";
   lndRestSocket = "${lndRestSocketDir}/rest.sock";
+  # Mounts the dir on itself with `nosymfollow`
+  lndRestMount = "${utils.escapeSystemdPath lndRestSocketDir}.mount";
 
   mkLndconnect = {
     name,
@@ -279,9 +281,41 @@ in {
           # Only lnd can create entries, and only lnd and tor can enter.
           # setgid gives the socket the tor group.
           systemd.tmpfiles.rules = [ "d '${lndRestSocketDir}' 2750 ${lnd.user} tor - -" ];
+          # Tor must only reach lnd's socket. lnd can create symlinks in the dir,
+          # so mount the dir on itself with `nosymfollow`. Then tor's connect()
+          # fails on a symlink there. lnd and tor still share the dir and its
+          # socket. Tor's bind mount of the dir copies the `nosymfollow` flag,
+          # so tor must start after this mount. If the mount fails, tor doesn't
+          # start.
+          systemd.mounts = [{
+            what = lndRestSocketDir;
+            where = lndRestSocketDir;
+            options = "bind,nosymfollow";
+            unitConfig = {
+              # The default `Before=local-fs.target` would form a cycle with the order
+              # after tmpfiles, which creates the dir at boot
+              DefaultDependencies = false;
+              # systemd would create a missing dir as root:root 0755. Then tor would
+              # start, but lnd couldn't create its socket. The failed assertion fails
+              # the start before systemd creates the dir, and tor fails with it.
+              AssertPathIsDirectory = lndRestSocketDir;
+            };
+            after = [ "systemd-tmpfiles-setup.service" ];
+            before = [ "umount.target" ];
+            conflicts = [ "umount.target" ];
+          }];
+          systemd.services.tor.unitConfig.RequiresMountsFor = [ lndRestSocketDir ];
 
           services.lnd.restSocket = lndRestSocket;
           systemd.services.lnd = {
+            # lnd's mount namespace gets a copy of the mount when lnd starts after
+            # it, and lnd's socket keeps this copy busy. The mount can't stop while
+            # lnd runs. So lnd stops or restarts with the mount, also when only the
+            # mount stops or restarts, e.g. on a switch that changes the mount unit,
+            # and lnd stops first. lnd doesn't need the mount, so it doesn't
+            # require it.
+            partOf = [ lndRestMount ];
+            after = [ lndRestMount ];
             # Right before lnd starts. lnd can't listen on a socket that a crash
             # left behind.
             preStart = mkAfter "rm -f '${lndRestSocket}'";
