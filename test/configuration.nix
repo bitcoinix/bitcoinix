@@ -1294,6 +1294,13 @@ let
         }));
       expected = [ true ];
     };
+    testBitcoindRemoteRejectsNetns = {
+      expr = map (module: failedAssertions (evaluate {
+        imports = [ ../modules/presets/bitcoind-remote.nix module ];
+        services.bitcoind.enable = true;
+      })) [ {} { nix-bitcoin.netns-isolation.enable = true; } ];
+      expected = [ [] [ "The `bitcoind-remote.nix` preset is not compatible with `netns-isolation`." ] ];
+    };
     testNetnsRejectsNftables = {
       expr = map (lib.hasInfix "uses the iptables backend") (failedAssertions netnsNftables);
       expected = [ true ];
