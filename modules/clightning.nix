@@ -47,6 +47,9 @@ let
       description = ''
         Wallet data scheme (sqlite3 or postgres) and location/connection
         parameters, as fully qualified data source name.
+
+        This value is written to the world-readable Nix store. Any local user
+        can read it, so don't put a password in it.
       '';
     };
     useBcliPlugin = mkOption {
