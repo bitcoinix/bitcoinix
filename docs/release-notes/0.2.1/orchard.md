@@ -13,5 +13,5 @@ Alternative loopback mint addresses and IPv6 Tor SOCKS listeners are supported.
 AI is off by default. The server enforces this switch for inference, scheduled
 agents, Telegram conversations and agent tools. Turning AI off blocks new work;
 provider requests already in flight may finish. Active schedules resume when AI
-is enabled again. See the [Orchard guide](../../services/orchard.md) for setup,
+is enabled again. See the [Orchard guide](../../service/orchard.md) for setup,
 AI data sharing and recovery.

@@ -300,7 +300,7 @@ and services without `tor.enforce` can reach your LAN. With it enabled:
   its port and receive what clients send, such as the credentials in a
   [ZEUS](service/zeus.md) connection or the addresses of an
   [Electrum wallet](service/electrs.md). [RTL](service/rtl.md) and
-  [Orchard](services/orchard.md) aren't affected once their systemd socket has started,
+  [Orchard](service/orchard.md) aren't affected once their systemd socket has started,
   because it holds their port while they're stopped. A namespace address exists only
   in the service's namespace, so a process in the host namespace can't receive
   connections to it.
