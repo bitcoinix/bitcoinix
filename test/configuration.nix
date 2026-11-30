@@ -2051,6 +2051,15 @@ let
       };
       expected = { failed = []; alice = [ "clnrest" ]; };
     };
+    testOperatorSudoRs = {
+      expr = lib.hasInfix "operator ALL=(lnd) NOPASSWD: ALL" (evaluate {
+        services.lnd.enable = true;
+        nix-bitcoin.operator.enable = true;
+        security.sudo.enable = false;
+        security.sudo-rs.enable = true;
+      }).security.sudo-rs.extraConfig;
+      expected = true;
+    };
     # A `mkForce` on `NODE_OPTIONS` must not drop RTL's preload unnoticed
     testRtlNodeOptions = let
       fails = env: lib.any (lib.hasInfix "NODE_OPTIONS` must contain")
