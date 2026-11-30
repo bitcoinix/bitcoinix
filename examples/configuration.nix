@@ -166,7 +166,7 @@
   # services.btcpayserver.enable = true;
   #
   # bitcoinix creates the admin account `admin@localhost` before BTCPay Server
-  # first opens its port. Its password is in `$secretsDir/btcpayserver-admin-password`.
+  # first accepts connections. Its password is in `$secretsDir/btcpayserver-admin-password`.
   # See `../docs/service/btcpayserver.md` for how to connect.
   #
   # Privacy Warning: BTCPay Server currently looks up price rates without

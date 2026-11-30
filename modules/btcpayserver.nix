@@ -8,7 +8,7 @@ let
       address = mkOption {
         type = types.str;
         default = "127.0.0.1";
-        description = "Address to listen on.";
+        description = "Address to listen on. Without netns-isolation, a numeric IP address without a zone ID.";
       };
       port = mkOption {
         type = types.port;
@@ -19,7 +19,7 @@ let
         type = types.package;
         default = config.nix-bitcoin.pkgs.btcpayserver;
         defaultText = "config.nix-bitcoin.pkgs.btcpayserver";
-        description = "The package providing btcpayserver binaries.";
+        description = "The package providing btcpayserver binaries. Without netns-isolation, it needs bitcoinix's client address patch.";
       };
       dataDir = mkOption {
         type = types.path;
@@ -164,7 +164,25 @@ let
   rootPath = optionalString (cfg.btcpayserver.rootpath != null)
     (removeSuffix "/" "/${removePrefix "/" cfg.btcpayserver.rootpath}");
   apiUrl = "http://127.0.0.1:${toString cfg.btcpayserver.port}${rootPath}/api/v1";
+
+  # Any local user could take BTCPay's port while BTCPay is stopped and collect
+  # the admin password. So a socket unit holds the port, and `btcpayserver-proxy`
+  # relays each connection to BTCPay's unix socket. With netns-isolation, only
+  # root can enter BTCPay's namespace, so BTCPay listens on its address directly.
+  useProxy = !config.nix-bitcoin.netns-isolation.enable;
+  # In BTCPay's runtime dir, which only BTCPay's user can open.
+  # BTCPay's rate limits need a client address, which a unix socket connection
+  # doesn't have. Our patch in pkgs/btcpayserver makes it 127.0.0.1.
+  socketPath = "/run/btcpayserver/btcpayserver.sock";
 in {
+  imports = [ (import ./web-interface-proxy.nix {
+    name = "btcpayserver";
+    inherit socketPath;
+    inherit (cfg.btcpayserver) user;
+    # Checkout pages keep a WebSocket open, and BTCPay is often public. 256
+    # connections would let anyone lock out the merchant. Kestrel has no limit.
+    connectionsMax = 4096;
+  }) ];
   inherit options;
 
   config = mkIf cfg.btcpayserver.enable {
@@ -265,7 +283,10 @@ in {
 
     systemd.services.btcpayserver = rec {
       wantedBy = [ "multi-user.target" ];
-      environment = dotnetNoReload;
+      environment = dotnetNoReload // optionalAttrs useProxy {
+        # Kestrel then ignores `bind` and `port` in the config file
+        ASPNETCORE_Kestrel__Endpoints__Http__Url = "http://unix:${socketPath}";
+      };
       requires = [ "postgresql.target" ];
       wants = [ "nbxplorer.service" ]
               ++ optional (cfg.btcpayserver.lightningBackend != null) "${cfg.btcpayserver.lightningBackend}.service";
@@ -277,6 +298,9 @@ in {
         # interactive plugin installation.
         # Restart rate limiting is implemented via the `startLimit*` options below.
         Restart = "always";
+      } // optionalAttrs useProxy {
+        RuntimeDirectory = "btcpayserver";
+        RuntimeDirectoryMode = "0700";
       } // nbLib.allowedIPAddresses cfg.btcpayserver.tor.enforce;
       startLimitIntervalSec = 30;
       startLimitBurst = 10;
@@ -285,7 +309,7 @@ in {
     # BTCPay Server makes the first account that registers the server admin,
     # which can use the internal Lightning node. Until then, anyone who can
     # reach its port can take that account. So create the admin before
-    # btcpayserver opens the port: run BTCPay in a private network namespace,
+    # btcpayserver accepts connections: run BTCPay in a private network namespace,
     # which no other process can reach, and register through its API. BTCPay
     # then closes registration, because `disable-registration` defaults to true.
     systemd.services.btcpayserver-admin = rec {

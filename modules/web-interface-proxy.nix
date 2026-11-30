@@ -2,11 +2,16 @@
 # local user could serve a login page there and collect the operator's password.
 # With netns-isolation only root can enter the dashboard's network namespace,
 # so the dashboard listens on TCP itself.
-{ name, socketPath, user }:
+# `connectionsMax` raises the proxy's default limit of 256 connections.
+{ name, socketPath, user, connectionsMax ? null }:
 { config, lib, pkgs, ... }:
 
 with lib;
 let
+  # Each connection holds two sockets, a duplicate of each and two pipes. Some
+  # more fds go to the listening socket, the event loop and the resolver.
+  fdsPerConnection = 8;
+  fdsReserved = 64;
   cfg = config.services.${name};
   dataDir = cfg.dataDir or null;
   nbLib = config.nix-bitcoin.lib;
@@ -71,7 +76,9 @@ in {
       # A service hitting its start limit would close the listening socket.
       startLimitIntervalSec = 0;
       serviceConfig = nbLib.defaultHardening // {
-        ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd ${socketPath}";
+        ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd"
+          + optionalString (connectionsMax != null) " --connections-max=${toString connectionsMax}"
+          + " ${socketPath}";
         # The dashboard grants this user access to its Unix socket.
         User = user;
         # Fail closed if a mask is missing. The socket stays held while the
@@ -86,6 +93,8 @@ in {
         RestartSec = "1s";
         RestartSteps = 5;
         RestartMaxDelaySec = "1min";
+      } // optionalAttrs (connectionsMax != null) {
+        LimitNOFILE = connectionsMax * fdsPerConnection + fdsReserved;
       };
     };
   };

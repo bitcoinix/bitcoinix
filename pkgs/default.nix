@@ -34,7 +34,6 @@ let self = {
   pinned = {
     inherit (pkgs)
       bitcoind
-      btcpayserver
       cashu-cdk
       charge-lnd
       clboss
@@ -49,6 +48,11 @@ let self = {
       rtl;
 
     inherit pkgs;
+
+    # A connection on a unix socket has no client address. See modules/btcpayserver.nix.
+    btcpayserver = pkgs.btcpayserver.overrideAttrs (old: {
+      patches = (old.patches or []) ++ [ ./btcpayserver/client-address.patch ];
+    });
 
     trustedcoin = pkgs.trustedcoin.overrideAttrs (old: {
       patches = (old.patches or []) ++ [
