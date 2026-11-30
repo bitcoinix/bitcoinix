@@ -1179,6 +1179,13 @@ let
         { rpcEndpoint = "0.0.0.0:10010"; extraIPs = [ "0.0.0.0" ]; }
       ];
     };
+    testAddressWithPort = {
+      expr = map (address: base.config.nix-bitcoin.lib.addressWithPort address 3010)
+        [ "::1" "127.0.0.1" "::" "0.0.0.0" "[::1]" "[::]" "fe80::1%eth0" ];
+      expected = [
+        "[::1]:3010" "127.0.0.1:3010" "[::1]:3010" "127.0.0.1:3010" "[::1]:3010" "[::1]:3010" "[fe80::1%eth0]:3010"
+      ];
+    };
     testLndRejectsMalformedRpcAddress = {
       expr = lib.all (rpcAddress: !(builtins.tryEval (evaluate {
         services.lnd = { enable = true; inherit rpcAddress; };
