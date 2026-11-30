@@ -28,6 +28,7 @@
   - [Backups](service/backups.md)
   - [electrs and Fulcrum](service/electrs.md)
   - [RTL](service/rtl.md)
+  - [Lightning Terminal](service/lightning-terminal.md)
   - [BTCPay Server](service/btcpayserver.md)
   - [Unbeholden LNURL](service/unbeholden-lnurl.md)
   - [Unbeholden Wallet](service/unbeholden-wallet.md)

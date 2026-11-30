@@ -87,6 +87,7 @@ jobs:
           - testnet4
           - wireguard-lndconnect
           - lndconnect-onion-switch
+          - lightning-terminal
           - setup-secrets
           - unbeholden-wallet-electrs
           - unbeholden-wallet-electrs-netns

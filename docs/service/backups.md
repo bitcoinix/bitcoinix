@@ -8,7 +8,7 @@ default. See the Backups section in
 and the [module](https://github.com/bitcoinix/bitcoinix/blob/master/modules/backups.nix)
 for the options.
 
-The backup includes the data directories of bitcoind, lnd, Core Lightning, NBXplorer
+The backup includes the data directories of bitcoind, lnd, Lightning Terminal, Core Lightning, NBXplorer
 and BTCPay Server, dumps of the BTCPay Server databases, `/var/lib/tor`,
 `/var/lib/nixos` and, with `nix-bitcoin.generateSecrets`, the secrets directory.
 It leaves out the mainnet, signet and testnet4 blockchains and their indexes

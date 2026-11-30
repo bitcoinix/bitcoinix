@@ -44,6 +44,7 @@ let
     inherit (nbPkgs) bitcoind electrs fulcrum rtl;
     clightning = config.services.clightning.package;
     lnd = config.services.lnd.package;
+    lightning-terminal = config.services.lightning-terminal.package;
     cdk-mintd = config.services.cdk-mintd.package;
     orchard = config.services.orchard.package;
     btcpayserver = config.services.btcpayserver.package;
@@ -216,6 +217,7 @@ in {
       fulcrum = mkInfo "";
       btcpayserver = mkInfo "";
       rtl = mkInfo "";
+      lightning-terminal = mkInfo "";
       mempool = mkInfo "";
       mempool-frontend = name: cfg: mkInfoLong {
         inherit name cfg;

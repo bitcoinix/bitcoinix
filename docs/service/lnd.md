@@ -6,7 +6,7 @@
 
 `services.lnd.macaroons.<name>` gives a service its own macaroon with only the
 permissions it needs. Each time lnd starts, bitcoinix creates the macaroon at
-`/run/lnd/<name>.macaroon`, readable only by `user`. BTCPay Server, charge-lnd, RTL and
+`/run/lnd/<name>.macaroon`, readable only by `user`. BTCPay Server, charge-lnd, Lightning Terminal, RTL and
 Unbeholden LNURL on lnd get their macaroons this way.
 
 ```nix
@@ -60,7 +60,7 @@ if the macaroon has optional permissions, also add `config.services.lnd.package`
 the triggers.
 
 BTCPay Server reads its macaroon for each request to lnd, and charge-lnd for each
-run. RTL copies its macaroon when it starts, and it restarts with lnd.
+run. RTL and Lightning Terminal copy their macaroons when they start, and they restart with lnd.
 
 ### Revoke a macaroon
 

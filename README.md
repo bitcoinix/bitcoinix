@@ -128,6 +128,7 @@ NixOS modules ([src](modules/modules.nix))
   * [lndconnect](https://github.com/LN-Zap/lndconnect): connect your wallet to LND or
     Core Lightning [via WireGuard](./docs/service/zeus.md#connect-via-wireguard) or
     [Tor](./docs/service/zeus.md#connect-via-tor)
+  * [Lightning Terminal (litd)](https://github.com/lightninglabs/lightning-terminal): web interface, Lightning Node Connect gateway, and subserver manager for LND
   * [Ride The Lightning (RTL)](https://github.com/Ride-The-Lightning/RTL): web interface for LND and Core Lightning
   * [mempool](https://github.com/mempool/mempool): Bitcoin visualizer, explorer, and API service
   * [CDK Mintd](https://github.com/cashubtc/cdk): Cashu mint with LND or Core Lightning and optional on-chain payments

@@ -39,6 +39,7 @@ systemctl show bitcoind
 
 - [electrs and Fulcrum](service/electrs.md): connect Electrum wallets through Tor.
 - [RTL](service/rtl.md): access the web interface and manage backend credentials.
+- [Lightning Terminal](service/lightning-terminal.md): open the web interface and pair with Lightning Node Connect.
 - [BTCPay Server](service/btcpayserver.md): sign in and choose a Lightning backend.
 - [Unbeholden LNURL](service/unbeholden-lnurl.md): receive payments with Lightning Addresses.
 - [Unbeholden Wallet](service/unbeholden-wallet.md): connect the watch-only browser wallet.

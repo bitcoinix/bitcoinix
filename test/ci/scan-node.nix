@@ -49,6 +49,13 @@ in
       services.cdk-mintd.enable = true;
       # Include the BIP39 mnemonic generator used for the optional BDK wallet.
       services.cdk-mintd.onchain.enable = true;
+      services.lightning-terminal = {
+        enable = true;
+        taproot-assets.enable = true;
+        loop.enable = true;
+        pool.enable = true;
+        autopilot.enable = true;
+      };
 
       services.electrs.enable = true;
       services.fulcrum.enable = true;
