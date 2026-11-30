@@ -525,7 +525,7 @@ Most bitcoinix services (those that use `nix-bitcoin.lib.defaultHardening`, like
 `bitcoind`, `clightning` and `lnd`) see `/run` and `/dev` as read-only.
 A custom `preStart`, `postStart` or `ExecStartPost` command in these services that
 writes there fails with `Read-only file system`.
-The service's own `RuntimeDirectory` (e.g. `/run/lnd`) and data dir stay writable,
+The service's own `RuntimeDirectory` (e.g. `/run/bitcoind`) and data dir stay writable,
 and so do device nodes like `/dev/null`.
 
 To allow writing to another path, add it to `ReadWritePaths`. The path must exist

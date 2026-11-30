@@ -505,7 +505,7 @@ def test_lnd_macaroon_revocation():
     succeed(f"rm -r {copies}")
 
     # The restart after deleting root keys must not undo a stop that came
-    # first. A stop also removes the macaroons.
+    # first. A stop keeps the macaroons.
     # charge-lnd `requires` lnd, so pause its timer.
     timers = ["charge-lnd.timer"] if "charge-lnd" in enabled_tests else []
     script = succeed(
@@ -515,7 +515,8 @@ def test_lnd_macaroon_revocation():
     restart_lnd = succeed(
         f"grep -oE '/nix/store/[^ ]+-lnd-restart-after-macaroon-cleanup' {script} | head -1"
     ).strip()
-    succeed(*[f"systemctl stop {unit}" for unit in timers], "systemctl stop lnd", "! test -e /run/lnd")
+    succeed(*[f"systemctl stop {unit}" for unit in timers], "systemctl stop lnd",
+            *[f"test -f /run/lnd/{name}.macaroon" for name in configured])
     succeed(restart_lnd)
     assert_full_match("systemctl show -P ActiveState lnd", "inactive\n")
     # A stop of lnd waits while a unit that runs after lnd stops. If the

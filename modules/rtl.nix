@@ -183,8 +183,8 @@ let
   runuser = "${pkgs.util-linux}/bin/runuser";
 
   # Shared by the root scripts that copy lnd/clightning credentials to RTL.
-  # The source dirs are writable by the lnd/clightning user and `cfg.dataDir` is
-  # writable by the rtl user, so any of them could place symlinks there.
+  # The clightning source dir is writable by the clightning user and `cfg.dataDir`
+  # is writable by the rtl user, so either of them could place symlinks there.
   # So never access paths in these dirs as root:
   # - Read the source as the user that owns it (`runuser`), into "$tmpFile",
   #   a file in a fresh dir that only root can write to.
@@ -437,8 +437,8 @@ in {
         ++ optional cfg.nodes.lnd.enable
           # Copy the macaroon that lnd creates for RTL (`services.lnd.macaroons.rtl`)
           # to the file that RTL reads. Read it as the rtl user, who owns it.
-          # The lnd user can write `/run/lnd`. So don't follow a symlink, which could
-          # make this copy a file of the rtl user, and RTL send it to lnd.
+          # Don't follow a symlink, which could make this copy a file of the rtl
+          # user, and RTL send it to lnd.
           (nbLib.rootScript "rtl-copy-macaroon" ''
             ${installAsRtl}
             ${runuser} -u ${cfg.user} -- \
