@@ -86,7 +86,8 @@ from Tor's address, so they all share one limit, and one client can use it up.
 
 Set `services.unbeholden-lnurl.tor.proxy = true;` to send notifications, webhooks, Nostr
 publishing and the payments API's Lightning Address lookups through Tor. Without the
-proxy, the service can't pay onion Lightning Addresses. The local node connection stays
+proxy, the service can't pay onion Lightning Addresses, or addresses whose server has a
+private IP address. The local node connection stays
 direct. Zap receipts go to relays that the payer chooses, so without the proxy anyone who
 pays a zap learns the node's IP address, even when the Lightning Address is published
 only as an onion.

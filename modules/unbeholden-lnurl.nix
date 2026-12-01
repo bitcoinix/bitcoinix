@@ -168,6 +168,15 @@ let
     ++ mapAttrsToList (name: _: "notifications.webhooks.${name}.secret_file")
       (filterAttrs (_: hook: hook ? secret || !isRuntimePath (hook.secret_file or null))
         cfg.settings.notifications.webhooks);
+  voucherIds = concatMap (voucher:
+    if voucher.id or "" != "" then [ voucher.id ]
+    else if voucher.prefix or "" != "" then
+      genList (i: let n = toString (i + 1); in
+        "${voucher.prefix}-${fixedWidthString (max 3 (stringLength n)) "0" n}")
+        (voucher.count or 0)
+    else []) cfg.settings.withdraw;
+  duplicateVoucherIds = attrNames (filterAttrs (_: n: n > 1)
+    (zipAttrsWith (_: length) (map (id: { ${id} = id; }) voucherIds)));
   generateWithdrawSecret = cfg.settings.withdraw_secret_file != null;
 
   runeFile = "${cfg.dataDir}/cln-rune";
@@ -295,6 +304,9 @@ in {
     assertions = [ {
       assertion = receiving || paying || ntfy || webhooks != [] || nostr;
       message = "services.unbeholden-lnurl requires addresses, withdraw vouchers, payments clients, notifications or nostr in its settings.";
+    } {
+      assertion = duplicateVoucherIds == [];
+      message = "services.unbeholden-lnurl: duplicate withdraw voucher IDs: ${concatStringsSep ", " duplicateVoucherIds}";
     } {
       assertion = storedSecrets == [];
       message = ''

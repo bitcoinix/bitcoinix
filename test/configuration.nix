@@ -852,6 +852,24 @@ let
       ];
       expected = [ false true true true false true true ];
     };
+    testLnurlRejectsDuplicateVoucherIds = let
+      voucher = attrs: { domain = "example.com"; description = "Tip"; amount = 1000; } // attrs;
+      duplicates = withdraw: lib.filter (lib.hasPrefix "services.unbeholden-lnurl: duplicate withdraw voucher IDs")
+        (failedAssertions (evaluate {
+          services.unbeholden-lnurl = { enable = true; settings.withdraw = withdraw; };
+        }));
+    in {
+      expr = map duplicates [
+        [ (voucher { id = "tip-001"; }) (voucher { prefix = "tip"; count = 2; }) ]
+        [ (voucher { id = "tip-1000"; }) (voucher { prefix = "tip"; count = 1000; }) ]
+        [ (voucher { id = "tip-003"; }) (voucher { prefix = "tip"; count = 2; }) ]
+      ];
+      expected = [
+        [ "services.unbeholden-lnurl: duplicate withdraw voucher IDs: tip-001" ]
+        [ "services.unbeholden-lnurl: duplicate withdraw voucher IDs: tip-1000" ]
+        []
+      ];
+    };
     testLnurlRevokesUnusedRune = {
       expr = lib.mapAttrs (_: config: lib.hasInfix "unbeholden-lnurl-rune"
         config.systemd.services.clightning.postStart) {
@@ -1182,7 +1200,7 @@ let
       ];
       expected = [ false false true true ];
     };
-    # Before 0.2.1, Unbeholden LNURL titled voucher payouts "Voucher claimed" in ntfy
+    # Before 0.2.2, Unbeholden LNURL titled voucher payouts "Voucher claimed" in ntfy
     testVersioningLnurlVoucherNtfy = let
       lnurl = settings: { services.unbeholden-lnurl = { enable = true; inherit settings; }; };
       ntfy.notifications.ntfy = { url = "https://ntfy.sh"; topic = "test"; };
