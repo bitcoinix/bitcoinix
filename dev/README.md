@@ -141,6 +141,30 @@ te -s myscenario vm
 
 See also: [test/README.md](../test/README.md)
 
+## Linters and the pre-commit hook
+
+[`test/lint.nix`](../test/lint.nix) defines the linters: actionlint, deadnix,
+shellcheck, statix and zizmor. CI runs each of them as a separate `lint (<linter>)`
+check. Run them all locally with `./test/run-tests.sh lint`.
+
+An optional Git pre-commit hook runs the same linters on the whole staged tree,
+so a finding in any file blocks the commit, not only in the files it changes.
+It prints only the output of failing linters.
+To install it, run from the repository root:
+
+```bash
+nix build --out-link "$(git rev-parse --git-path hooks/pre-commit)" .#pre-commit-hook
+```
+
+The command fails if a pre-commit hook file already exists, but replaces a symlink,
+like an earlier install of this hook. The hook is a link to a Nix store path,
+which Nix keeps as a garbage collection root.
+It runs the linters of the checkout it was installed from, so checking out
+untrusted code doesn't change what the hook runs. When `test/lint.nix` changes,
+the hook prints a warning; run the command again to update it.
+To skip the hook for one commit, use `git commit --no-verify`.
+To uninstall it, delete the link: `rm "$(git rev-parse --git-path hooks/pre-commit)"`.
+
 ## Adding a new service
 
 It's easiest to use an existing service as a template:

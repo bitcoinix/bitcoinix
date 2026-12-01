@@ -1,8 +1,8 @@
-pkgs:
+{ pkgs, packages }:
 
 pkgs.mkShell {
-  # Nix linters, also run by the `nix-lint` flake check
-  packages = [ pkgs.deadnix pkgs.statix ];
+  # The linters of ../../test/lint.nix
+  inherit packages;
 
   shellHook = ''
     # A known rev from the master branch to test whether `nix develop`

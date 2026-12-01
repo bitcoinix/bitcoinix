@@ -26,7 +26,7 @@ the next section before trying `nix develop` or builds.
 ```bash
 nix develop                 # shell with run-tests.sh + helper/* on PATH
 nix flake check --all-systems
-./test/shellcheck.sh        # shellchecks every .sh and shebang'd extensionless file
+./test/run-tests.sh lint    # all linters of test/lint.nix (also part of the flake check)
 nix run nixpkgs#mdbook -- build   # build the docs into ./book (gitignored)
 nix run nixpkgs#mdbook -- serve   # serve the docs locally with live reload
 # build the docs with the module option list, as published
@@ -81,12 +81,12 @@ sudo ./test/run-tests.sh container          # fast container; needs systemd + ro
 ```
 
 - No scenario + explicit command ⇒ `default`; no args at all ⇒ the `basic` set.
-- `run-tests.sh` targets: `build vm debug container eval shellcheck flake examples
+- `run-tests.sh` targets: `build vm debug container eval lint flake examples
   deploymentExamples all`.
 - `--copy-src` snapshots the source so edits during a run don't affect it.
 - CI (`.github/workflows/test.yml`, PRs + pushes to `master`) runs the `basic`
   scenarios, `nix flake check --all-systems`, `test/nixos-search/ci-test.sh`,
-  `test/ci/deployment-examples.sh`, and shellcheck. Builds are cached in the `bitcoinix` Cachix cache. The rulesets on `master`
+  `test/ci/deployment-examples.sh`, and one `lint` job per linter. Builds are cached in the `bitcoinix` Cachix cache. The rulesets on `master`
   and release tags require the `ci_gate` job; add any new CI job to its `needs`.
 - Documentation-only PRs skip VM, deployment-example and nixos-search jobs; see
   `test/README.md#ci-scheduling-and-caching`. Fast checks still run.
@@ -117,10 +117,13 @@ sudo ./test/run-tests.sh container          # fast container; needs systemd + ro
 - `pkgs/default.nix` selects nixpkgs service packages in its `pinned` attribute set
   and applies local overrides. The version manifest reads this selection directly.
 - Only `x86_64-linux` and `aarch64-linux` are supported and tested.
-- Static checks: `nix flake check` (including the `nix-lint` check: deadnix for
-  unused bindings and arguments, statix with `statix.toml`) and `./test/shellcheck.sh`,
-  which also covers shebang'd extensionless files. Both linters are in `nix develop`;
-  mark intentionally unused bindings with `# deadnix: skip`. No Nix formatter is set up.
+- Linters are defined once in `test/lint.nix`: actionlint, deadnix (unused bindings and
+  arguments), shellcheck (`*.sh` and shebang'd extensionless files), statix (`statix.toml`)
+  and zizmor (workflow security, offline audits). Each is a flake check, a `lint` CI
+  matrix job and part of the optional pre-commit hook (`dev/README.md`). A new linter
+  needs an entry in that matrix. All are in `nix develop`. Mark intentionally unused
+  bindings with `# deadnix: skip` and accepted zizmor findings with
+  `# zizmor: ignore[<audit>]` plus the reason. No Nix formatter is set up.
 
 ## Deployment examples
 

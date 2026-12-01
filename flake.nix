@@ -91,13 +91,15 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
         nbPkgs = self.lib.mkNbPkgs { inherit system pkgs; };
+        lint = import ./test/lint.nix { inherit pkgs; src = self; };
       in rec {
         checks = {
           ci-workflows = pkgs.runCommand "nix-bitcoin-ci-workflows" {
             nativeBuildInputs = [ pkgs.bash pkgs.coreutils
               (pkgs.python3.withPackages (ps: [ ps.pyyaml ])) ];
           } ''
-            python ${./test/ci/workflow-tests.py} ${./.github/workflows/test.yml} ${./test/ci}
+            python ${./test/ci/workflow-tests.py} ${./.github/workflows/test.yml} ${./test/ci} \
+              ${pkgs.writeText "linters.json" (builtins.toJSON (builtins.attrNames lint.checks))}
             touch "$out"
           '';
 
@@ -130,16 +132,9 @@
             python ${./test/ci/cve-tests.py} ${./test/ci}
             touch "$out"
           '';
-          # Unused bindings and arguments (deadnix) and statix lints, see ./statix.toml
-          nix-lint = pkgs.runCommand "nix-bitcoin-nix-lint" {
-            nativeBuildInputs = [ pkgs.deadnix pkgs.statix ];
-          } ''
-            cd ${self}
-            deadnix --fail .
-            statix check .
-            touch "$out"
-          '';
-        };
+        }
+        # One check per linter, see ./test/lint.nix
+        // lint.checks;
 
         packages = flake-utils.lib.flattenTree (removeAttrs nbPkgs [
           "fetchNodeModules"
@@ -164,6 +159,10 @@
           {
             extra-container = self.inputs.extra-container.packages.${system}.default;
 
+            # All linters, and the optional pre-commit hook. See ./test/lint.nix
+            lint = lint.all;
+            inherit (lint) pre-commit-hook;
+
             ciTestInfo = import ./test/ci/test-info.nix pkgs legacyPackages.instantiateTests;
 
             # The option list of docs/options.md, inserted by helper/docs/build.py
@@ -184,7 +183,10 @@
           };
         };
 
-        devShells.default = import ./dev/dev-env/dev-shell.nix pkgs;
+        devShells.default = import ./dev/dev-env/dev-shell.nix {
+          inherit pkgs;
+          inherit (lint) packages;
+        };
       }
     ));
 }

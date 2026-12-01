@@ -353,13 +353,15 @@ deploymentExamples() {
     "$scriptDir/ci/deployment-examples.sh"
 }
 
-shellcheck() {
-    "$scriptDir/shellcheck.sh"
+# Run all linters of ./lint.nix on the tracked files.
+# These are also run on the CI server.
+lint() {
+    nix build --no-link -L --keep-going "$scriptDir/..#lint"
 }
 
 all() {
     buildable "$@"
-    shellcheck
+    lint
     examples
     deploymentExamples
     flake

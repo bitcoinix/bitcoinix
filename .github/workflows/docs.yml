@@ -25,7 +25,9 @@ on:
       # The logo and favicons in docs/img/ and theme/ are symlinks into assets/
       - 'assets/**'
       - '.github/workflows/docs.yml'
-  workflow_run:
+  # Only "Verify release tags" triggers it, which never runs for pull requests. As noted
+  # above, these runs use the workflow and the tooling from the default branch.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: ['Verify release tags']
     types: [completed]
   workflow_dispatch:
@@ -67,6 +69,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
       - name: Build docs
         run: nix shell --inputs-from . nixpkgs#{git,mdbook,python3} -c python3 helper/docs/build.py book
@@ -85,6 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
           fetch-tags: true
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
@@ -129,12 +134,12 @@ jobs:
               -c python3 "$trusted/helper/docs/build.py" site \
                   --repo "$GITHUB_WORKSPACE" --latest "$version" --out "$site" \
                   --fetch-release "$trusted/helper/fetch-release.sh"
-          echo "BOOK_DIR=$site" >> "$GITHUB_ENV"
       # Workflow-changing PRs validate the release build but never publish it.
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: ${{ env.BOOK_DIR }}
+          # The `--out` directory of build.py above
+          path: ${{ runner.temp }}/site
 
   deploy:
     needs: build_release
