@@ -6,7 +6,7 @@ let
     "hardware-configuration.nix".file = toString ../hardware-configuration.nix;
   };
 
-  krops = (import <nix-bitcoin> {}).krops;
+  inherit (import <nix-bitcoin> {}) krops;
 in
 krops.pkgs.krops.writeDeploy "deploy" {
   inherit target;

@@ -162,7 +162,7 @@ let
         # Select units by either part of the restriction, so that a unit that
         # overrides its allow list or its masks fails the test instead of dropping out.
         # A unit without a network of its own, like rtl-proxy, has no IP filter to check.
-        isRestricted = service: let serviceConfig = service.serviceConfig; in
+        isRestricted = service: let inherit (service) serviceConfig; in
           !(serviceConfig.PrivateNetwork or false)
           && (elem "127.0.0.1/32" (toList (serviceConfig.IPAddressAllow or []))
               || elem "/run/nscd" (toList (serviceConfig.InaccessiblePaths or [])));
@@ -845,10 +845,9 @@ let
       systemd.services.cdk-mintd-backup.startLimitIntervalSec = 0;
       systemd.services.duplicity.startLimitIntervalSec = 0;
       systemd.services.clightning.startLimitIntervalSec = 0;
-      test.data.cdk-mintd-recovery-pre-start = config.nix-bitcoin.lib.script "cdk-wallet-recovery" (
-        (extendModules { modules = [{ services.cdk-mintd.onchain.allowNewWallet = mkForce true; }]; })
-          .config.systemd.services.cdk-mintd.preStart
-      );
+      test.data.cdk-mintd-recovery-pre-start = let
+        recovery = extendModules { modules = [{ services.cdk-mintd.onchain.allowNewWallet = mkForce true; }]; };
+      in config.nix-bitcoin.lib.script "cdk-wallet-recovery" recovery.config.systemd.services.cdk-mintd.preStart;
       test.data.cdk-mintd-ipv6-pre-starts = map (address: (extendModules { modules = [{
         services.cdk-mintd = { backend = mkForce "lnd"; address = mkForce "::"; };
         services.lnd.rpcAddress = mkForce address;
@@ -1047,6 +1046,8 @@ let
   });
 
   ## Example scenarios that showcase extra features
+  # Kept as documentation, see ../dev/dev-env/template-scenarios.nix
+  # deadnix: skip
   exampleScenarios = with lib; {
     # Run a selection of tests in scenario 'netns'
     selectedTests = {

@@ -134,7 +134,7 @@ in {
 
     users.users.${cfg.user} = {
       isSystemUser = true;
-      group = cfg.group;
+      inherit (cfg) group;
       extraGroups = [ "bitcoinrpc-public" ];
     };
     users.groups.${cfg.group} = {};

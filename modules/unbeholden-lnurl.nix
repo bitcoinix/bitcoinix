@@ -121,7 +121,7 @@ let
         The config is world-readable in the Nix store: put secrets in files.
       '';
     };
-    tor = nbLib.tor;
+    inherit (nbLib) tor;
   };
 
   cfg = config.services.unbeholden-lnurl;
@@ -315,14 +315,14 @@ in {
 
     users.users.${cfg.user} = {
       isSystemUser = true;
-      group = cfg.group;
+      inherit (cfg) group;
     };
     users.groups.${cfg.group} = {};
 
     nix-bitcoin.secrets = {
       unbeholden-lnurl-verify.user = cfg.user;
-      unbeholden-lnurl-withdraw = mkIf generateWithdrawSecret { user = cfg.user; };
-      unbeholden-lnurl-nostr = mkIf (cfg.settings.nostr != null) { user = cfg.user; };
+      unbeholden-lnurl-withdraw = mkIf generateWithdrawSecret { inherit (cfg) user; };
+      unbeholden-lnurl-nostr = mkIf (cfg.settings.nostr != null) { inherit (cfg) user; };
     };
     nix-bitcoin.generateSecretsCmds.unbeholden-lnurl = concatMapStrings (name: ''
       if isAbsent ${name}; then

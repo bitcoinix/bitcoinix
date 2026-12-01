@@ -150,7 +150,7 @@ let
         default = cfg.user;
         description = "The group as which to run Mempool.";
       };
-      tor = nbLib.tor;
+      inherit (nbLib) tor;
     };
 
     # Internal read-only options used by `./nodeinfo.nix` and `./onion-services.nix`
@@ -325,7 +325,7 @@ in {
         SOCKET = "/run/mysqld/mysqld.sock";
         PID_DIR = cacheDir;
       };
-    } // optionalAttrs (cfg.tor.proxy) {
+    } // optionalAttrs cfg.tor.proxy {
       # Use Tor for rate fetching and pool updating
       SOCKS5PROXY = {
         ENABLED = true;
@@ -388,13 +388,13 @@ in {
 
     users.users.${cfg.user} = {
       isSystemUser = true;
-      group = cfg.group;
+      inherit (cfg) group;
     };
     users.groups.${cfg.group} = {};
 
     nix-bitcoin.secrets = {
       bitcoin-rpcpassword-mempool = {
-        user = bitcoind.user;
+        inherit (bitcoind) user;
         inherit (cfg) group;
       };
       bitcoin-HMAC-mempool.user = bitcoind.user;

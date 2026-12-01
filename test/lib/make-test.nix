@@ -26,7 +26,7 @@ let
       cfg = nodes.machine;
       data = {
         data = cfg.test.data;
-        tests = cfg.tests;
+        inherit (cfg) tests;
       };
       dataFile = pkgs.writeText "test-data" (builtins.toJSON data);
       initData = ''

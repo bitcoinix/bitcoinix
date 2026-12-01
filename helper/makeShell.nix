@@ -1,4 +1,9 @@
-{ configDir, shellVersion ? null, extraShellInitCmds ? (_: "") }:
+# `shellVersion` is unused but kept, because existing shell.nix files pass it
+{ configDir
+, # deadnix: skip
+  shellVersion ? null
+, extraShellInitCmds ? (_: "")
+}:
 let
   pinned = import ../pkgs/nixpkgs-pinned.nix;
   pkgs = import nixpkgs { config = {}; overlays = []; };

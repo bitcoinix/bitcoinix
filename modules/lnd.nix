@@ -144,7 +144,7 @@ let
       default = "${secretsDir}/lnd-cert";
       description = "LND TLS certificate path.";
     };
-    tor = nbLib.tor;
+    inherit (nbLib) tor;
   };
 
   cfg = config.services.lnd;
@@ -176,7 +176,7 @@ let
   bitcoind = config.services.bitcoind;
 
   bitcoindRpcAddress = nbLib.connectAddress bitcoind.rpc.address;
-  networkDir = cfg.networkDir;
+  inherit (cfg) networkDir;
   # Matches the addresses that lnd's ZMQ client (lightninglabs/gozmq) parses.
   # It reads the host up to the first colon, so it can't use an IPv6 address,
   # with or without brackets.
@@ -200,7 +200,7 @@ let
     bitcoin.${bitcoind.network}=1
     bitcoin.node=bitcoind
 
-    ${optionalString (cfg.tor.proxy) "tor.active=true"}
+    ${optionalString cfg.tor.proxy "tor.active=true"}
     ${optionalString (cfg.tor-socks != null) "tor.socks=${cfg.tor-socks}"}
 
     bitcoind.rpchost=${bitcoindRpcAddress}:${toString bitcoind.rpc.port}
@@ -382,7 +382,7 @@ in {
 
     users.users.${cfg.user} = {
       isSystemUser = true;
-      group = cfg.group;
+      inherit (cfg) group;
       extraGroups = [ "bitcoinrpc-public" ];
       home = cfg.dataDir; # lnd creates .lnd dir in HOME
     };

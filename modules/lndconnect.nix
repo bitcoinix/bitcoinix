@@ -258,7 +258,7 @@ in {
               enableOnion = lnd.lndconnect.onion;
               onionService = "${lnd.user}/lnd-rest";
               port = lnd.restPort;
-              certPath = lnd.certPath;
+              inherit (lnd) certPath;
               authSecretPath = "${lnd.networkDir}/admin.macaroon";
             }
           )];
@@ -349,7 +349,7 @@ in {
               secretsOwner = clightning.user;
               enableOnion = clnrest.lnconnect.onion;
               userOnionService = "clnrest";
-              port = clnrest.port;
+              inherit (clnrest) port;
               # Ask clightning for clnrest's cert dir, which `clnrest-certs` can change.
               # The query fails when clightning is down, or when the caller can't read
               # a config file that lightning-cli reads, for example an include file.
@@ -380,7 +380,7 @@ in {
             relay.onionServices.clnrest = nbLib.mkOnionService {
               target.addr = nbLib.connectAddress clnrest.address;
               target.port = clnrest.port;
-              port = clnrest.port;
+              inherit (clnrest) port;
             };
           };
           # The operator's copy also allows nodeinfo to show the clnrest onion address.
