@@ -153,7 +153,8 @@ let
   isLnd = cfg.backend == "lnd";
   receiving = cfg.settings.addresses != {};
   withdraw = cfg.settings.withdraw != [];
-  paying = withdraw || cfg.settings.payments.clients != {};
+  paymentsClients = cfg.settings.payments.clients != {};
+  paying = withdraw || paymentsClients;
   ntfy = cfg.settings.notifications.ntfy != null;
   nostr = cfg.settings.nostr != null;
   webhooks = attrValues cfg.settings.notifications.webhooks;
@@ -315,6 +316,19 @@ in {
         These would put the secret in the world-readable Nix store.
       '';
     } ];
+
+    warnings = optional (paymentsClients && !config.nix-bitcoin.netns-isolation.enable) ''
+      services.unbeholden-lnurl: payments clients without nix-bitcoin.netns-isolation.
+      While the service is down or connecting to its node, another local user can listen
+      on ${cfg.address}:${toString cfg.port}, receive the clients' tokens and pay from the node.
+      Enable nix-bitcoin.netns-isolation.
+    '' ++ optional (paymentsClients && config.nix-bitcoin.onionServices.unbeholden-lnurl.enable) ''
+      services.unbeholden-lnurl: the onion service exposes the payments API at /payments.
+      `allowed_ips` can't tell onion clients from local processes, and if
+      `settings.trusted_proxies` contains the address Tor connects from, an onion client
+      passes any `allowed_ips` with `X-Forwarded-For`. Disable
+      nix-bitcoin.onionServices.unbeholden-lnurl or the payments clients.
+    '';
 
     services.lnd = mkIf isLnd {
       enable = true;

@@ -852,6 +852,33 @@ let
       ];
       expected = [ false true true true false true true ];
     };
+    testLnurlWarnsAboutPaymentsExposure = let
+      warnings = module: map (warning: lib.head (lib.splitString "\n" warning))
+        (builtins.filter (lib.hasPrefix "services.unbeholden-lnurl:") (evaluate {
+          imports = [ module ];
+          services.unbeholden-lnurl = {
+            enable = true;
+            settings.payments.clients.shop.token_file = "/run/shop";
+          };
+        }).warnings);
+      noClient = lnurlConfig "lnd" { nix-bitcoin.onionServices.unbeholden-lnurl.enable = true; };
+    in {
+      expr = {
+        default = warnings {};
+        isolated = warnings { nix-bitcoin.netns-isolation.enable = true; };
+        onion = warnings {
+          nix-bitcoin.netns-isolation.enable = true;
+          nix-bitcoin.onionServices.unbeholden-lnurl.enable = true;
+        };
+        noClient = builtins.filter (lib.hasPrefix "services.unbeholden-lnurl:") noClient.warnings;
+      };
+      expected = {
+        default = [ "services.unbeholden-lnurl: payments clients without nix-bitcoin.netns-isolation." ];
+        isolated = [];
+        onion = [ "services.unbeholden-lnurl: the onion service exposes the payments API at /payments." ];
+        noClient = [];
+      };
+    };
     testLnurlRejectsDuplicateVoucherIds = let
       voucher = attrs: { domain = "example.com"; description = "Tip"; amount = 1000; } // attrs;
       duplicates = withdraw: lib.filter (lib.hasPrefix "services.unbeholden-lnurl: duplicate withdraw voucher IDs")

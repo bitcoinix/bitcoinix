@@ -81,6 +81,9 @@ The payments API runs on the same listener as the Lightning Addresses:
   local user can listen on its port and receive the tokens that clients send. Enable
   namespace isolation if you use payments clients.
 
+The module warns about payments clients without namespace isolation, and with the onion
+service.
+
 Rate limits apply per client address. Behind the onion service every client comes
 from Tor's address, so they all share one limit, and one client can use it up.
 
@@ -90,4 +93,5 @@ proxy, the service can't pay onion Lightning Addresses, or addresses whose serve
 private IP address. The local node connection stays
 direct. Zap receipts go to relays that the payer chooses, so without the proxy anyone who
 pays a zap learns the node's IP address, even when the Lightning Address is published
-only as an onion.
+only as an onion. Likewise, without the proxy, paying a Lightning Address through the payments
+API tells that address's server the node's IP address.
