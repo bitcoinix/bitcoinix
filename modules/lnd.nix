@@ -175,9 +175,14 @@ let
 
   bitcoind = config.services.bitcoind;
 
-  bitcoindRpcAddress = nbLib.address bitcoind.rpc.address;
+  bitcoindRpcAddress = nbLib.connectAddress bitcoind.rpc.address;
   networkDir = cfg.networkDir;
-  restListeners = [ "${cfg.restAddress}:${toString cfg.restPort}" ]
+  # Matches the addresses that lnd's ZMQ client (lightninglabs/gozmq) parses.
+  # It reads the host up to the first colon, so it can't use an IPv6 address,
+  # with or without brackets.
+  zmqAddressPattern = "((tcp|unix|ipc)://)?[^:]*(:[0-9]*)?";
+  listenAddress = address: port: "${nbLib.bracketIPv6 address}:${toString port}";
+  restListeners = [ (listenAddress cfg.restAddress cfg.restPort) ]
     ++ optional (cfg.restSocket != null) "unix://${cfg.restSocket}";
   configFile = pkgs.writeText "lnd.conf" ''
     datadir=${cfg.dataDir}
@@ -188,7 +193,7 @@ let
     logging.file.disable=1
     logging.console.no-timestamps=1
 
-    listen=${toString cfg.address}:${toString cfg.port}
+    listen=${listenAddress cfg.address cfg.port}
     rpclisten=${cfg.rpcEndpoint}
     ${concatMapStringsSep "\n" (address: "restlisten=${address}") restListeners}
 
@@ -208,7 +213,7 @@ let
     ${cfg.extraConfig}
   '';
 
-  zmqHandleSpecialAddress = builtins.replaceStrings [ "0.0.0.0" "[::]" ] [ "127.0.0.1" "[::1]" ];
+  zmqHandleSpecialAddress = builtins.replaceStrings [ "0.0.0.0" ] [ "127.0.0.1" ];
 
   # lnd adds port 9735 to an external address without a port, but a public
   # onion service forwards its own port. Custom addresses stay as they are,
@@ -243,6 +248,15 @@ in {
           LND and clightning can't both bind to lightning port 9735. Either
           disable LND/clightning or change services.clightning.port or
           services.lnd.port to a port other than 9735.
+        '';
+      }
+      { assertion = all (address: isString address && builtins.match zmqAddressPattern address != null)
+          [ bitcoind.zmqpubrawblock bitcoind.zmqpubrawtx ];
+        message = ''
+          lnd's ZMQ client can't use an IPv6 address. Set
+          services.bitcoind.zmqpubrawblock and zmqpubrawtx to IPv4 addresses,
+          like tcp://127.0.0.1:28332 and tcp://127.0.0.1:28333 for bitcoind on
+          this node.
         '';
       }
     ];

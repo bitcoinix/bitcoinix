@@ -378,7 +378,7 @@ in {
           services.tor = {
             enable = true;
             relay.onionServices.clnrest = nbLib.mkOnionService {
-              target.addr = nbLib.address clnrest.address;
+              target.addr = nbLib.connectAddress clnrest.address;
               target.port = clnrest.port;
               port = clnrest.port;
             };

@@ -180,11 +180,13 @@ let self = {
     else
       addr;
 
-  addressWithPort = addr: port:
-    let
-      resolved = self.address (removePrefix "[" (removeSuffix "]" addr));
-      host = if hasInfix ":" resolved then "[${resolved}]" else resolved;
-    in "${host}:${toString port}";
+  # `host:port` strings and Tor targets need an IPv6 address in brackets
+  bracketIPv6 = addr: if hasInfix ":" addr && !hasPrefix "[" addr then "[${addr}]" else addr;
+
+  # The address that clients connect to for a bind address, bare or in brackets
+  connectAddress = addr: self.bracketIPv6 (self.address (removePrefix "[" (removeSuffix "]" addr)));
+
+  addressWithPort = addr: port: "${self.connectAddress addr}:${toString port}";
 
   optionalAttr = cond: name: if cond then name else null;
 
