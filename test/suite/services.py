@@ -530,7 +530,7 @@ def test_btcpayserver():
     # Test web server response
     assert_matches(f"curl -fsS -L {ip('btcpayserver')}:23000", "Welcome to BTCPay Server")
 
-    # The admin exists before btcpayserver opens its port, so an anonymous
+    # The admin exists before btcpayserver accepts connections, so an anonymous
     # request can't create the first admin. Registration is closed.
     assert_matches("systemctl show -P PrivateNetwork btcpayserver-admin", "yes")
     api = f"http://{ip('btcpayserver')}:23000/api/v1"
@@ -546,6 +546,42 @@ def test_btcpayserver():
     assert_full_match(
         f"curl -sS -o /dev/null -w '%{{http_code}}' {ip('btcpayserver')}:23000/register", "302"
     )
+
+    # Web logins. The rate limits fail or are skipped without a client address.
+    url = f"http://{ip('btcpayserver')}:23000"
+    curl = "curl -sS -b /tmp/btcpayserver-cookies -c /tmp/btcpayserver-cookies"
+
+    def login(password):
+        page = succeed(f"rm -f /tmp/btcpayserver-cookies && {curl} -f {url}/login")
+        token = re.search(r'name="__RequestVerificationToken" type="hidden" value="([^"]+)"', page)
+        assert token, page
+        return succeed(f"{curl} -o /dev/null -w '%{{http_code}} %{{redirect_url}}' -d Method=Password"
+                       f" --data-urlencode Email=admin@localhost --data-urlencode __RequestVerificationToken={token[1]}"
+                       f' --data-urlencode "Password={password}" {url}/login')
+
+    # To the start page, not back to the login page
+    result = login("$(cat /secrets/btcpayserver-admin-password)")
+    assert re.fullmatch(r"302 http://\S+/", result), result
+    # The rate limit stops wrong passwords before 5 failures lock the account
+    statuses = [login("wrong").split()[0] for _ in range(4)]
+    assert "429" in statuses, statuses
+
+    proxied = "netns-isolation" not in enabled_tests
+    if proxied:
+        # BTCPay itself listens on no TCP port
+        machine.fail('ss -Htlnp | grep -F "pid=$(systemctl show -P MainPID btcpayserver),"')
+    # While BTCPay is stopped, no other local user can take its address and port
+    # and collect the admin password
+    succeed("systemctl stop btcpayserver")
+    status, out = machine.execute(f"runuser -u nobody -- timeout 3 nc -l {ip('btcpayserver')} 23000 2>&1")
+    assert re.search("Address already in use|Cannot assign requested address", out), \
+        f"An unprivileged user took BTCPay's port (status {status}): {out!r}"
+    machine.fail(f"curl -fsS --max-time 10 {url}/")
+    if proxied:
+        assert_matches("ss -Htlnp 'sport = :23000'", r'\("systemd",pid=1,')
+    succeed("systemctl start btcpayserver")
+    machine.wait_until_succeeds(current_run_log_has_string("btcpayserver", "Now listening on"))
+    assert_matches(f"curl -fsS -L {url}", "Welcome to BTCPay Server")
 
 
 def rtl_url(address, port):

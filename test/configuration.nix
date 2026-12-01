@@ -2291,6 +2291,16 @@ let
         visible = [];
       };
     };
+    # BTCPay Server gets RTL's relay, which can't open IP sockets, and the patched package
+    testBtcpayserverProxySandbox = let
+      config = evaluate { services.btcpayserver.enable = true; };
+    in {
+      expr = with config.systemd.services.btcpayserver-proxy.serviceConfig;
+        [ (lib.hasInfix "/systemd-socket-proxyd --connections-max=4096 " ExecStart) LimitNOFILE
+          RestrictAddressFamilies PrivateNetwork
+          (lib.elem ../pkgs/btcpayserver/client-address.patch config.services.btcpayserver.package.patches) ];
+      expected = [ true 32832 "AF_UNIX" true true ];
+    };
     # Earlier versions copied the admin credentials of both backends to RTL.
     # RTL's start removes the copy of a backend that RTL doesn't use, as the rtl
     # user, who owns the macaroon dir also without lnd.

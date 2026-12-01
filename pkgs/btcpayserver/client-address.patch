@@ -1,0 +1,16 @@
+--- a/BTCPayServer/Hosting/Startup.cs
++++ b/BTCPayServer/Hosting/Startup.cs
+@@ -330,6 +330,13 @@
+             forwardingOptions.KnownProxies.Clear();
+             forwardingOptions.ForwardedHeaders = ForwardedHeaders.All;
+             app.UseForwardedHeaders(forwardingOptions);
++            // bitcoinix: a connection on a unix socket has no client address, and
++            // the rate limits fail or are skipped without one
++            app.Use((context, next) =>
++            {
++                context.Connection.RemoteIpAddress ??= IPAddress.Loopback;
++                return next(context);
++            });
+ 
+             app.UseStatusCodePagesWithReExecute("/errors/{0}");
+ 

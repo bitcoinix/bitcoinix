@@ -12,10 +12,18 @@ ssh -L 23000:127.0.0.1:23000 operator@bitcoin-node
 With `netns-isolation`, BTCPay Server listens in its own network namespace. Use the address
 from `nodeinfo | jq -r .btcpayserver.local_address` instead, e.g. `169.254.1.24:23000`.
 
+A local user who takes BTCPay Server's port could show you a fake login page and collect
+the admin password. So without `netns-isolation`, BTCPay Server listens on a unix socket,
+and systemd holds `services.btcpayserver.address` and `port` with a socket unit,
+`btcpayserver-proxy-*.socket`, also while BTCPay Server is stopped. The address must then
+be a numeric IP address without a zone ID. A switch that changes the address or port frees
+the port for a moment, so deploy such a change with `nixos-rebuild boot` and reboot. In the tunnel, use the address and port that systemd holds, as
+above, and not `localhost`.
+
 BTCPay Server makes the first account that registers the server admin, which can use the
 internal Lightning node. So when BTCPay Server has no admin, the unit `btcpayserver-admin`
-creates the admin account `admin@localhost` before BTCPay Server opens its port. BTCPay
-Server then closes registration. Sign in with this account. The password is in
+creates the admin account `admin@localhost` before BTCPay Server accepts connections.
+BTCPay Server then closes registration. Sign in with this account. The password is in
 `$secretsDir/btcpayserver-admin-password`.
 See: [Secrets dir](../configuration.md#secrets-dir)
 
