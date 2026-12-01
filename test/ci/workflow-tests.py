@@ -1,4 +1,5 @@
 """Exercise CI skip decisions without GitHub, network access, or VM builds."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -11,15 +12,23 @@ import yaml
 
 workflow = yaml.safe_load(Path(sys.argv.pop(1)).read_text())
 scripts = Path(sys.argv.pop(1)).resolve()
+# The linters of test/lint.nix
+linters = json.loads(Path(sys.argv.pop(1)).read_text())
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_lint_matrix(self):
+        # Each linter must have its own `lint` job, so that it is reported as its own check
+        self.assertEqual(sorted(workflow['jobs']['lint']['strategy']['matrix']['linter']),
+                         sorted(linters))
+        self.assertIn('lint', workflow['jobs']['ci_gate']['needs'])
+
     def test_gate(self):
         gate = next(step['run'] for step in workflow['jobs']['ci_gate']['steps']
                     if step.get('name') == 'Require successful checks')
         normal = dict.fromkeys([
             'CHANGES', 'BUILD_TEST_DRIVERS', 'TEST_SCENARIO', 'CHECK_FLAKE',
-            'SHELLCHECK', 'NIXOS_SEARCH', 'RELEASE_TOOLING', 'DEPLOYMENT_EXAMPLES',
+            'LINT', 'NIXOS_SEARCH', 'RELEASE_TOOLING', 'DEPLOYMENT_EXAMPLES',
         ], 'success')
         normal.update(DOCS_ONLY='false', RUN_SCENARIOS='true',
                       EVENT_NAME='pull_request', CACHE_FLAKE_INFO='skipped')

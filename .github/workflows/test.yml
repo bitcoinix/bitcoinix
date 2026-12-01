@@ -144,15 +144,30 @@ jobs:
           nix eval --impure --raw --expr '(import ./test/ci/scan-node.nix).drvPath'
           nix eval --impure --raw --expr '(import ./test/ci/vulnix.nix).drvPath'
 
-  shellcheck:
+  # One job per linter of test/lint.nix, reported as `lint (<linter>)`.
+  # `nix flake check` in `check_flake` runs them too.
+  lint:
     runs-on: ubuntu-latest
+    strategy:
+      # Report every failing linter
+      fail-fast: false
+      matrix:
+        # The `ci-workflows` check requires all linters of test/lint.nix here
+        linter:
+          - actionlint
+          - deadnix
+          - shellcheck
+          - statix
+          - zizmor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
-      - name: Lint shell scripts
-        run: ./test/shellcheck.sh
+      - name: Run ${{ matrix.linter }}
+        env:
+          LINTER: ${{ matrix.linter }}
+        run: nix build --no-link -L ".#checks.x86_64-linux.$LINTER"
 
   # NixOS package and option extraction
   nixos_search:
@@ -251,7 +266,7 @@ jobs:
       - build_test_drivers
       - test_scenario
       - check_flake
-      - shellcheck
+      - lint
       - nixos_search
       - cache_flake_info
       - release_tooling
@@ -270,7 +285,7 @@ jobs:
           BUILD_TEST_DRIVERS: ${{ needs.build_test_drivers.result }}
           TEST_SCENARIO: ${{ needs.test_scenario.result }}
           CHECK_FLAKE: ${{ needs.check_flake.result }}
-          SHELLCHECK: ${{ needs.shellcheck.result }}
+          LINT: ${{ needs.lint.result }}
           NIXOS_SEARCH: ${{ needs.nixos_search.result }}
           CACHE_FLAKE_INFO: ${{ needs.cache_flake_info.result }}
           RELEASE_TOOLING: ${{ needs.release_tooling.result }}
@@ -279,14 +294,14 @@ jobs:
           echo "build_test_drivers: $BUILD_TEST_DRIVERS"
           echo "test_scenario: $TEST_SCENARIO"
           echo "check_flake: $CHECK_FLAKE"
-          echo "shellcheck: $SHELLCHECK"
+          echo "lint: $LINT"
           echo "nixos_search: $NIXOS_SEARCH"
           echo "cache_flake_info: $CACHE_FLAKE_INFO"
           echo "release_tooling: $RELEASE_TOOLING"
           echo "deployment_examples: $DEPLOYMENT_EXAMPLES"
           [[ $CHANGES == success &&
              $CHECK_FLAKE == success &&
-             $SHELLCHECK == success &&
+             $LINT == success &&
              $RELEASE_TOOLING == success ]]
           if [[ $DOCS_ONLY == true ]]; then
               [[ $EVENT_NAME == pull_request &&

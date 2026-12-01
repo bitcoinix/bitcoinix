@@ -76,10 +76,9 @@ nix build --no-link .#checks.x86_64-linux.cve-tools
 # Run the same fixtures on any host with Nix, including macOS.
 nix shell --inputs-from . nixpkgs#python3 -c python3 test/ci/cve-tests.py test/ci
 
-# Lint Nix code with deadnix and statix (configured in statix.toml in the repository root).
-nix build --no-link .#checks.x86_64-linux.nix-lint
-# Run the linters directly, including on macOS. Both are also in `nix develop`.
-nix shell --inputs-from . nixpkgs#{deadnix,statix} -c sh -c 'deadnix --fail . && statix check .'
+# Run all linters of lint.nix, or a single one (actionlint, deadnix, shellcheck, statix, zizmor).
+./test/run-tests.sh lint
+nix build --no-link -L .#checks.x86_64-linux.statix
 
 # Check example pins, release notes, migration notices and tag signing in local repositories.
 nix shell --inputs-from . nixpkgs#{bash,cmark,coreutils,git,gnugrep,gnused,gnutar,mdbook,openssh,python3} \
@@ -123,8 +122,12 @@ of `examples/krops/deploy.nix` and runs [../examples/deploy-krops.sh](../example
 which deploys a node to a QEMU VM twice and requires KVM. The examples pin a release and its
 `configVersion`; the script locks them to the checkout and uses root `version.nix` for
 `configVersion`, retaining unreleased migration warnings.
-The `shellcheck` and `nixos_search` jobs run independently, so shell linting and
-fast checks can finish while package and option extraction is still running.
+The `lint` matrix runs one job per linter of [lint.nix](./lint.nix), reported as
+`lint (<linter>)`, so a failing linter is visible without opening the logs.
+The `ci-workflows` check requires the matrix to list exactly the linters of
+`lint.nix`. `nix flake check` runs the linters too. The `lint` and `nixos_search`
+jobs run independently, so linting and fast checks can finish while package and
+option extraction is still running.
 The required `ci_gate` waits for all jobs and validates both successes and expected
 skips (see [CI scheduling and caching](#ci-scheduling-and-caching)).
 [ci/workflow-tests.py](./ci/workflow-tests.py), exposed as `ci-workflows`, checks

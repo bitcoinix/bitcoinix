@@ -158,7 +158,7 @@ nb nix build --no-link '.#packages.aarch64-linux.clightning-plugins/clnrest'
 
 # Evaluate all supported outputs and run checks for the guest's system.
 nb nix flake check --all-systems
-nb ./test/shellcheck.sh
+nb ./test/run-tests.sh lint
 ```
 
 Nix uses tracked files and their current edits; add intended new files to Git
