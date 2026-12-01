@@ -148,11 +148,15 @@ let
     ${cfg.extraConfig}
   '';
 
-  # If a public clightning onion service is enabled, use the onion port as the public port
+  # If a public clightning onion service is enabled, use the onion port as the public port.
+  # Other mappings may come before the one to the peer port, so pick that one, or the
+  # first one if none matches. A mapping without a target forwards to its own port.
   publicPort = if (config.nix-bitcoin.onionServices.clightning.enable or false)
                   && config.nix-bitcoin.onionServices.clightning.public
                then
-                 (builtins.elemAt config.services.tor.relay.onionServices.clightning.map 0).port
+                 (let mappings = config.services.tor.relay.onionServices.clightning.map; in
+                   findFirst (mapping: (mapping.target.port or mapping.port) == cfg.port)
+                     (head mappings) mappings).port
                else
                  cfg.port;
 in {
