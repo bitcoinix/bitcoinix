@@ -17,7 +17,7 @@
     extra-container.follows = "nix-bitcoin/extra-container";
   };
 
-  outputs = { nixpkgs, nix-bitcoin, extra-container, ... }:
+  outputs = { nix-bitcoin, extra-container, ... }:
     extra-container.lib.eachSupportedSystem (system: {
       packages.default = extra-container.lib.buildContainers {
         inherit system;
@@ -50,7 +50,7 @@
             # Set up port forwarding
             # forwardPorts = [ { containerPort = 80; hostPort = 8080; protocol = "tcp";} ];
 
-            config = { config, pkgs, ... }: {
+            config = {
               imports = [
                 nix-bitcoin.nixosModules.default
               ];

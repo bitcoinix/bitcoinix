@@ -50,6 +50,7 @@ rec {
   mempool-backend = mkDerivationMempool {
     pname = "mempool-backend";
 
+    nativeBuildInputs = [ makeWrapper ];
     buildInputs = [ nodejsRuntime ];
 
     # Keep build tools and the fetched dependency tree out of the runtime closure.
@@ -197,14 +198,13 @@ rec {
   mkDerivationMempool = args: stdenvNoCC.mkDerivation ({
     inherit version src meta;
 
-    nativeBuildInputs = [
-      makeWrapper
+    phases = "unpackPhase patchPhase buildPhase installPhase";
+  } // args // {
+    nativeBuildInputs = (args.nativeBuildInputs or []) ++ [
       nodejs
       rsync
     ];
-
-    phases = "unpackPhase patchPhase buildPhase installPhase";
-  } // args);
+  });
 
   fetchFiles = { name, hash, fetcher }: stdenvNoCC.mkDerivation {
     inherit name;

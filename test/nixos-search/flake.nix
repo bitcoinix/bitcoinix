@@ -4,7 +4,7 @@
 {
   inputs.nixos-search.url = "github:nixos/nixos-search";
 
-  outputs = { self, nixos-search }: let
+  outputs = { nixos-search, ... }: let
     systems = [
       "x86_64-linux"
       "aarch64-linux"

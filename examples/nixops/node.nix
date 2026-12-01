@@ -4,7 +4,7 @@
 {
   network.description = "Bitcoin node";
 
-  bitcoin-node = { config, pkgs, lib, ... }: {
+  bitcoin-node = {
     imports = [
       ../configuration.nix
       <nix-bitcoin/modules/deployment/nixops.nix>

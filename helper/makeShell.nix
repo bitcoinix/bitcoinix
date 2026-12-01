@@ -1,4 +1,4 @@
-{ configDir, shellVersion ? null, extraShellInitCmds ? (pkgs: "") }:
+{ configDir, shellVersion ? null, extraShellInitCmds ? (_: "") }:
 let
   pinned = import ../pkgs/nixpkgs-pinned.nix;
   pkgs = import nixpkgs { config = {}; overlays = []; };

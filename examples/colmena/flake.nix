@@ -15,11 +15,7 @@
     };
   };
 
-  outputs =
-    {
-      self,
-      ...
-    }@inputs:
+  outputs = { ... }@inputs:
     let
       toolingSupportedSystems = [
         "x86_64-linux"

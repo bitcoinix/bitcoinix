@@ -112,7 +112,7 @@ let
       default = pkgs.writers.writeBashBin "lncli"
         # Switch user because lnd makes datadir contents readable by user only
         ''
-          ${runAsUser} ${cfg.user} ${cfg.package}/bin/lncli \
+          exec ${runAsUser} ${cfg.user} ${cfg.package}/bin/lncli \
             --rpcserver ${escapeShellArg cfg.rpcEndpoint} \
             --tlscertpath '${cfg.certPath}' \
             --macaroonpath '${networkDir}/admin.macaroon' "$@"
