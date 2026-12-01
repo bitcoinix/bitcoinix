@@ -1981,6 +1981,112 @@ let
         backupRootDot = defaultDb ++ [ lndGraph ];
       };
     };
+    # duplicity fails on a line that can't match its root, a parent of it or a path
+    # in it. Evaluation warns about the data that a narrower root leaves out.
+    testBackupsFollowDuplicityRoot = let
+      clnDb = "- /var/lib/clightning/*/lightningd.sqlite3";
+      blocks = "- /var/lib/bitcoind/blocks";
+      clnDir = "/var/lib/clightning";
+      dumps = map (db: "/var/backup/postgresql/${db}.sql.gz") [ "btcpaydb" "nbxplorer" ];
+      backupsWith = module: root: let
+        config = evaluate {
+          imports = [ module ];
+          services.btcpayserver.enable = true;
+          services.backups.enable = true;
+          services.duplicity.root = root;
+        };
+        lines = lib.splitString "\n" (builtins.readFile config.services.duplicity.includeFileList);
+      in {
+        lines = lib.filter (line: lib.elem line lines) ([ clnDb blocks clnDir ] ++ dumps ++ [ "- /" ]);
+        warnings = lib.filter (lib.hasPrefix "services.backups:") config.warnings;
+      };
+      backups = backupsWith {};
+      warned = module: root: lib.concatMap (warning: lib.splitString ", " (lib.last (lib.splitString ": " warning)))
+        (backupsWith module root).warnings;
+      clnNetwork = backups "/var/lib/clightning/bitcoin/";
+    in {
+      expr = {
+        default = backups "/";
+        varLib = backups "/var/lib";
+        # The glob of a channel database can match a path in the root.
+        # The root is in a data dir.
+        clnNetwork = { inherit (clnNetwork) lines; warns = clnNetwork.warnings != []; };
+        # Below the network dir, the glob can't match
+        clnWallets = (backups "/var/lib/clightning/bitcoin/wallets").lines;
+        # duplicity keeps `..` in its root, so the channel database globs wouldn't match
+        parentRoot = lib.any (lib.hasPrefix "`services.duplicity.root` must not contain `..`")
+          (failedAssertions (evaluate {
+            services.backups.enable = true;
+            services.duplicity.root = "/var/lib/lnd/graph/x/../../mainnet";
+          }));
+        # Data paths are normalised and escaped, so duplicity reads them literally
+        globDataDir = let
+          config = evaluate {
+            services.backups.enable = true;
+            services.lnd.dataDir = "/srv//lnd*[1]/";
+            services.duplicity.root = "/srv";
+          };
+          lines = lib.splitString "\n" (builtins.readFile config.services.duplicity.includeFileList);
+        in map (line: lib.elem line lines) [ "/srv/lnd[*][[]1]" "- /srv/lnd[*][[]1]/graph" ];
+        # A path literal root, which the `..` assertion must not copy to the store
+        # (the path doesn't exist, so a copy would fail), and a data dir at `/`,
+        # which would give `//graph`
+        pathRoot = let
+          config = evaluate {
+            services.backups.enable = true;
+            services.duplicity.root = /srv/backups-test-root;
+          };
+        in failedAssertions config == [];
+        # The file list with a path literal root that doesn't exist, so a copy to
+        # the store would fail. NixOS's duplicity module copies such a root into
+        # its unit, so the warnings can't be checked with one.
+        pathRootLines = (backups /srv/backups-test-root).lines;
+        rootDataDir = let
+          config = evaluate {
+            services.backups.enable = true;
+            services.lnd.dataDir = "/";
+          };
+          lines = lib.splitString "\n" (builtins.readFile config.services.duplicity.includeFileList);
+        in lib.elem "- /graph" lines;
+        # The backup has only part of lnd's dir
+        lndSubdir = map (path: lib.elem path (warned {} "/var/lib/lnd/subdir")) [ "/var/lib/lnd" clnDir ];
+        # lnd is off, but the backup still has its dir with the seed
+        lndOff = lib.elem "/var/lib/lnd" (warned {} clnDir);
+        # lnd and Core Lightning share a dir. The warning names it once.
+        sharedDir = lib.count (path: path == "/srv/lightning") (warned {
+          services.lnd.dataDir = "/srv/lightning";
+          services.clightning.dataDir = "/srv/lightning";
+        } "/var/lib");
+        # A path literal stays a plain path and isn't copied to the store
+        pathDataDir = let
+          config = evaluate {
+            services.backups.enable = true;
+            services.lnd.dataDir = /mnt/lnd;
+            services.duplicity.root = "/mnt";
+          };
+          lines = lib.splitString "\n" (builtins.readFile config.services.duplicity.includeFileList);
+        in map (line: lib.elem line lines) [ "/mnt/lnd" "- /mnt/lnd/graph" ];
+      };
+      expected = {
+        default = { lines = [ clnDb blocks clnDir ] ++ dumps ++ [ "- /" ]; warnings = []; };
+        varLib = {
+          lines = [ clnDb blocks clnDir "- /" ];
+          warnings = [ ("services.backups: `services.duplicity.root` leaves these paths out of the backup, "
+            + "in full or in part: ${lib.concatStringsSep ", " dumps}") ];
+        };
+        clnNetwork = { lines = [ clnDb clnDir "- /" ]; warns = true; };
+        clnWallets = [ clnDir "- /" ];
+        parentRoot = true;
+        globDataDir = [ true true ];
+        pathRoot = true;
+        pathRootLines = [ "- /" ];
+        rootDataDir = true;
+        lndSubdir = [ true true ];
+        lndOff = true;
+        sharedDir = 1;
+        pathDataDir = [ true true ];
+      };
+    };
     # The wallets of a remote bitcoind live on the other node
     testBackupsCopyLocalWallets = let
       copiesWallets = module: let

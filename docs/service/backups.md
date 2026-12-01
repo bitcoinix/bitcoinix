@@ -8,11 +8,15 @@ default. See the Backups section in
 and the [module](https://github.com/bitcoinix/bitcoinix/blob/master/modules/backups.nix)
 for the options.
 
-The backup includes the data directories of bitcoind, lnd, Core Lightning, NBXplorer
-and BTCPay Server, dumps of the BTCPay Server databases, `/var/lib/tor`,
+The backup includes the data directories of bitcoind, lnd, Core Lightning, NBXplorer,
+BTCPay Server and RTL, dumps of the BTCPay Server databases, `/var/lib/tor`,
 `/var/lib/nixos` and, with `nix-bitcoin.generateSecrets`, the secrets directory.
+RTL's data directory holds its 2FA secret.
 It leaves out the mainnet, signet and testnet4 blockchains and their indexes
 unless `with-bulk-data` is set. This also covers networks previously used on the node.
+With a narrower `services.duplicity.root`, the backup has only the parts of these paths
+that are in the root. Evaluation warns about each of these paths that the root leaves out
+in full or in part.
 
 ## Lightning channel databases
 
@@ -46,7 +50,8 @@ For a copy of the Core Lightning database that's always current, use
 [database replication](clightning.md#core-lightning-database-replication). When Core Lightning
 stores its database in PostgreSQL, don't add it to
 `services.backups.postgresqlDatabases`. Its dump is an outdated copy of the channel
-state too.
+state too. The same applies to lnd when it stores its databases in PostgreSQL, with
+`db.backend=postgres` in `services.lnd.extraConfig`.
 
 ## bitcoind wallets
 
