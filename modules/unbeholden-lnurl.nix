@@ -180,6 +180,58 @@ let
     (zipAttrsWith (_: length) (map (id: { ${id} = id; }) voucherIds)));
   generateWithdrawSecret = cfg.settings.withdraw_secret_file != null;
 
+  bareAddress = removePrefix "[" (removeSuffix "]" cfg.address);
+  netnsIsolation = config.nix-bitcoin.netns-isolation;
+  onion = config.nix-bitcoin.onionServices.unbeholden-lnurl.enable;
+  # Tor connects to the onion target, a local address, from that same address
+  torSource = if netnsIsolation.enable then netnsIsolation.bridgeIp
+    else nbLib.address bareAddress;
+
+  # An address or CIDR as the service parses `trusted_proxies` and `allowed_ips`
+  # with Go's netip: { v6; bits; length; }, or null if invalid
+  parsePrefix = text: let
+    parts = splitString "/" text;
+    bare = length parts == 1;
+    addr = parseAddress (head parts);
+    width = length addr.bits;
+    prefixLength = if bare then width
+      else if match "[0-9]+" (last parts) != null then toInt (last parts) else -1;
+    mapped = addr.v6 && take 96 addr.bits == genList (i: if i < 80 then 0 else 1) 96;
+  in if length parts > 2 || addr == null || prefixLength < 0 || prefixLength > width then null
+    else if bare && mapped then { v6 = false; bits = drop 96 addr.bits; length = 32; }
+    else addr // { length = prefixLength; };
+  parseAddress = text: let
+    ipv4 = match "([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})" text;
+    octets = map toInt ipv4;
+    groups = splitString ":" text;
+    # `lib.network` can't parse an embedded IPv4 address, such as ::ffff:127.0.0.1
+    embedded = parseAddress (last groups);
+    hexGroups = if hasInfix "." (last groups) then
+      if embedded == null || embedded.v6 then null
+      else init groups ++ map (bits: toHexString (foldl' (n: bit: 2 * n + bit) 0 bits))
+        [ (take 16 embedded.bits) (drop 16 embedded.bits) ]
+      else groups;
+    ipv6 = builtins.tryEval (network.ipv6.fromString (concatStringsSep ":" hexGroups)).address;
+  in if ipv4 != null then
+      if all (octet: octet <= 255) octets
+      then { v6 = false; bits = concatMap (toBits 8) octets; } else null
+    else if hasInfix ":" text && hexGroups != null && ipv6.success then
+      { v6 = true; bits = concatMap (group: toBits 16 (fromHexString group)) (splitString ":" ipv6.value); }
+    else null;
+  toBits = width: n: genList (i: mod (n / pow2 (width - 1 - i)) 2) width;
+  pow2 = n: foldl' (x: _: 2 * x) 1 (genList id n);
+  torAddress = parsePrefix torSource;
+  admitsTor = filter (text: let prefix = parsePrefix text; in
+    prefix != null && prefix.v6 == torAddress.v6
+    && take prefix.length prefix.bits == take prefix.length torAddress.bits);
+  exposedToOnion = paymentsClients && onion;
+  unrestrictedClients = attrNames (filterAttrs (_: client: client.allowed_ips or [] == [])
+    cfg.settings.payments.clients);
+  torTrustedProxies = optionals exposedToOnion (admitsTor cfg.settings.trusted_proxies);
+  torAllowedClients = optionalAttrs exposedToOnion (filterAttrs (_: entries: entries != [])
+    (mapAttrs (_: client: admitsTor (toList (client.allowed_ips or [])))
+      cfg.settings.payments.clients));
+
   runeFile = "${cfg.dataDir}/cln-rune";
   runuser = "${pkgs.util-linux}/bin/runuser";
   listVouchers = pkgs.writers.writeBashBin "unbeholden-lnurl-vouchers" ''
@@ -191,9 +243,7 @@ let
     else if isList value then map removeNulls value
     else value;
   configFile = yaml.generate "unbeholden-lnurl.yaml" (removeNulls cfg.settings // {
-    listen = let
-      bare = removePrefix "[" (removeSuffix "]" cfg.address);
-    in "${if hasInfix ":" bare then "[${bare}]" else bare}:${toString cfg.port}";
+    listen = "${nbLib.bracketIPv6 bareAddress}:${toString cfg.port}";
     state_dir = cfg.dataDir;
   } // (if isLnd then {
     lnd = {
@@ -315,19 +365,34 @@ in {
         of a runtime file, as a string, instead of `token`, `secret` or a Nix path.
         These would put the secret in the world-readable Nix store.
       '';
+    } {
+      assertion = torTrustedProxies == [];
+      message = ''
+        services.unbeholden-lnurl: `trusted_proxies` admits ${torSource}, the address Tor connects from,
+        through ${concatStringsSep ", " torTrustedProxies}. An onion client could then send `X-Forwarded-For`
+        with an allowed address and pass the payments clients' `allowed_ips`.
+        Remove these entries, or disable nix-bitcoin.onionServices.unbeholden-lnurl.
+      '';
+    } {
+      assertion = torAllowedClients == {};
+      message = ''
+        services.unbeholden-lnurl: the `allowed_ips` of payments clients ${concatStringsSep ", " (attrNames torAllowedClients)}
+        admit ${torSource}, the address Tor connects from, through ${concatStringsSep ", " (unique (concatLists (attrValues torAllowedClients)))}.
+        Onion clients pass them. Remove these entries, or disable
+        nix-bitcoin.onionServices.unbeholden-lnurl.
+      '';
     } ];
 
-    warnings = optional (paymentsClients && !config.nix-bitcoin.netns-isolation.enable) ''
+    warnings = optional (paymentsClients && !netnsIsolation.enable) ''
       services.unbeholden-lnurl: payments clients without nix-bitcoin.netns-isolation.
       While the service is down or connecting to its node, another local user can listen
       on ${cfg.address}:${toString cfg.port}, receive the clients' tokens and pay from the node.
       Enable nix-bitcoin.netns-isolation.
-    '' ++ optional (paymentsClients && config.nix-bitcoin.onionServices.unbeholden-lnurl.enable) ''
+    '' ++ optional (exposedToOnion && unrestrictedClients != []) ''
       services.unbeholden-lnurl: the onion service exposes the payments API at /payments.
-      `allowed_ips` can't tell onion clients from local processes, and if
-      `settings.trusted_proxies` contains the address Tor connects from, an onion client
-      passes any `allowed_ips` with `X-Forwarded-For`. Disable
-      nix-bitcoin.onionServices.unbeholden-lnurl or the payments clients.
+      Anyone with the onion address and a token of ${concatStringsSep ", " unrestrictedClients} can pay,
+      since these clients have no `allowed_ips`. Set `allowed_ips`, or disable
+      nix-bitcoin.onionServices.unbeholden-lnurl.
     '';
 
     services.lnd = mkIf isLnd {

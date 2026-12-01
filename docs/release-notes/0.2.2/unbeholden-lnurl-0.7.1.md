@@ -8,7 +8,10 @@ permissions these features need. With vouchers, the LND macaroon now also allows
 only payments clients is accepted. Payments clients and webhooks read their token or
 signing key from a file: the module rejects `token` and `secret`, which would put them
 in the Nix store. Duplicate voucher IDs, which the service now refuses at startup, fail
-evaluation.
+evaluation. With the onion service, evaluation fails if `trusted_proxies` or a payments
+client's `allowed_ips` contains the address Tor connects from, and warns about payments
+clients without `allowed_ips`. It also warns about payments clients without
+namespace isolation.
 
 v0.7.1 fixes the payments API problems in
 [GHSA-5qpc-6rv4-34pp](https://github.com/unbeholdendev/unbeholden-lnurl/security/advisories/GHSA-5qpc-6rv4-34pp).

@@ -68,21 +68,26 @@ The payments API runs on the same listener as the Lightning Addresses:
 
 - Don't route `/payments` through a public reverse proxy.
 - The onion service forwards the whole listener, `/payments` included. Anyone with the
-  onion address and a client's token can pay. `allowed_ips` can't tell onion clients
-  from local processes: Tor connects from `127.0.0.1`, or with namespace isolation from
-  the host's bridge address, which every host process uses.
-- If `settings.trusted_proxies` contains the address Tor connects from, an onion client
-  can send `X-Forwarded-For` with an allowed address and pass any `allowed_ips`. A local
-  reverse proxy connects from the same address as Tor, so this happens when you list
-  that proxy and enable the onion service.
+  onion address and a client's token can pay. Tor connects from the onion target address,
+  `127.0.0.1` by default, or with namespace isolation from the host's bridge address,
+  which every host process uses. `allowed_ips` and `trusted_proxies` can't tell onion
+  clients from local processes that connect from this address.
+- With the onion service, a payments client's `allowed_ips` must exclude the address Tor
+  connects from, or onion clients pass it. `settings.trusted_proxies` must exclude it too,
+  or an onion client can send `X-Forwarded-For` with an allowed address and pass any
+  `allowed_ips`. Evaluation fails if either contains it, also as part of a range such as
+  `127.0.0.0/8`. With namespace isolation, the nginx of bitcoinix runs in its own
+  namespace and connects from that namespace's address, so listing that address in
+  `trusted_proxies` is safe. A reverse proxy in the host namespace, or any proxy without
+  namespace isolation, connects from the same address as Tor.
 - Without [network namespace isolation](../configuration.md#network-namespace-isolation),
   the listener is plain HTTP on the host's loopback address. While the service is down,
   for example during a restart, or while it connects to its node at startup, another
   local user can listen on its port and receive the tokens that clients send. Enable
   namespace isolation if you use payments clients.
 
-The module warns about payments clients without namespace isolation, and with the onion
-service.
+The module also warns about payments clients without namespace isolation, and about
+clients without `allowed_ips` while the onion service is enabled.
 
 Rate limits apply per client address. Behind the onion service every client comes
 from Tor's address, so they all share one limit, and one client can use it up.

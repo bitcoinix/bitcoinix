@@ -879,6 +879,55 @@ let
         noClient = [];
       };
     };
+    testLnurlRejectsTorAddress = let
+      rejected = { netns ? false, onion ? true, address ? "127.0.0.1",
+                   trusted ? [], allowed ? null }: let
+        messages = lib.filter (lib.hasInfix "the address Tor connects from")
+          (failedAssertions (evaluate {
+            nix-bitcoin.netns-isolation.enable = netns;
+            nix-bitcoin.onionServices.unbeholden-lnurl.enable = onion;
+            services.unbeholden-lnurl = {
+              enable = true;
+              address = lib.mkIf (!netns) address;
+              settings.trusted_proxies = trusted;
+              settings.payments.clients.shop = { token_file = "/run/shop"; }
+                // lib.optionalAttrs (allowed != null) { allowed_ips = allowed; };
+            };
+          }));
+      in lib.filter (option: lib.any (lib.hasPrefix "services.unbeholden-lnurl: ${option}") messages)
+        [ "`trusted_proxies`" "the `allowed_ips`" ];
+    in {
+      expr = lib.mapAttrs (_: rejected) {
+        trustedLoopback = { trusted = [ "127.0.0.1" ]; };
+        allowedLoopbackRange = { allowed = [ "10.0.0.0/8" "127.0.0.0/8" ]; };
+        allowedEverything = { allowed = [ "0.0.0.0/0" ]; };
+        allowedMapped = { allowed = [ "::ffff:127.0.0.1" ]; };
+        allowedMappedRange = { allowed = [ "::ffff:127.0.0.0/104" ]; };
+        allowedOtherFamily = { allowed = [ "::1" ]; trusted = [ "::/0" ]; };
+        allowedOther = { allowed = [ "127.0.0.2" "10.0.0.0/8" ]; };
+        noAllowedIps = {};
+        withoutOnion = { onion = false; trusted = [ "127.0.0.1" ]; allowed = [ "127.0.0.1" ]; };
+        ipv6Any = { address = "::"; allowed = [ "::/0" ]; trusted = [ "::0:1" ]; };
+        ipv6Loopback = { address = "::"; allowed = [ "127.0.0.1" ]; trusted = [ "::2/127" ]; };
+        netnsBridge = { netns = true; allowed = [ "169.254.1.0/24" ]; trusted = [ "169.254.1.10" ]; };
+        netnsNginx = { netns = true; allowed = [ "127.0.0.1" ]; trusted = [ "169.254.1.21" ]; };
+      };
+      expected = {
+        trustedLoopback = [ "`trusted_proxies`" ];
+        allowedLoopbackRange = [ "the `allowed_ips`" ];
+        allowedEverything = [ "the `allowed_ips`" ];
+        allowedMapped = [ "the `allowed_ips`" ];
+        allowedMappedRange = [];
+        allowedOtherFamily = [];
+        allowedOther = [];
+        noAllowedIps = [];
+        withoutOnion = [];
+        ipv6Any = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        ipv6Loopback = [];
+        netnsBridge = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        netnsNginx = [];
+      };
+    };
     testLnurlRejectsDuplicateVoucherIds = let
       voucher = attrs: { domain = "example.com"; description = "Tip"; amount = 1000; } // attrs;
       duplicates = withdraw: lib.filter (lib.hasPrefix "services.unbeholden-lnurl: duplicate withdraw voucher IDs")
