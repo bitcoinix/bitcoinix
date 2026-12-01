@@ -141,11 +141,11 @@ def test_cdk_mintd():
     assert succeed_json(f"curl -fsS {url}/mint/quote/bolt11/{quote['quote']}")["state"] == "UNPAID"
 
     if data["backend"] == "lnd":
-        # lnd can replace its macaroon file, but cannot trick the mint into
-        # reading and sending a signing secret through a substituted symlink.
+        # Only root can write /run/lnd. Still, a substituted symlink must not
+        # trick the mint into reading and sending a signing secret.
         macaroon = "/run/lnd/cdk-mintd.macaroon"
         succeed("systemctl stop cdk-mintd", f"mv {macaroon} {macaroon}.saved",
-                f"runuser -u lnd -- ln -s {data['seedFile']} {macaroon}")
+                f"ln -s {data['seedFile']} {macaroon}")
         machine.fail("systemctl start cdk-mintd")
         succeed("systemctl stop cdk-mintd", f"rm {macaroon}",
                 f"mv {macaroon}.saved {macaroon}", "systemctl reset-failed cdk-mintd",

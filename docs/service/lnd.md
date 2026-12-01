@@ -6,8 +6,9 @@
 
 `services.lnd.macaroons.<name>` gives a service its own macaroon with only the
 permissions it needs. Each time lnd starts, bitcoinix creates the macaroon at
-`/run/lnd/<name>.macaroon`, readable only by `user`. BTCPay Server, charge-lnd, RTL and
-Unbeholden LNURL on lnd get their macaroons this way.
+`/run/lnd/<name>.macaroon`, readable only by `user`. Only root can write `/run/lnd`, so
+the lnd user can't replace a macaroon. BTCPay Server, charge-lnd, RTL, Unbeholden LNURL
+and the Cashu mint on lnd get their macaroons this way.
 
 ```nix
 services.lnd.macaroons.myapp = {

@@ -237,8 +237,8 @@ in {
           fi
         done
         ${optionalString isLnd ''
-          # lnd owns /run/lnd. Do not let a substituted symlink make CDK send
-          # a mint secret to lnd as the macaroon header.
+          # Do not let a substituted symlink make CDK send a mint secret to lnd
+          # as the macaroon header.
           dd if=/run/lnd/cdk-mintd.macaroon of=/run/cdk-mintd/lnd.macaroon \
             iflag=nofollow,fullblock bs=65536 count=1 status=none
           test -s /run/cdk-mintd/lnd.macaroon

@@ -174,16 +174,36 @@ let
     [[ -s $dir/profiles.json ]] || { mkdir -p "$dir" && echo "{}" > "$dir/profiles.json"; }
   '';
 
+  # Only root may write this dir. The services read their macaroons there as
+  # their own users and follow symlinks. If lnd could replace a macaroon with a
+  # symlink, a service would send lnd another of its files as the macaroon.
+  macaroonDir = "/run/lnd";
+
+  # Usage: lnd-clean-macaroon-dir <macaroon dir>
+  # Before root owned the macaroon dir, lnd could plant entries there, like a
+  # symlink at a macaroon name, or a dir, which makes `mv` fail. Remove all
+  # entries that aren't regular files, symlinks first, so that a large planted
+  # dir can't delay them. This runs first, before lnd's preStart, which runs as
+  # lnd and could fail, and before lnd, which could delay its ready signal and
+  # so `ExecStartPost`. Only root can write the dir, so lnd can't plant entries
+  # again.
+  cleanMacaroonDir = nbLib.rootScript "lnd-clean-macaroon-dir" ''
+    dir=''${1:?}
+    find "$dir" -mindepth 1 -maxdepth 1 -type l -delete
+    find "$dir" -mindepth 1 -maxdepth 1 ! -type f -exec rm -rf -- {} +
+  '';
+
+  # Usage: lnd-create-macaroons <macaroon dir>
   # This script runs as root, because setting the macaroon owners needs root.
-  # The lnd data dir and $RUNTIME_DIRECTORY are writable by the lnd user, which
-  # could place symlinks there. So never read or write files as root via paths
-  # in these dirs:
+  # The lnd data dir is writable by the lnd user, which could place symlinks
+  # there. So never read or write files as root via paths in this dir:
   # - Run lncli as the lnd user. It reads the admin macaroon itself.
   #   Its output is controlled by lnd: limit its size and validate it.
-  # - Create the macaroons in a root-only dir and move them to
-  #   $RUNTIME_DIRECTORY via rename (`mv -T`), which doesn't follow symlinks.
+  # - Create the macaroons in a root-only dir and move them to the macaroon
+  #   dir via rename (`mv -T`), which doesn't follow symlinks.
   #   Renaming requires both dirs to be on the same filesystem (`/run`).
   createMacaroons = nbLib.rootScript "lnd-create-macaroons" ''
+    macaroonDir=''${1:?}
     tmpDir=$(mktemp -d /run/lnd-macaroons.XXXXXX)
     trap 'rm -rf "$tmpDir"' EXIT
     # Only the macaroon's user may read it. The file's group is the user's
@@ -246,7 +266,7 @@ let
         exit 1
       fi
       chown "$user": "$tmpMacaroon"
-      mv -fT "$tmpMacaroon" "$RUNTIME_DIRECTORY/$name.macaroon"
+      mv -fT "$tmpMacaroon" "$macaroonDir/$name.macaroon"
     }
     ${optionalString hasOptionalPermissions keepRegistered
       + concatStrings (mapAttrsToList bakeMacaroon cfg.macaroons)}
@@ -296,12 +316,13 @@ in {
       }
     ]) cfg.macaroons);
 
+    # Not lnd's `RuntimeDirectory`, which the lnd user would own. The dir stays
+    # while lnd restarts, as services may read the macaroons then.
+    systemd.tmpfiles.rules = [ "d ${macaroonDir} 0711 root root - -" ];
+
     systemd.services.lnd.serviceConfig = {
-      RuntimeDirectory = "lnd"; # Only used to store custom macaroons
-      RuntimeDirectoryMode = "711";
-      # Keep the macaroons while lnd restarts, as services may read them then
-      RuntimeDirectoryPreserve = "restart";
-      ExecStartPost = [ createMacaroons ];
+      ExecStartPre = mkBefore [ "${cleanMacaroonDir} ${macaroonDir}" ];
+      ExecStartPost = [ "${createMacaroons} ${macaroonDir}" ];
     };
   };
 }

@@ -181,9 +181,10 @@ def test_rpc_whitelist():
 
 @test("lnd-macaroons")
 def test_lnd_macaroons():
-    # Custom macaroons are created by a root script that operates in dirs that are
-    # writable by the lnd user.
-    # Test that the script doesn't follow symlinks placed there by the lnd user.
+    # Custom macaroons are created by a root script that reads the lnd data dir,
+    # which is writable by the lnd user. Only root can write the macaroon dir.
+    # Test that the script doesn't follow symlinks placed by the lnd user, also
+    # in a test macaroon dir that the lnd user can write.
     #
     # Services like btcpayserver read the live macaroons, so
     # the test never touches them: the script writes to a test runtime dir, and
@@ -200,7 +201,7 @@ def test_lnd_macaroons():
         "systemctl show lnd -p ExecStartPost --value"
         " | grep -oE '/nix/store/[^ ]+-lnd-create-macaroons' | head -1"
     ).strip()
-    create_macaroons = f"RUNTIME_DIRECTORY={runtime_dir} {script} 2>&1"
+    create_macaroons = f"{script} {runtime_dir} 2>&1"
     live_macaroons = "stat -c '%n %i %Y' /run/lnd/*.macaroon"
 
     canary = "/run/lnd-test-canary"
@@ -215,6 +216,10 @@ def test_lnd_macaroons():
     for live_name, live_user in data["users"].items():
         assert_file_metadata(f"/run/lnd/{live_name}.macaroon", owner=live_user, mode="400",
                              file_type="regular file")
+    # The lnd user can't replace or delete a live macaroon
+    assert_file_metadata("/run/lnd", owner="root", group="root", mode="711", file_type="directory")
+    machine.fail(f"{as_lnd} ln -sfn {canary} /run/lnd/{name}.macaroon")
+    machine.fail(f"{as_lnd} rm -f /run/lnd/{name}.macaroon")
 
     def assert_macaroon_created():
         assert_file_metadata(macaroon, owner=user, mode="400", file_type="regular file")
@@ -233,6 +238,33 @@ def test_lnd_macaroons():
     succeed(f"{as_lnd} ln -sfn {canary_dir} {macaroon}", create_macaroons)
     assert_canary_untouched()
     assert_macaroon_created()
+
+    # Before lnd starts, a root script removes the entries that lnd could plant
+    # before root owned the macaroon dir: symlinks at configured and other
+    # names, and a dir. It keeps the macaroons and doesn't follow a symlink in the dir.
+    # It's the first ExecStartPre command, so a failing preStart doesn't skip it,
+    # and its errors aren't ignored, so lnd doesn't start when it fails
+    exec_start_pre = succeed("systemctl show lnd -p ExecStartPre --value")
+    match = re.match(r"\{ path=[^ ]+ ; argv\[\]=(/nix/store/[^ ]+-lnd-clean-macaroon-dir) /run/lnd ;"
+                     r" ignore_errors=no ;", exec_start_pre)
+    if not match:
+        raise Exception(f"lnd's first ExecStartPre command doesn't clean /run/lnd: '{exec_start_pre}'")
+    keep = "/run/lnd-test-keep"
+    inode = succeed(f"stat -c %i {macaroon}")
+    succeed(
+        f"install -d -m 700 {keep}", f"install -m 600 <(echo keep) {keep}/file",
+        *[f"{as_lnd} ln -sfn {canary} {runtime_dir}/{n}.macaroon"
+          for n in [*list(data["users"])[1:], "unconfigured"]],
+        f"{as_lnd} mkdir {runtime_dir}/dir.macaroon",
+        f"{as_lnd} ln -s {keep} {runtime_dir}/dir.macaroon/link",
+        f"{match.group(1)} {runtime_dir}",
+    )
+    assert succeed(f"stat -c %i {macaroon}") == inode, "The macaroon was replaced"
+    assert_macaroon_created()
+    assert_full_match(f"ls -A {runtime_dir}", re.escape(f"{name}.macaroon\n"))
+    assert_full_match(f"cat {keep}/file", "keep\n")
+    assert_canary_untouched()
+    succeed(f"rm -r {keep}")
 
     # systemd sets HOME to the lnd user's home (the lnd data dir) also for
     # the root script. Config files placed there must not be loaded.
@@ -301,9 +333,9 @@ def clnrest_status(cln, rune, method):
 @test("rtl-credentials")
 def test_rtl_credentials():
     # The lnd macaroon and the clightning rune are copied to RTL by root scripts.
-    # The source dirs are writable by lnd/clightning and the destination dir is
-    # writable by rtl.
-    # Test that the scripts don't follow symlinks placed there by these users.
+    # The clightning source dir is writable by clightning and the destination dir
+    # is writable by rtl. Only root can write the lnd source dir, `/run/lnd`.
+    # Test that the scripts don't follow symlinks placed in these dirs.
     assert_running("rtl")
     data = test_data["rtl-credentials"]
     data_dir = data["dataDir"]
@@ -528,11 +560,11 @@ def test_rtl_credentials():
         succeed(f"{as_rtl} tee {dest} < {lnd['networkDir']}/admin.macaroon >/dev/null", script)
         assert_dest_ok(dest, f"cat {macaroon}")
 
-        # The lnd user can write the source dir, `/run/lnd`. A symlink there to a
-        # file of the rtl user must not make RTL send this file to lnd.
+        # Only root can write the source dir, `/run/lnd`. Still, a symlink there to
+        # a file of the rtl user must not make RTL send this file to lnd.
         rtl_canary = "/run/rtl-test-rtl-canary"
         succeed(f"install -m 600 -o {data['user']} <(echo rtl-canary) {rtl_canary}")
-        check(script, lnd["user"], macaroon, dest, f"cat {macaroon}",
+        check(script, "root", macaroon, dest, f"cat {macaroon}",
               symlink_target=rtl_canary, symlink_error="Too many levels of symbolic links")
         succeed(f"rm {rtl_canary}")
 

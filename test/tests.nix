@@ -7,6 +7,9 @@ let
     cfg = config.services;
     nbLib = config.nix-bitcoin.lib;
     inherit (nbLib.test) mkIfTest;
+    # The ExecStartPre commands of lnd that run as the lnd user, without the `+` ones
+    lndPreStart = toString (filter (cmd: !hasPrefix "+" cmd)
+      config.systemd.services.lnd.serviceConfig.ExecStartPre);
   in {
     imports = [
       ./lib/test-lib.nix
@@ -286,7 +289,7 @@ let
       tests.lnd-wallet-init = cfg.lnd.enable;
       test.data.lnd-wallet-init = if cfg.lnd.enable then {
         inherit (cfg.lnd) dataDir networkDir user group;
-        preStart = toString config.systemd.services.lnd.serviceConfig.ExecStartPre;
+        preStart = lndPreStart;
       } else null;
       tests.lnd-macaroons = cfg.lnd.enable && cfg.lnd.macaroons != {};
       # Also without custom macaroons, as lnd still deletes stale ones then
@@ -315,7 +318,7 @@ let
         inherit (mapping) port;
         inherit (cfg.lnd) user;
         conf = "${cfg.lnd.dataDir}/lnd.conf";
-        preStart = toString config.systemd.services.lnd.serviceConfig.ExecStartPre;
+        preStart = lndPreStart;
       } else null;
 
       tests.onion-addresses = config.nix-bitcoin.onionAddresses.access != {};
