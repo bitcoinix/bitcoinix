@@ -3,7 +3,7 @@
 lib: nixBitcoinModule:
 let
   # Included in all scenarios
-  baseConfig = { config, pkgs, ... }: with lib; let
+  baseConfig = { config, pkgs, extendModules, ... }: with lib; let
     cfg = config.services;
     nbLib = config.nix-bitcoin.lib;
     inherit (nbLib.test) mkIfTest;
@@ -436,6 +436,10 @@ let
       test.data.backups = {
         inherit (cfg.backups) with-bulk-data;
         bitcoindDir = cfg.bitcoind.dataDir;
+        # Below the second root, the glob of the Core Lightning database can't match
+        narrowRootFileLists = genAttrs [ "/var/lib" "${cfg.clightning.dataDir}/backups-test/root" ] (root:
+          (extendModules { modules = [{ services.duplicity.root = mkForce root; }]; })
+            .config.services.duplicity.includeFileList);
       };
 
       tests.setup-secrets = config.nix-bitcoin.setupSecrets;

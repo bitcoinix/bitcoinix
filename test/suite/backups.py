@@ -8,6 +8,15 @@ def test_backups():
     def backup_files():
         return succeed(f"{run_duplicity} list-current-files file:///var/lib/localBackups")
 
+    # duplicity fails on a line that can't match its root
+    narrow_test_dir = f"{test_data['clightning']['dataDir']}/backups-test"
+    succeed(f"mkdir -p {narrow_test_dir}/root")
+    for root, file_list in test_data["backups"]["narrowRootFileLists"].items():
+        succeed(f"duplicity full --dry-run --no-encryption --archive-dir /tmp/narrow-cache "
+                f"--include-filelist {file_list} {root} file:///tmp/narrow-backup",
+                "rm -rf /tmp/narrow-cache /tmp/narrow-backup")
+    succeed(f"rm -r {narrow_test_dir}")
+
     # Leave a database, a recovery file and a block on an inactive network.
     inactive = next(net for net in ("signet", "testnet4") if net != test_data["bitcoinNetwork"])
     old_cln = f"{test_data['clightning']['dataDir'].lstrip('/')}/{inactive}"
@@ -97,6 +106,8 @@ def test_backups():
         ("btcpayserver", "var/backup/postgresql/btcpaydb.sql.gz"),
         # Holds the private keys of BTCPay hot wallets
         ("btcpayserver", "var/backup/postgresql/nbxplorer.sql.gz"),
+        # Holds RTL's 2FA secret
+        ("rtl", "var/lib/rtl/RTL-Config.json"),
     ]
     actual_files = backup_files()
 

@@ -58,6 +58,8 @@ let
         Don't list the database of Core Lightning when it uses PostgreSQL. A dump is an
         outdated copy of its channel state, and restoring it can lose all funds in its
         channels.
+        The same applies to lnd with `db.backend=postgres` in
+        {option}`services.lnd.extraConfig`.
       '';
     };
     extraFiles = mkOption {
@@ -76,7 +78,7 @@ let
     if part == "" || part == "." then parts
     else if part == ".." then (if parts == [] then [] else init parts)
     else parts ++ [ part ]
-  ) [] (splitString "/" path));
+  ) [] (splitString "/" (toString path)));
 
   # duplicity reads each line as a glob. A one-char class matches the char itself.
   escapeGlob = replaceStrings [ "[" "*" "?" ] [ "[[]" "[*]" "[?]" ];
@@ -105,49 +107,73 @@ let
     dbGlobs = unique (map walletGlob ([ "lightningd.sqlite3" ] ++ walletPaths ++ localReplicas));
   in concatMap (db: [ db "${db}-*" ]) dbGlobs
     # gocryptfs keeps the encrypted replica in this dir, see ./clightning-replication.nix
-    ++ optional (localDir != null) (escapeGlob "${normalisePath localDir}/lightningd-db")
+    ++ optional (localDir != null) (escapeGlob (normalisePath "${toString localDir}/lightningd-db"))
     # The SSHFS and gocryptfs mounts, `mountsDir` in ./clightning-replication.nix
     ++ optional (replication.enable && (replication.sshfs.destination != null || replication.encrypt))
       (escapeGlob "/var/cache/clightning-replication")
-    ++ [ (escapeGlob "${normalisePath config.services.lnd.dataDir}/graph") ];
+    ++ [ (escapeGlob (normalisePath "${toString config.services.lnd.dataDir}/graph")) ];
 
-  # duplicity fails on a selection outside its root
-  underBackupRoot = path:
-    hasPrefix "${escapeGlob (removeSuffix "/" (normalisePath config.services.duplicity.root))}/" path;
+  backupRoot = normalisePath config.services.duplicity.root;
+  inBackupRoot = path: hasPrefix "${removeSuffix "/" backupRoot}/" "${removeSuffix "/" path}/";
+
+  # duplicity's `glob_to_regex` for the lines checked here. They use only `*` and
+  # the one-char classes of `escapeGlob`, because all paths in them are escaped.
+  globRegex = glob: concatMapStrings (part:
+    if isString part then escapeRegex part
+    else if head part == "*" then "[^/]*"
+    else escapeRegex (substring 1 1 (head part))
+  ) (builtins.split "(\\*|\\[.])" glob);
+
+  # duplicity fails on a line that can't match its root, a parent of it or a path in it.
+  # Like duplicity's `select_fn_from_glob`, accept a line when the root is in a match of
+  # its glob or matches the glob's leading components.
+  matchesBackupRoot = line: let
+    glob = removeSuffix "/" (removePrefix "- " line);
+    components = splitString "/" glob;
+    leading = genList (n: concatStringsSep "/" (take (n + 1) components)) (length components);
+    matchesRoot = regex: builtins.match regex backupRoot != null;
+  in matchesRoot "${globRegex glob}(/.*)?"
+    || any (prefix: matchesRoot (globRegex (if prefix == "" then "/" else prefix))) leading;
+
+  # Before extraFiles: never include live mint data or partial snapshots.
+  mintLines = optionals mint.enable [
+    "- ${escapeGlob (normalisePath mint.dataDir)}"
+    "${mintBackupDir}/current"
+    "- ${mintBackupDir}"
+  ];
+
+  # duplicity reads each line as a glob and rejects `//`, so normalise the paths and
+  # escape their glob chars. `toString` keeps a path literal out of the store.
+  dataPath = path: normalisePath (toString path);
+  bulkDataExclusions = map (path: "- ${escapeGlob (dataPath path)}") (optionals (!cfg.with-bulk-data)
+    (concatMap (dir: map (subdir: "${toString dir}/${subdir}") [ "blocks" "chainstate" "indexes" ]) bulkDataDirs));
+  nodeDataPaths = map dataPath ([ bitcoind.dataDir config.services.clightning.dataDir config.services.lnd.dataDir ]
+    ++ optional config.services.unbeholden-lnurl.enable config.services.unbeholden-lnurl.dataDir
+    ++ optional cfg.with-bulk-data config.services.electrs.dataDir
+    ++ [ config.services.nbxplorer.dataDir config.services.btcpayserver.dataDir ]
+    # Holds RTL's 2FA secret in `RTL-Config.json`
+    ++ optional config.services.rtl.enable config.services.rtl.dataDir
+    ++ optional config.nix-bitcoin.generateSecrets config.nix-bitcoin.secretsDir
+    ++ [ "/var/lib/tor" "/var/lib/nixos" ]
+    ++ postgresqlBackupPaths);
+  nodeDataLines = bulkDataExclusions ++ map escapeGlob nodeDataPaths;
+
+  # Data that a narrower `services.duplicity.root` leaves out of the backup, in full or in part
+  outsideBackupRoot = filter (path: !inBackupRoot path)
+    (unique (filter (line: !hasPrefix "- " line) mintLines ++ nodeDataPaths));
 
   # Potential backup file paths are matched against filelist
   # entries from top to bottom.
   # The first match determines inclusion or exclusion.
   # The channel databases come first, so that `extraFiles` can't include them.
   includeFileList = builtins.toFile "filelist.txt" ''
-    ${concatMapStringsSep "\n" (path: "- ${path}") (filter underBackupRoot channelDatabases)}
+    ${concatStringsSep "\n" (filter matchesBackupRoot (map (path: "- ${path}") channelDatabases))}
 
-    ${optionalString mint.enable (concatStringsSep "\n" (
-      # Before extraFiles: never include live mint data or partial snapshots.
-      optional (underBackupRoot (escapeGlob (normalisePath mint.dataDir))) "- ${escapeGlob (normalisePath mint.dataDir)}"
-      ++ optional (underBackupRoot mintBackupDir) "${mintBackupDir}/current"
-      ++ optional (underBackupRoot mintBackupDir) "- ${mintBackupDir}"
-    ))}
+    ${concatStringsSep "\n" (filter matchesBackupRoot mintLines)}
 
     ${builtins.concatStringsSep "\n" cfg.extraFiles}
 
-    ${optionalString (!cfg.with-bulk-data) (concatMapStringsSep "\n" (dir: ''
-      - ${dir}/blocks
-      - ${dir}/chainstate
-      - ${dir}/indexes
-    '') bulkDataDirs)}
-    ${config.services.bitcoind.dataDir}
-    ${config.services.clightning.dataDir}
-    ${config.services.lnd.dataDir}
-    ${optionalString config.services.unbeholden-lnurl.enable config.services.unbeholden-lnurl.dataDir}
-    ${optionalString cfg.with-bulk-data "${config.services.electrs.dataDir}"}
-    ${config.services.nbxplorer.dataDir}
-    ${config.services.btcpayserver.dataDir}
-    ${optionalString config.nix-bitcoin.generateSecrets "${config.nix-bitcoin.secretsDir}"}
-    /var/lib/tor
-    /var/lib/nixos
-
-    ${builtins.concatStringsSep "\n" postgresqlBackupPaths}
+    ${concatStringsSep "\n" (filter matchesBackupRoot nodeDataLines)}
 
     # Exclude all unspecified files and directories
     - /
@@ -244,11 +270,22 @@ in {
   inherit options;
 
   config = mkIf cfg.enable {
-      assertions = optional mint.enable {
+      assertions = [{
+        # `toString` keeps a path literal out of the store
+        assertion = !elem ".." (splitString "/" (toString config.services.duplicity.root));
+        message = ''
+          `services.duplicity.root` must not contain `..`. duplicity matches its file list
+          against the root as written, so the exclusions of the channel databases
+          wouldn't match below such a root.
+        '';
+      }] ++ optional mint.enable {
         assertion = !any overlapsMintStaging ([ mint.dataDir mint.seedFile ]
           ++ optional mint.onchain.enable mint.onchain.mnemonicFile);
         message = "cdk-mintd data and secrets must not overlap ${mintBackupDir}, which is reserved for backup staging.";
       };
+
+      warnings = optional (outsideBackupRoot != [])
+        "services.backups: `services.duplicity.root` leaves these paths out of the backup, in full or in part: ${concatStringsSep ", " outsideBackupRoot}";
 
       environment.systemPackages = [ pkgs.duplicity ];
 
