@@ -318,6 +318,7 @@ buildable=(
     lndPruned
     rtlIPv6
     bitcoindGroupRead
+    torEnforceResolvers
     lnconnectNoOperatorRole
     lndconnect-onion-switch
     i2p
