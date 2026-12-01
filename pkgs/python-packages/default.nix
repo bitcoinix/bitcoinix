@@ -7,7 +7,7 @@ pkgs: python3:
   # `ecdsa` was tagged with this CVE.
   nbPython3PackagesWithUnlockedEcdsa = let
     python3PackagesWithUnlockedEcdsa = (python3.override {
-      packageOverrides = self: super: {
+      packageOverrides = _: super: {
         ecdsa = super.ecdsa.overrideAttrs (old: {
           meta = old.meta // {
             knownVulnerabilities = builtins.filter (x: x != "CVE-2024-23342") old.meta.knownVulnerabilities;

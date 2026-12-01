@@ -1,1 +1,1 @@
-self: super: import ./pkgs { pkgs = super; }
+_: super: import ./pkgs { pkgs = super; }

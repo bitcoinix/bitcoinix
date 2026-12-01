@@ -11,7 +11,7 @@ let
   # command ../helper/fetch-release.sh
   nix-bitcoin = builtins.fetchTarball {};
 in
-{ config, pkgs, lib, ... }: {
+{
   imports = [
     "${nix-bitcoin}/modules/modules.nix"
   ];

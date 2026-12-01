@@ -16,7 +16,7 @@ let
   f = builtins.getFlake (builtins.toString ./../..);
   pkgs = import f.inputs.nixpkgs { system = builtins.currentSystem; };
 in
-pkgs.vulnix.overrideAttrs (old: {
+pkgs.vulnix.overrideAttrs (_: {
   version = "1.12.5-unstable-2026-10-26";
   src = pkgs.fetchFromGitHub {
     owner = "nix-community";

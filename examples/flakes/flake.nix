@@ -15,7 +15,7 @@
     nixpkgs.follows = "bitcoinix/nixpkgs";
   };
 
-  outputs = { self, nixpkgs, bitcoinix, ... }: {
+  outputs = { nixpkgs, bitcoinix, ... }: {
 
     nixosConfigurations.fullnode = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
