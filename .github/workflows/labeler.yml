@@ -1,7 +1,8 @@
 name: Pull request labels
 
 on:
-  pull_request_target:
+  # The jobs only call the GitHub API and never check out or run PR code.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [opened, synchronize, reopened, edited]
   # A push can introduce or resolve conflicts in PRs targeting any branch.
   push:
@@ -10,13 +11,14 @@ on:
     - cron: '17 * * * *'
   workflow_dispatch:
 
-permissions:
-  pull-requests: write
+permissions: {}
 
 jobs:
   labeler:
     if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
     steps:
       # Keep this workflow free of PR checkouts or PR code execution: it has write access
       # even for pull requests from forks.
@@ -130,6 +132,8 @@ jobs:
 
   rebase:
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
     timeout-minutes: 10
     # Serialize label updates. Every run checks all open PRs, so replacing a pending
     # run with a newer event cannot lose a check for a different PR or base branch.

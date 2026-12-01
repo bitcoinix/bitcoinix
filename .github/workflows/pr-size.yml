@@ -1,7 +1,8 @@
 name: PR size
 
 on:
-  pull_request_target:
+  # The PR head is only fetched into a bare repository and diffed, never checked out or run.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
   push:
     branches: ['**']
