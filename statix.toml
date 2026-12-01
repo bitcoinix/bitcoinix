@@ -1,0 +1,5 @@
+disabled = [
+  # Splitting NixOS options across several `services.x = …;` assignments
+  # is idiomatic in modules.
+  "repeated_keys",
+]
