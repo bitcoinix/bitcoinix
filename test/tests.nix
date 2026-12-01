@@ -823,6 +823,8 @@ let
       services.cdk-mintd.onchain.enable = true;
       services.cdk-mintd.settings.bdk.num_confs = 1;
       services.cdk-mintd.settings.bdk.wallet_rescan_from_height = 0;
+      services.cdk-mintd.settings.bdk.sync_interval_secs = 1;
+      services.cdk-mintd.settings.bdk.batch_config.poll_interval_secs = 1;
       # Exercise the configured service group independently of the passwd group.
       services.cdk-mintd.group = "mint-service";
       users.users.cdk-mintd.group = mkForce "mint-login";
@@ -836,6 +838,13 @@ let
       security.pam.loginLimits = [{ domain = "*"; type = "-"; item = "nofile"; value = "4096"; }];
       systemd.services.cdk-mintd-backup.serviceConfig.LimitNOFILE = 1024;
       systemd.services.cdk-mintd-backup.serviceConfig.TimeoutStartSec = mkForce "45s";
+      # Rapid backup/shutdown subtests can exceed systemd's default 5 starts in
+      # 10s on fast hosts; the explicit start-limit check overrides cdk-mintd's
+      # limit in a runtime drop-in.
+      systemd.services.cdk-mintd.startLimitIntervalSec = 0;
+      systemd.services.cdk-mintd-backup.startLimitIntervalSec = 0;
+      systemd.services.duplicity.startLimitIntervalSec = 0;
+      systemd.services.clightning.startLimitIntervalSec = 0;
       test.data.cdk-mintd-recovery-pre-start = config.nix-bitcoin.lib.script "cdk-wallet-recovery" (
         (extendModules { modules = [{ services.cdk-mintd.onchain.allowNewWallet = mkForce true; }]; })
           .config.systemd.services.cdk-mintd.preStart
