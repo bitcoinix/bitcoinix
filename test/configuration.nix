@@ -561,15 +561,15 @@ let
           (warning: !(lib.hasInfix "bitcoinix-test-private-setting" warning)) warnings;
       };
       expected = {
-        count = case.count;
+        inherit (case) count;
         explainsResponsibility = true;
         explainsUnsupported = true;
         keepsContentsPrivate = true;
       };
     }) [
-      { name = "populated"; enable = true; value = fixture.value; count = 1; }
+      { name = "populated"; enable = true; inherit (fixture) value; count = 1; }
       { name = "empty"; enable = true; value = fixture.empty; count = 0; }
-      { name = "disabled"; enable = false; value = fixture.value; count = 0; }
+      { name = "disabled"; enable = false; inherit (fixture) value; count = 0; }
     ]
   ) extraConfigFixtures);
   # Modules that write config lines themselves must not trigger the warning
@@ -806,12 +806,12 @@ let
     };
     testUnreleasedMigrationWarnings = {
       expr = map (release: map (version: let
-        warnings = (evaluate {
+        inherit (evaluate {
           nix-bitcoin = {
             configVersion = version;
             versioning.releasedVersion = release;
           };
-        }).warnings;
+        }) warnings;
       in lib.all (phrase: lib.any (lib.hasInfix phrase) warnings) [
         "bitcoinix now uses only unstable nixpkgs"
         "checkReversePath from true"
@@ -1652,7 +1652,7 @@ let
     };
     testChargeLndCredentialMigration = {
       expr = map (case: !(hasNoticeAt case.version "charge-lnd now receives explicit" {
-        services.charge-lnd = { enable = case.enable; extraFlags = case.flags; };
+        services.charge-lnd = { inherit (case) enable; extraFlags = case.flags; };
       })) [
         { version = "0.1.6"; enable = true; flags = [ "--lnddir" "/custom/lnd" ]; }
         { version = "0.1.6"; enable = true; flags = [ "--lnddir=/custom/lnd" ]; }
@@ -2871,7 +2871,7 @@ let
     # systemd splits these paths at whitespace and expands `%` specifiers, and `$`
     # in commands
     testReplicationQuotesLocalDirectory = let
-      clightning = (replicationUnits { local.directory = ''/mnt/backup disk/"a" \b %c $d''; }).clightning;
+      inherit (replicationUnits { local.directory = ''/mnt/backup disk/"a" \b %c $d''; }) clightning;
       quoted = ''"/mnt/backup disk/\"a\" \\b %%c $d"'';
       # Runs first, without `$` expansion
       localDirMode = builtins.head clightning.serviceConfig.ExecStartPre;

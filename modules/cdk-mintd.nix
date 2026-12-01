@@ -74,7 +74,7 @@ let
       };
     };
     settings = mkOption {
-      type = toml.type;
+      inherit (toml) type;
       default = {};
       example = { mint_info.name = "My mint"; info.input_fee_ppk = 100; };
       description = ''
@@ -158,7 +158,7 @@ let
     }) // optionalAttrs cfg.onchain.enable {
       bdk = (cfg.settings.bdk or {}) // {
         mnemonic = "file:${cfg.onchain.mnemonicFile}";
-        network = bitcoind.network;
+        inherit (bitcoind) network;
         chain_source_type = "bitcoinrpc";
         bitcoind_rpc_host = connectAddress bitcoind.rpc.address;
         bitcoind_rpc_port = bitcoind.rpc.port;
@@ -300,7 +300,7 @@ in {
 
     users.users.${cfg.user} = {
       isSystemUser = true;
-      group = cfg.group;
+      inherit (cfg) group;
       extraGroups = optional (!isLnd) cln.group ++ optional cfg.onchain.enable "bitcoinrpc-public";
     };
     users.groups.${cfg.group} = {};

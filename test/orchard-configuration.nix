@@ -19,7 +19,7 @@ in {
       assertions = failedAssertions plain;
       mintEnabled = plain.services.cdk-mintd.enable;
       inherit rpc;
-      bindsTo = unit.bindsTo;
+      inherit (unit) bindsTo;
       orchardRequiresTls = builtins.elem "orchard-rpc-tls.service" unit.requires;
       mintRequiresTls = builtins.elem "orchard-rpc-tls.service" mintUnit.requires;
       tlsPrivateNetwork = tlsUnit.serviceConfig.PrivateNetwork;
@@ -164,7 +164,7 @@ in {
       enforce = config.services.orchard.tor.enforce;
       proxy = config.systemd.services.orchard.environment.TOR_PROXY_SERVER;
       allow = config.systemd.services.orchard.serviceConfig.IPAddressAllow;
-      port = (lib.head config.services.tor.relay.onionServices.orchard.map).port;
+      inherit (lib.head config.services.tor.relay.onionServices.orchard.map) port;
     }) [ false true ];
     expected = [
       { enforce = true; proxy = "socks5h://127.0.0.1:9050"; allow = [ "127.0.0.1/32" "::1/128" ]; port = 80; }

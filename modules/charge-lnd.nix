@@ -86,7 +86,7 @@ in
     services.lnd = {
       enable = true;
       macaroons.charge-lnd = {
-        user = user;
+        inherit user;
         # offchain:write would also allow sending payments and abandoning channels.
         # Restrict writes to the two RPCs used to manage channel policies.
         permissions = ''
@@ -128,7 +128,7 @@ in
 
     users.users.${user} = {
       isSystemUser = true;
-      group = group;
+      inherit group;
     };
     users.groups.${group} = {};
   };

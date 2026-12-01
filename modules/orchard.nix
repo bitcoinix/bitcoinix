@@ -58,7 +58,7 @@ let
       defaultText = "config.nix-bitcoin.pkgs.cashu-orchard";
       description = "Package providing the cashu-orchard binary.";
     };
-    tor = nbLib.tor;
+    inherit (nbLib) tor;
   };
 
   cfg = config.services.orchard;
@@ -260,7 +260,7 @@ in {
       ];
     };
 
-    users.users.${cfg.user} = { isSystemUser = true; group = cfg.group; };
+    users.users.${cfg.user} = { isSystemUser = true; inherit (cfg) group; };
     users.groups.${cfg.group} = {};
     users.groups.${databaseGroup} = {};
 

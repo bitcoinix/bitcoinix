@@ -21,7 +21,7 @@ in lib.nameValuePair "testCdkMintd-${backend}-${lib.boolToString onchain}" {
     groups = config.users.users.cdk-mintd.extraGroups;
     seed = config.nix-bitcoin.secrets.cdk-mintd-seed.user;
     mnemonic = config.nix-bitcoin.secrets ? cdk-mintd-bdk-mnemonic;
-    bindsTo = service.bindsTo;
+    inherit (service) bindsTo;
     bitcoinRestartHook = lib.any (lib.hasInfix "--job-mode=ignore-requirements cdk-mintd.service")
       (config.systemd.services.bitcoind.serviceConfig.ExecStartPost or []);
     user = service.serviceConfig.User;

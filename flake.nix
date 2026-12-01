@@ -130,6 +130,15 @@
             python ${./test/ci/cve-tests.py} ${./test/ci}
             touch "$out"
           '';
+          # Unused bindings and arguments (deadnix) and statix lints, see ./statix.toml
+          nix-lint = pkgs.runCommand "nix-bitcoin-nix-lint" {
+            nativeBuildInputs = [ pkgs.deadnix pkgs.statix ];
+          } ''
+            cd ${self}
+            deadnix --fail .
+            statix check .
+            touch "$out"
+          '';
         };
 
         packages = flake-utils.lib.flattenTree (removeAttrs nbPkgs [

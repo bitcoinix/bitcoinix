@@ -11,7 +11,7 @@
 , ...
 } @ args:
 stdenvNoCC.mkDerivation ({
-  inherit src preferLocalBuild;
+  inherit src preferLocalBuild runScripts npmFlags;
 
   name = "${src.name}-node_modules";
   nativeBuildInputs = [

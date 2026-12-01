@@ -117,8 +117,10 @@ sudo ./test/run-tests.sh container          # fast container; needs systemd + ro
 - `pkgs/default.nix` selects nixpkgs service packages in its `pinned` attribute set
   and applies local overrides. The version manifest reads this selection directly.
 - Only `x86_64-linux` and `aarch64-linux` are supported and tested.
-- No Nix formatter/linter is set up; `nix flake check` and `./test/shellcheck.sh`
-  are the static checks. Shellcheck also covers shebang'd extensionless files.
+- Static checks: `nix flake check` (including the `nix-lint` check: deadnix for
+  unused bindings and arguments, statix with `statix.toml`) and `./test/shellcheck.sh`,
+  which also covers shebang'd extensionless files. Both linters are in `nix develop`;
+  mark intentionally unused bindings with `# deadnix: skip`. No Nix formatter is set up.
 
 ## Deployment examples
 

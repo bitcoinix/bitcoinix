@@ -51,9 +51,8 @@ let
         inherit (def) file;
         isMatching = lib.hasPrefix sourcePrefix file;
       in
-        lib.optionals (shouldMatch == isMatching) (
+        lib.optionals (shouldMatch == isMatching)
           (map (service: { name = service; value = true; }) (builtins.attrNames services))
-        )
     ) systemdServices.definitionsWithLocations));
   in
     # Calculate set difference: matchingServices - nonMatchingServices

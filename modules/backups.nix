@@ -257,7 +257,7 @@ in {
         inherit includeFileList;
         fullIfOlderThan = mkDefault "1M";
         targetUrl = cfg.destination;
-        frequency = cfg.frequency;
+        inherit (cfg) frequency;
         secretFile = "${config.nix-bitcoin.secretsDir}/backup-encryption-env";
       };
 

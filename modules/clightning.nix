@@ -122,7 +122,7 @@ let
         The service fails to start when the command fails or prints nothing.
       '';
     };
-    tor = nbLib.tor;
+    inherit (nbLib) tor;
   };
 
   cfg = config.services.clightning;
@@ -247,14 +247,14 @@ in {
 
     users.users.${cfg.user} = {
       isSystemUser = true;
-      group = cfg.group;
+      inherit (cfg) group;
     };
     users.groups.${cfg.group} = {};
     nix-bitcoin.operator.groups = [ cfg.group ];
 
     nix-bitcoin.secrets = {
       bitcoin-rpcpassword-clightning = {
-        user = bitcoind.user;
+        inherit (bitcoind) user;
         inherit (cfg) group;
       };
       bitcoin-HMAC-clightning.user = bitcoind.user;

@@ -343,7 +343,7 @@ let
         defaultText = "(See source)";
         description = "Binary to connect with the bitcoind instance.";
       };
-      tor = nbLib.tor;
+      inherit (nbLib) tor;
     };
   };
 
@@ -666,7 +666,7 @@ in {
 
     users.users.${cfg.user} = {
       isSystemUser = true;
-      group = cfg.group;
+      inherit (cfg) group;
     };
     users.groups.${cfg.group} = {};
     users.groups.bitcoinrpc-public = {};
@@ -676,7 +676,7 @@ in {
     nix-bitcoin.secrets = {
       bitcoin-rpcpassword-privileged.user = cfg.user;
       bitcoin-rpcpassword-public = {
-        user = cfg.user;
+        inherit (cfg) user;
         group = "bitcoinrpc-public";
       };
 

@@ -76,6 +76,11 @@ nix build --no-link .#checks.x86_64-linux.cve-tools
 # Run the same fixtures on any host with Nix, including macOS.
 nix shell --inputs-from . nixpkgs#python3 -c python3 test/ci/cve-tests.py test/ci
 
+# Lint Nix code with deadnix and statix (configured in statix.toml in the repository root).
+nix build --no-link .#checks.x86_64-linux.nix-lint
+# Run the linters directly, including on macOS. Both are also in `nix develop`.
+nix shell --inputs-from . nixpkgs#{deadnix,statix} -c sh -c 'deadnix --fail . && statix check .'
+
 # Check example pins, release notes, migration notices and tag signing in local repositories.
 nix shell --inputs-from . nixpkgs#{bash,cmark,coreutils,git,gnugrep,gnused,gnutar,mdbook,openssh,python3} \
   -c ./test/make-release-test.sh
