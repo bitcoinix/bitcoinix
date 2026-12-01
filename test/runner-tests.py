@@ -1,6 +1,7 @@
 """Exercise the assembled suite's runner without starting a VM."""
 
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
+import io
 from pathlib import Path
 import sys
 import unittest
@@ -13,12 +14,20 @@ suite = compile(suite_path.read_text(), str(suite_path), "exec")
 class MachineStub:
     def __init__(self):
         self.connected = False
+        self.execute_handler = None
+        self.executed = []
 
     def connect(self):
         self.connected = True
 
     def nested(self, message):
         return nullcontext()
+
+    def execute(self, command, timeout=None):
+        self.executed.append((command, timeout))
+        if self.execute_handler is None:
+            raise AssertionError(f"Unexpected execute call: {command}")
+        return self.execute_handler(command, timeout)
 
 
 class RunnerTests(unittest.TestCase):
@@ -92,6 +101,92 @@ class RunnerTests(unittest.TestCase):
     def test_interactive_run_can_select_a_disabled_test(self):
         self.context["run_test"]("bitcoind")
         self.assertEqual(self.calls, ["bitcoind"])
+
+    def test_wait_until_returns_output_on_success(self):
+        attempts = iter([(1, ""), (1, ""), (0, "ready\n")])
+        self.machine.execute_handler = lambda cmd, timeout: next(attempts)
+        out = self.context["wait_until"]("check-ready", timeout=5, interval=0)
+        self.assertEqual(out, "ready\n")
+        self.assertEqual(len(self.machine.executed), 3)
+
+    def test_wait_until_fails_fast_when_active_unit_stops(self):
+        def handler(cmd, timeout):
+            if cmd == "test -d /stage/.next":
+                return (1, "")
+            if cmd == "systemctl show -P ActiveState -P Job cdk-mintd-backup":
+                return (0, "failed\n\n")
+            return (0, f"diag:{cmd}\n")
+
+        self.machine.execute_handler = handler
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with self.assertRaisesRegex(AssertionError, "cdk-mintd-backup became 'failed' with no queued job"):
+                self.context["wait_until"](
+                    "test -d /stage/.next",
+                    timeout=60,
+                    interval=0,
+                    active_unit="cdk-mintd-backup",
+                    debug_units=("cdk-mintd-backup", "cdk-mintd"),
+                )
+        self.assertIn("journalctl -u cdk-mintd-backup", buf.getvalue())
+        self.assertIn("journalctl -u cdk-mintd", buf.getvalue())
+
+    def test_wait_until_rechecks_when_active_unit_exits(self):
+        checks = iter([(1, ""), (0, "ok\n")])
+
+        def handler(cmd, timeout):
+            if cmd == "test -d /stage/.next":
+                return next(checks)
+            if cmd == "systemctl show -P ActiveState -P Job cdk-mintd-backup":
+                return (0, "inactive\n0\n")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        self.machine.execute_handler = handler
+        out = self.context["wait_until"](
+            "test -d /stage/.next",
+            timeout=5,
+            interval=0,
+            active_unit="cdk-mintd-backup",
+        )
+        self.assertEqual(out, "ok\n")
+
+    def test_wait_until_waits_while_active_unit_has_queued_job(self):
+        checks = iter([(1, ""), (0, "done\n")])
+
+        def handler(cmd, timeout):
+            if cmd == "test -d /stage/.next":
+                return next(checks)
+            if cmd == "systemctl show -P ActiveState -P Job cdk-mintd-backup":
+                return (0, "inactive\n42\n")
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        self.machine.execute_handler = handler
+        out = self.context["wait_until"](
+            "test -d /stage/.next",
+            timeout=5,
+            interval=0,
+            active_unit="cdk-mintd-backup",
+        )
+        self.assertEqual(out, "done\n")
+
+    def test_wait_until_times_out_with_diagnostics(self):
+        def handler(cmd, timeout):
+            if cmd == "never-ready":
+                return (1, "")
+            return (0, f"diag:{cmd}\n")
+
+        self.machine.execute_handler = handler
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with self.assertRaisesRegex(AssertionError, "timed out after 0s waiting for: never-ready"):
+                self.context["wait_until"](
+                    "never-ready",
+                    timeout=0,
+                    interval=0,
+                    debug_units=("cdk-mintd",),
+                )
+        self.assertIn("systemctl list-jobs --no-legend", buf.getvalue())
+        self.assertIn("journalctl -u cdk-mintd", buf.getvalue())
 
 
 if __name__ == "__main__":

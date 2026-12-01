@@ -1,6 +1,7 @@
 # Shared imports for the assembled driver script.
 from urllib.parse import parse_qs, unquote, urlparse
 import base64
+import datetime
 import hashlib
 import hmac
 import ipaddress
@@ -8,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import time
 
 
 def succeed(*cmds):
@@ -89,6 +91,55 @@ def wait_for_open_port(address, port):
 
     with machine.nested(f"Waiting for TCP port {address}:{port}"):
         retry(is_port_open)
+
+
+def _print_unit_diagnostics(units):
+    quoted = " ".join(shlex.quote(unit) for unit in units)
+    commands = [
+        "systemctl list-jobs --no-legend",
+        f"systemctl show -p ActiveState -p SubState -p Result -p Job {quoted}",
+    ] + [f"journalctl -u {shlex.quote(unit)} -n 50 --no-pager" for unit in units]
+    for command in commands:
+        _, out = machine.execute(command, timeout=datetime.timedelta(seconds=10))
+        print(f"--- {command} ---\n{out}")
+
+
+def wait_until(cmd, *, timeout=30, interval=0.2, active_unit=None, debug_units=()):
+    """Poll `cmd` until it succeeds, with bounded timeout, fast polling, and optional
+    fail-fast unit monitoring. Unlike `machine.wait_until_succeeds`, which polls once
+    per second and defaults to a 15-minute timeout, this fails quickly with diagnostics
+    if `active_unit` stops/fails with no queued job or when `timeout` elapses."""
+    deadline = time.monotonic() + timeout
+    units = tuple(debug_units) if debug_units else ((active_unit,) if active_unit is not None else ())
+    with machine.nested(f"waiting for success: {cmd}"):
+        while True:
+            remaining = max(1.0, deadline - time.monotonic())
+            status, output = machine.execute(cmd, timeout=datetime.timedelta(seconds=remaining))
+            if status == 0:
+                return output
+            if active_unit is not None:
+                state_status, state_out = machine.execute(
+                    f"systemctl show -P ActiveState -P Job {shlex.quote(active_unit)}",
+                    timeout=datetime.timedelta(seconds=10),
+                )
+                if state_status == 0:
+                    lines = state_out.splitlines()
+                    active_state = lines[0].strip() if lines else ""
+                    job = lines[1].strip() if len(lines) > 1 else ""
+                    if active_state in ("inactive", "failed") and job in ("", "0"):
+                        # Recheck once in case `cmd` became true right as the unit exited.
+                        status, output = machine.execute(cmd, timeout=datetime.timedelta(seconds=10))
+                        if status == 0:
+                            return output
+                        _print_unit_diagnostics(units)
+                        raise AssertionError(
+                            f"{active_unit} became {active_state!r} with no queued job while waiting for: {cmd}"
+                        )
+            if time.monotonic() >= deadline:
+                if units:
+                    _print_unit_diagnostics(units)
+                raise AssertionError(f"timed out after {timeout}s waiting for: {cmd}")
+            time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
 
 
 def ip(name):

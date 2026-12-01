@@ -3,7 +3,7 @@ def test_cdk_mintd():
     data = test_data["cdk-mintd"]
     assert_running("cdk-mintd")
     url = f"http://{ip('cdk-mintd')}:{data['port']}/v1"
-    machine.wait_until_succeeds(f"curl -fsS {url}/info")
+    wait_until(f"curl -fsS {url}/info", timeout=60, debug_units=("cdk-mintd",))
     info = succeed_json(f"curl -fsS {url}/info")
     assert info["name"] == "Bitcoinix test mint", info
     methods = {m["method"] for m in info["nuts"]["4"]["methods"]}
@@ -26,7 +26,11 @@ def test_cdk_mintd():
 
     # A real invoice from the selected backend, not the fake-wallet backend.
     command = post("mint/quote/bolt11", {"amount": 1000, "unit": "sat"})
-    machine.wait_until_succeeds(command + " | jq -e '.request | startswith(\"lnbcrt\")'")
+    wait_until(
+        command + " | jq -e '.request | startswith(\"lnbcrt\")'",
+        timeout=60,
+        debug_units=("cdk-mintd", data["backend"]),
+    )
     quote = succeed_json(command)
     assert quote["state"] == "UNPAID", quote
     if data["backend"] == "lnd":
@@ -39,7 +43,7 @@ def test_cdk_mintd():
     # Force the configuration-apply path, as on a changed Nix configuration.
     # The database, signing identity and outstanding quote must survive it.
     succeed(f"rm {data['dataDir']}/nix-config", "systemctl restart cdk-mintd")
-    machine.wait_until_succeeds(f"curl -fsS {url}/info")
+    wait_until(f"curl -fsS {url}/info", timeout=60, debug_units=("cdk-mintd",))
     assert succeed_json(f"curl -fsS {url}/keys") == keys
     assert succeed_json(f"curl -fsS {url}/mint/quote/bolt11/{quote['quote']}")["state"] == "UNPAID"
     assert succeed(f"sha256sum {data['seedFile']}") == seed_hash
@@ -58,7 +62,7 @@ def test_cdk_mintd():
         assert_full_match(f"stat -c '%U %G %a' {data['seedFile']}",
                           f"{data['user']} {data['group']} 440\n")
         assert succeed(f"sha256sum {data['seedFile']}") == seed_hash
-        machine.wait_until_succeeds(f"curl -fsS {url}/info")
+        wait_until(f"curl -fsS {url}/info", timeout=60, debug_units=("cdk-mintd",))
 
     # Losing the database must fail closed even if nix-config survives. Keep the
     # original state and restore it afterwards, as a real recovery would do.
@@ -109,7 +113,7 @@ def test_cdk_mintd():
             "systemctl stop cdk-mintd", f"rm -rf {directory}",
             f"mv {directory}.saved {directory}", "systemctl reset-failed cdk-mintd",
             "systemctl start cdk-mintd")
-    machine.wait_until_succeeds(f"curl -fsS {url}/info")
+    wait_until(f"curl -fsS {url}/info", timeout=60, debug_units=("cdk-mintd",))
     assert succeed_json(f"curl -fsS {url}/keys") == keys
 
     if data["onchain"]:
@@ -129,10 +133,13 @@ def test_cdk_mintd():
                 "systemctl daemon-reload",
                 f"! systemctl show -P Requires {data['backend']} | grep -w bitcoind.service",
                 "bitcoin-cli stop")
-        machine.wait_until_succeeds("test $(systemctl is-active cdk-mintd) = inactive")
-        machine.wait_until_succeeds(
-            f"test $(systemctl show -P MainPID bitcoind) != {bitcoin_pid} && bitcoin-cli getnetworkinfo")
-        machine.wait_until_succeeds(f"curl -fsS {url}/info")
+        wait_until("test $(systemctl is-active cdk-mintd) = inactive", timeout=30, debug_units=("cdk-mintd", "bitcoind"))
+        wait_until(
+            f"test $(systemctl show -P MainPID bitcoind) != {bitcoin_pid} && bitcoin-cli getnetworkinfo",
+            timeout=60,
+            debug_units=("bitcoind",),
+        )
+        wait_until(f"curl -fsS {url}/info", timeout=60, debug_units=("cdk-mintd", "bitcoind"))
         assert succeed(f"systemctl show -P InvocationID {data['backend']}") == backend_invocation
         assert succeed_json(f"curl -fsS {url}/keys") == keys
         succeed("rm /run/systemd/system/bitcoind.service.d/cdk-restart.conf",
@@ -150,7 +157,7 @@ def test_cdk_mintd():
         succeed("systemctl stop cdk-mintd", f"rm {macaroon}",
                 f"mv {macaroon}.saved {macaroon}", "systemctl reset-failed cdk-mintd",
                 "systemctl start cdk-mintd")
-        machine.wait_until_succeeds(f"curl -fsS {url}/info")
+        wait_until(f"curl -fsS {url}/info", timeout=60, debug_units=("cdk-mintd",))
 
     if not data["onchain"]:
         machine.fail(f"test -e {data['dataDir']}/bdk_wallet")
@@ -160,9 +167,9 @@ def test_cdk_mintd():
     if data["backend"] == "lnd":
         wait_for_lnd_server()
     succeed(f"systemctl stop {data['backend']}")
-    machine.wait_until_succeeds("test $(systemctl is-active cdk-mintd) = inactive")
+    wait_until("test $(systemctl is-active cdk-mintd) = inactive", timeout=30, debug_units=("cdk-mintd", data["backend"]))
     succeed(f"systemctl start {data['backend']}")
-    machine.wait_until_succeeds(f"curl -fsS {url}/info")
+    wait_until(f"curl -fsS {url}/info", timeout=60, debug_units=("cdk-mintd", data["backend"]))
     assert succeed_json(f"curl -fsS {url}/keys") == keys
 
 
@@ -177,8 +184,11 @@ def start_cdk_wallet_command(unit, command):
 
 
 def finish_cdk_wallet_command(unit):
-    machine.wait_until_succeeds(
-        f"[[ $(systemctl show -P SubState {unit}) =~ ^(exited|failed)$ ]]", timeout=180)
+    wait_until(
+        f"[[ $(systemctl show -P SubState {unit}) =~ ^(exited|failed)$ ]]",
+        timeout=180,
+        debug_units=(unit, "cdk-mintd"),
+    )
     output = succeed(f"cat /tmp/{unit}.log")
     assert succeed(f"systemctl show -P Result {unit}").strip() == "success", output
     assert succeed(f"systemctl show -P ExecMainStatus {unit}").strip() == "0", output
@@ -198,17 +208,23 @@ def test_cdk_mintd_lightning():
     address = succeed_json("lncli newaddress p2wkh")["address"]
     succeed(f"bitcoin-cli -rpcwallet=test -named sendtoaddress address={address} amount=0.02 fee_rate=1",
             "bitcoin-cli -rpcwallet=test -generate 6")
-    machine.wait_until_succeeds("lncli walletbalance | jq -e '.confirmed_balance | tonumber >= 2000000'")
+    wait_until("lncli walletbalance | jq -e '.confirmed_balance | tonumber >= 2000000'",
+               timeout=60, debug_units=("lnd", "bitcoind"))
     succeed(f"lncli connect {peer}@{ip('clightning')}:{data['peerPort']}",
             f"lncli openchannel --node_key={peer} --local_amt=1000000 --push_amt=200000 --sat_per_vbyte=1",
             "bitcoin-cli -rpcwallet=test -generate 6")
-    machine.wait_until_succeeds("lncli listchannels | jq -e '.channels | any(.active)'", timeout=120)
-    machine.wait_until_succeeds(
-        "lightning-cli -J listpeerchannels | jq -e '.channels | any(.state == \"CHANNELD_NORMAL\")'", timeout=120)
+    wait_until("lncli listchannels | jq -e '.channels | any(.active)'",
+               timeout=120, debug_units=("lnd", "clightning"))
+    wait_until(
+        "lightning-cli -J listpeerchannels | jq -e '.channels | any(.state == \"CHANNELD_NORMAL\")'",
+        timeout=120,
+        debug_units=("lnd", "clightning"),
+    )
 
     # Fund ecash through a real channel payment from the independent peer.
     log = start_cdk_wallet_command("cdk-lightning-mint", f"{cli} mint --wait-duration 60 {mint_url} 100000")
-    machine.wait_until_succeeds(f"grep -q '^Please pay: lnbcrt' {log}")
+    wait_until(f"grep -q '^Please pay: lnbcrt' {log}", timeout=30,
+               active_unit="cdk-lightning-mint", debug_units=("cdk-lightning-mint", "cdk-mintd"))
     request = re.search(r"^Please pay: (\S+)", succeed(f"cat {log}"), re.MULTILINE)
     assert request is not None
     paid = succeed_json(f"lightning-cli -J -N none pay {request.group(1)}")
@@ -221,7 +237,8 @@ def test_cdk_mintd_lightning():
     for mpp, amount in [(False, 5000), (True, 10000)]:
         label = f"cdk-melt-{mpp}"
         invoice = succeed_json(f"lightning-cli -J invoice {amount * 1000} {label} cdk-melt")
-        machine.wait_until_succeeds(f"lncli queryroutes {peer} {amount} | jq -e '.routes | length > 0'")
+        wait_until(f"lncli queryroutes {peer} {amount} | jq -e '.routes | length > 0'",
+                   timeout=60, debug_units=("lnd", "clightning"))
         options = f"--mpp --mpp-split={mint_url}={amount}" if mpp else f"--mint-url {mint_url}"
         output = succeed(f"timeout 120 {cli} melt --method bolt11 --invoice {invoice['bolt11']} {options}")
         preimage = re.search(r"[Pp]reimage: ([0-9a-f]{64})", output)
@@ -269,9 +286,9 @@ def test_cdk_mintd_onchain():
     succeed(f"bitcoin-cli -rpcwallet=test -named sendtoaddress address={address} amount=0.0001 fee_rate=1")
     succeed("bitcoin-cli -rpcwallet=test -generate 1")
     check = f"curl -fsS {url}/mint/quote/onchain/{onchain['quote']}"
-    machine.wait_until_succeeds(check + " | jq -e '.amount_paid == 10000'", timeout=180)
+    wait_until(check + " | jq -e '.amount_paid == 10000'", timeout=60, debug_units=("cdk-mintd", "bitcoind"))
     succeed("systemctl restart cdk-mintd")
-    machine.wait_until_succeeds(check + " | jq -e '.amount_paid == 10000'")
+    wait_until(check + " | jq -e '.amount_paid == 10000'", timeout=60, debug_units=("cdk-mintd",))
 
     # Only the allowNewWallet option changes, with the same rescan height and
     # TOML. Applying the alternate Nix-generated preStart must permit recovery.
@@ -279,7 +296,7 @@ def test_cdk_mintd_onchain():
     marker = succeed(f"readlink {directory}/nix-config")
     succeed("systemctl stop cdk-mintd", f"mv {directory}/bdk_wallet {directory}/bdk_wallet.saved")
     succeed("systemctl start cdk-mintd")
-    machine.wait_until_succeeds("test $(systemctl show -P SubState cdk-mintd) = auto-restart")
+    wait_until("test $(systemctl show -P SubState cdk-mintd) = auto-restart", timeout=30, debug_units=("cdk-mintd",))
     machine.fail(f"curl -fsS {url}/info")
     succeed("systemctl stop cdk-mintd", "mkdir -p /run/systemd/system/cdk-mintd.service.d")
     machine.succeed(
@@ -287,21 +304,24 @@ def test_cdk_mintd_onchain():
         f"[Service]\nExecStartPre=\nExecStartPre={test_data['cdk-mintd-recovery-pre-start']}\nEOF\n"
         "systemctl daemon-reload\nsystemctl reset-failed cdk-mintd\nsystemctl start cdk-mintd"
     )
-    machine.wait_until_succeeds(check + " | jq -e '.amount_paid == 10000'", timeout=180)
+    wait_until(check + " | jq -e '.amount_paid == 10000'", timeout=60, debug_units=("cdk-mintd", "bitcoind"))
     assert succeed(f"readlink {directory}/nix-config") != marker
     succeed("rm /run/systemd/system/cdk-mintd.service.d/recovery.conf",
             "systemctl daemon-reload", "systemctl restart cdk-mintd")
-    machine.wait_until_succeeds(check + " | jq -e '.amount_paid == 10000'")
+    wait_until(check + " | jq -e '.amount_paid == 10000'", timeout=60, debug_units=("cdk-mintd",))
     assert succeed(f"readlink {directory}/nix-config") == marker
     succeed(f"rm -rf {directory}/bdk_wallet.saved")
 
     # Mint spendable ecash, then redeem it through BDK's sendrawtransaction
     # path. A paid deposit quote alone never exercises signing or sending.
+    # On-chain quotes are multi-deposit streams, so cdk-cli stays open for
+    # --wait-duration after minting; 15s leaves ample margin with 1s BDK sync.
     mint_url = url.removesuffix("/v1")
     cli = f"{data['walletCli']} --work-dir /tmp/cdk-wallet-onchain --unit sat --non-interactive"
     log = start_cdk_wallet_command(
-        "cdk-onchain-mint", f"{cli} mint --method onchain --wait-duration 60 {mint_url} 100000")
-    machine.wait_until_succeeds(f"grep -q '^Send sats to: bcrt1' {log}")
+        "cdk-onchain-mint", f"{cli} mint --method onchain --wait-duration 15 {mint_url} 100000")
+    wait_until(f"grep -q '^Send sats to: bcrt1' {log}", timeout=30,
+               active_unit="cdk-onchain-mint", debug_units=("cdk-onchain-mint", "cdk-mintd"))
     request = re.search(r"^Send sats to: (\S+)", succeed(f"cat {log}"), re.MULTILINE)
     assert request is not None
     address = request.group(1)
@@ -314,8 +334,12 @@ def test_cdk_mintd_onchain():
     log = start_cdk_wallet_command(
         "cdk-onchain-melt", f"{cli} melt --method onchain --mint-url {mint_url} "
         f"--address {payout_address} --amount 50000")
-    machine.wait_until_succeeds(
-        f"bitcoin-cli -rpcwallet=test getreceivedbyaddress {payout_address} 0 | grep -Fx 0.00050000", timeout=180)
+    wait_until(
+        f"bitcoin-cli -rpcwallet=test getreceivedbyaddress {payout_address} 0 | grep -Fx 0.00050000",
+        timeout=60,
+        active_unit="cdk-onchain-melt",
+        debug_units=("cdk-onchain-melt", "cdk-mintd", "bitcoind"),
+    )
     outputs = succeed_json(
         f"bitcoin-cli -rpcwallet=test listunspent 0 9999999 '{json.dumps([payout_address])}'")
     assert len(outputs) == 1, outputs
@@ -345,7 +369,15 @@ def test_cdk_mintd_backup():
     destination = "file:///var/lib/localBackups"
 
     def ready():
-        machine.wait_until_succeeds(f"curl -fsS {url}/info")
+        wait_until(f"curl -fsS {url}/info", timeout=60, debug_units=("cdk-mintd",))
+
+    def wait_for_backup(cmd, *, timeout=30):
+        return wait_until(
+            cmd,
+            timeout=timeout,
+            active_unit="cdk-mintd-backup",
+            debug_units=("cdk-mintd-backup", "cdk-mintd"),
+        )
 
     def files():
         return succeed(f"{duplicity} list-current-files {destination}")
@@ -469,11 +501,13 @@ def test_cdk_mintd_backup():
         "[Unit]\nRequires=cdk-start-barrier.service\nAfter=cdk-start-barrier.service\nEOF\n"
         "systemctl daemon-reload\nsystemctl start --no-block cdk-mintd"
     )
-    machine.wait_until_succeeds("test $(systemctl show -P Job cdk-mintd) != 0")
+    wait_until("test $(systemctl show -P Job cdk-mintd) != 0", timeout=30,
+               debug_units=("cdk-mintd", "cdk-start-barrier"))
     assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
     succeed("systemctl start --no-block cdk-mintd-backup")
-    machine.wait_until_succeeds(f"test -d {stage}/.next")
-    machine.wait_until_succeeds("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start")
+    wait_for_backup(f"test -d {stage}/.next")
+    wait_until("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start", timeout=30,
+               debug_units=("cdk-mintd-backup", "cdk-mintd"))
     succeed(f"rm {directory}/pause-backup", "timeout 30 systemctl start cdk-mintd-backup")
     assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
     succeed("rm /run/cdk-start-barrier")
@@ -485,12 +519,13 @@ def test_cdk_mintd_backup():
     # queued throughout the copy, not get cancelled by a redundant stop command.
     succeed("systemctl stop cdk-mintd", f"touch {stage}/pause-state-check",
             f"touch {directory}/pause-backup", "systemctl start --no-block cdk-mintd-backup")
-    machine.wait_until_succeeds(f"test -e {stage}/state-checked")
+    wait_for_backup(f"test -e {stage}/state-checked")
     succeed(f"systemctl restart {data['backend']}")
-    machine.wait_until_succeeds("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start")
+    wait_until("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start", timeout=30,
+               debug_units=("cdk-mintd-backup", "cdk-mintd", data["backend"]))
     job = succeed("systemctl show -P Job cdk-mintd")
     succeed(f"rm {stage}/pause-state-check")
-    machine.wait_until_succeeds(f"test -d {stage}/.next")
+    wait_for_backup(f"test -d {stage}/.next")
     assert succeed("systemctl show -P Job cdk-mintd") == job
     assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
     succeed(f"rm {directory}/pause-backup", "systemctl start cdk-mintd-backup",
@@ -501,8 +536,9 @@ def test_cdk_mintd_backup():
     # completion nor cancellation of the backup may resurrect that request.
     for cancel in [False, True]:
         succeed(f"touch {directory}/pause-backup", "systemctl start --no-block cdk-mintd-backup")
-        machine.wait_until_succeeds(f"test -d {stage}/.next")
-        machine.wait_until_succeeds("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start")
+        wait_for_backup(f"test -d {stage}/.next")
+        wait_until("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start", timeout=30,
+                   debug_units=("cdk-mintd-backup", "cdk-mintd"))
         succeed("systemctl stop cdk-mintd")
         assert succeed("systemctl show -P Job cdk-mintd").strip() in ("", "0")
         if cancel:
@@ -533,9 +569,10 @@ def test_cdk_mintd_backup():
     # and fulfills a new start request made while a stopped mint is being copied.
     succeed("systemctl stop cdk-mintd", f"touch {directory}/pause-backup",
             "systemctl start --no-block cdk-mintd-backup")
-    machine.wait_until_succeeds(f"test -d {stage}/.next")
+    wait_for_backup(f"test -d {stage}/.next")
     succeed(f"systemctl restart {data['backend']}", "systemctl start --no-block cdk-mintd")
-    machine.wait_until_succeeds("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start")
+    wait_until("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start", timeout=30,
+               debug_units=("cdk-mintd-backup", "cdk-mintd", data["backend"]))
     assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
     succeed("systemctl stop cdk-mintd-backup")
     ready()
@@ -555,14 +592,25 @@ def test_cdk_mintd_backup_shutdown():
     barrier = "/run/cdk-shutdown-barrier"
     post_stop_barrier = "/run/cdk-post-stop-barrier"
     start_barrier = "/run/cdk-pre-start-barrier"
+    start_entered = "/run/cdk-mintd/pre-start-entered"
     pause_copy = f"{data['dataDir']}/pause-backup"
     url = f"http://{ip('cdk-mintd')}:{data['port']}/v1/info"
 
     def ready():
-        machine.wait_until_succeeds("test $(systemctl show -P ActiveState cdk-mintd) = active")
-        machine.wait_until_succeeds(f"curl -fsS {url}")
+        wait_until("test $(systemctl show -P ActiveState cdk-mintd) = active", timeout=60,
+                   active_unit="cdk-mintd", debug_units=("cdk-mintd",))
+        wait_until(f"curl -fsS {url}", timeout=60, active_unit="cdk-mintd",
+                   debug_units=("cdk-mintd",))
         if backend == "lnd":
             wait_for_lnd_server()
+
+    def wait_for_backup(cmd, *, timeout=30):
+        return wait_until(
+            cmd,
+            timeout=timeout,
+            active_unit="cdk-mintd-backup",
+            debug_units=("cdk-mintd-backup", "cdk-mintd"),
+        )
 
     ready()
     # A running mint can become masked or reach its start limit. Neither should
@@ -582,13 +630,7 @@ def test_cdk_mintd_backup_shutdown():
             ready()
         assert_full_match("systemctl show -P ActiveState cdk-mintd", "active\n")
         succeed(f"touch {pause_copy}", "systemctl start --no-block cdk-mintd-backup")
-        try:
-            machine.wait_until_succeeds(f"test -d {stage}/.next", timeout=15)
-        except Exception:
-            print(succeed("journalctl -u cdk-mintd-backup --no-pager",
-                          "systemctl list-jobs --no-legend",
-                          "systemctl show -p ActiveState -p SubState -p Job cdk-mintd"))
-            raise
+        wait_for_backup(f"test -d {stage}/.next", timeout=15)
         assert_full_match("systemctl show -P MainPID cdk-mintd", "0\n")
         succeed(f"rm {pause_copy}", "timeout 15 systemctl start cdk-mintd-backup")
         assert_full_match("systemctl show -P Result cdk-mintd-backup", "success\n")
@@ -598,7 +640,8 @@ def test_cdk_mintd_backup_shutdown():
             assert_full_match("systemctl show -P LoadState cdk-mintd", "masked\n")
             succeed("rm /run/systemd/system.control/cdk-mintd.service")
         else:
-            machine.wait_until_succeeds("test $(systemctl show -P Result cdk-mintd) = start-limit-hit", timeout=15)
+            wait_until("test $(systemctl show -P Result cdk-mintd) = start-limit-hit", timeout=15,
+                       debug_units=("cdk-mintd",))
             succeed("rm /run/systemd/system/cdk-mintd.service.d/start-limit.conf")
         succeed("systemctl daemon-reload", "systemctl reset-failed cdk-mintd",
                 "systemctl start cdk-mintd")
@@ -611,14 +654,15 @@ def test_cdk_mintd_backup_shutdown():
         "cat > /run/systemd/system/cdk-mintd.service.d/slow-stop.conf <<'EOF'\n"
         "[Service]\nTimeoutStopSec=60s\n"
         "RestartSec=30s\nExecReload=/run/current-system/sw/bin/true\n"
-        f"ExecStartPre=/bin/sh -c 'while test -e {start_barrier}; do /run/current-system/sw/bin/sleep 0.1; done'\n"
+        f"ExecStartPre=/bin/sh -c 'if test -e {start_barrier}; then : > {start_entered}; "
+        f"while test -e {start_barrier}; do /run/current-system/sw/bin/sleep 0.1; done; fi'\n"
         f"ExecStop=/bin/sh -c 'while test -e {barrier}; do /run/current-system/sw/bin/sleep 0.1; done'\n"
         f"ExecStopPost=/bin/sh -c 'while test -e {post_stop_barrier}; do /run/current-system/sw/bin/sleep 0.1; done'\n"
         "EOF\n"
         # This dependent lets a stop be queued while the mint is still active,
         # so --job-mode=fail must reject the conflicting restart transaction.
         "cat > /run/systemd/system/cdk-shutdown-blocker.service <<'EOF'\n"
-        "[Unit]\nRequires=cdk-mintd.service\nAfter=cdk-mintd.service\n"
+        "[Unit]\nStartLimitIntervalSec=0\nRequires=cdk-mintd.service\nAfter=cdk-mintd.service\n"
         "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/run/current-system/sw/bin/true\n"
         f"ExecStop=/bin/sh -c 'while test -e {barrier}; do /run/current-system/sw/bin/sleep 0.1; done'\n"
         "EOF\nsystemctl daemon-reload"
@@ -626,17 +670,24 @@ def test_cdk_mintd_backup_shutdown():
 
     # The pinned systemd keeps try-restart jobs for activating units. Exercise
     # both a running preStart and RestartSec, rather than assuming active only.
+    # Wait until the trailing barrier ExecStartPre has actually started before
+    # starting the backup: stopping while an earlier ExecStartPre exits 0 hits
+    # a systemd bug where service_sigchld_event launches the next ExecStartPre
+    # after SIGTERM was already sent in stop-sigterm.
     for starting in ["pre-start", "auto-restart"]:
         succeed(f"touch {pause_copy}")
         if starting == "pre-start":
             succeed("systemctl stop cdk-mintd", f"touch {start_barrier}",
                     "systemctl start --no-block cdk-mintd")
-            machine.wait_until_succeeds("test $(systemctl show -P SubState cdk-mintd) = start-pre")
+            wait_until(f"test -e {start_entered}", timeout=30, active_unit="cdk-mintd",
+                       debug_units=("cdk-mintd",))
+            assert_full_match("systemctl show -P SubState cdk-mintd", "start-pre\n")
         else:
             succeed("systemctl kill --kill-whom=main --signal=KILL cdk-mintd")
-            machine.wait_until_succeeds("test $(systemctl show -P SubState cdk-mintd) = auto-restart")
+            wait_until("test $(systemctl show -P SubState cdk-mintd) = auto-restart", timeout=30,
+                       debug_units=("cdk-mintd",))
         succeed("systemctl start --no-block cdk-mintd-backup")
-        machine.wait_until_succeeds(f"test -d {stage}/.next")
+        wait_for_backup(f"test -d {stage}/.next")
         assert_full_match("systemctl show -P MainPID cdk-mintd", "0\n")
         succeed(f"rm -f {start_barrier} {pause_copy}", "systemctl start cdk-mintd-backup")
         ready()
@@ -646,13 +697,14 @@ def test_cdk_mintd_backup_shutdown():
     # hold its entire start job behind the stop we're trying to observe.
     succeed(f"touch {barrier} {pause_copy} {stage}/pause-before-state-check",
             "systemctl start --no-block cdk-mintd-backup")
-    machine.wait_until_succeeds(f"test -e {stage}/before-state-checked")
+    wait_for_backup(f"test -e {stage}/before-state-checked")
     succeed("systemctl stop --no-block cdk-mintd")
-    machine.wait_until_succeeds("test $(systemctl show -P SubState cdk-mintd) = stop")
+    wait_until("test $(systemctl show -P SubState cdk-mintd) = stop", timeout=30,
+               debug_units=("cdk-mintd-backup", "cdk-mintd"))
     succeed(f"rm {stage}/pause-before-state-check")
     machine.fail(f"test -d {stage}/.next")
     succeed(f"rm {barrier}")
-    machine.wait_until_succeeds(f"test -d {stage}/.next")
+    wait_for_backup(f"test -d {stage}/.next")
     succeed(f"rm {pause_copy} {stage}/before-state-checked", "systemctl start cdk-mintd-backup")
     assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
     succeed("systemctl start cdk-mintd")
@@ -662,15 +714,16 @@ def test_cdk_mintd_backup_shutdown():
     # during deactivation. It must be retried once the automatic restart begins.
     succeed(f"touch {post_stop_barrier} {pause_copy} {stage}/pause-state-check",
             "systemctl start --no-block cdk-mintd-backup")
-    machine.wait_until_succeeds(f"test -e {stage}/state-checked")
+    wait_for_backup(f"test -e {stage}/state-checked")
     succeed("systemctl kill --kill-whom=main --signal=KILL cdk-mintd")
-    machine.wait_until_succeeds("test $(systemctl show -P SubState cdk-mintd) = stop-post")
+    wait_until("test $(systemctl show -P SubState cdk-mintd) = stop-post", timeout=30,
+               debug_units=("cdk-mintd-backup", "cdk-mintd"))
     succeed(f"rm -f {stage}/restart-status", f"rm {stage}/pause-state-check")
-    machine.wait_until_succeeds(f"test -s {stage}/restart-status")
+    wait_for_backup(f"test -s {stage}/restart-status")
     assert_full_match(f"cat {stage}/restart-status", "0\n")
     machine.fail(f"test -d {stage}/.next")
     succeed(f"rm {post_stop_barrier}")
-    machine.wait_until_succeeds(f"test -d {stage}/.next")
+    wait_for_backup(f"test -d {stage}/.next")
     succeed(f"rm {pause_copy} {stage}/state-checked", "systemctl start cdk-mintd-backup")
     ready()
 
@@ -679,16 +732,16 @@ def test_cdk_mintd_backup_shutdown():
         # snapshot must not replace it with a stop before retrying.
         succeed(f"touch {pause_copy} {stage}/pause-state-check {stage}/reject-restart",
                 "systemctl start --no-block cdk-mintd-backup")
-        machine.wait_until_succeeds(f"test -e {stage}/state-checked")
+        wait_for_backup(f"test -e {stage}/state-checked")
         succeed(f"systemctl {action} --no-block cdk-mintd")
         job = succeed(f"systemctl list-jobs --no-legend cdk-mintd.service | grep -w {action}").split()[0]
         succeed(f"rm -f {stage}/restart-status {stage}/stop-status", f"rm {stage}/pause-state-check")
-        machine.wait_until_succeeds(f"test -s {stage}/stop-status")
+        wait_for_backup(f"test -s {stage}/stop-status")
         assert_full_match(f"cat {stage}/restart-status", "1\n")
         assert int(succeed(f"cat {stage}/stop-status")) != 0
         assert succeed(f"systemctl list-jobs --no-legend cdk-mintd.service | grep -w {action}").split()[0] == job
         succeed(f"rm {stage}/reject-restart {stage}/state-checked")
-        machine.wait_until_succeeds(f"test -d {stage}/.next")
+        wait_for_backup(f"test -d {stage}/.next")
         succeed(f"rm {pause_copy}", "systemctl start cdk-mintd-backup")
         ready()
 
@@ -700,12 +753,14 @@ def test_cdk_mintd_backup_shutdown():
                 "systemctl daemon-reload"
             )
         succeed(f"touch {barrier}", "systemctl start --no-block cdk-mintd-backup")
-        machine.wait_until_succeeds("test $(systemctl show -P SubState cdk-mintd) = stop")
+        wait_until("test $(systemctl show -P SubState cdk-mintd) = stop", timeout=30,
+                   debug_units=("cdk-mintd-backup", "cdk-mintd"))
         machine.fail(f"test -e {stage}/.next")
         if action == "cancel":
             succeed("systemctl stop --no-block cdk-mintd-backup")
         else:
-            machine.wait_until_succeeds("test $(systemctl show -P Result cdk-mintd-backup) = timeout")
+            wait_until("test $(systemctl show -P Result cdk-mintd-backup) = timeout", timeout=30,
+                       debug_units=("cdk-mintd-backup", "cdk-mintd"))
         succeed(f"rm {barrier}")
         ready()
         machine.fail(f"test -e {stage}/current")
@@ -723,18 +778,20 @@ def test_cdk_mintd_backup_shutdown():
                 succeed("systemctl start cdk-shutdown-blocker", f"touch {stage}/pause-state-check")
             succeed("systemctl start --no-block cdk-mintd-backup")
             if stop_first:
-                machine.wait_until_succeeds(f"test -e {stage}/state-checked")
+                wait_for_backup(f"test -e {stage}/state-checked")
             else:
-                machine.wait_until_succeeds("test $(systemctl show -P SubState cdk-mintd) = stop")
+                wait_until("test $(systemctl show -P SubState cdk-mintd) = stop", timeout=30,
+                           debug_units=("cdk-mintd-backup", "cdk-mintd"))
             machine.fail(f"test -e {stage}/.next")
             succeed(f"systemctl stop --no-block {target}")
-            machine.wait_until_succeeds(f"systemctl list-jobs --no-legend {target}.service | grep -w stop")
+            wait_until(f"systemctl list-jobs --no-legend {target}.service | grep -w stop", timeout=30,
+                       debug_units=("cdk-mintd-backup", "cdk-mintd", target))
             if stop_first:
                 succeed(f"rm {stage}/pause-state-check")
-                machine.wait_until_succeeds(f"test -s {stage}/restart-status")
+                wait_for_backup(f"test -s {stage}/restart-status")
                 assert int(succeed(f"cat {stage}/restart-status")) != 0
             succeed(f"rm {barrier}", f"systemctl stop {target}")
-            machine.wait_until_succeeds(f"test -d {stage}/.next")
+            wait_for_backup(f"test -d {stage}/.next")
             assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
             succeed(f"rm {pause_copy}", "systemctl start cdk-mintd-backup")
             assert_full_match(f"systemctl show -P ActiveState {target}", "inactive\n")
@@ -750,9 +807,9 @@ def test_cdk_mintd_backup_shutdown():
     for target in ["cdk-mintd", backend, "bitcoind"]:
         succeed(f"touch {stage}/pause-state-check {pause_copy}",
                 "systemctl start --no-block cdk-mintd-backup")
-        machine.wait_until_succeeds(f"test -e {stage}/state-checked")
+        wait_for_backup(f"test -e {stage}/state-checked")
         succeed(f"systemctl stop {target}", f"rm {stage}/pause-state-check")
-        machine.wait_until_succeeds(f"test -d {stage}/.next")
+        wait_for_backup(f"test -d {stage}/.next")
         succeed(f"rm {pause_copy}", "systemctl start cdk-mintd-backup")
         assert_full_match(f"systemctl show -P ActiveState {target}", "inactive\n")
         assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
