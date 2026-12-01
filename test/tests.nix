@@ -184,6 +184,8 @@ let
         extraAllow.orchard = optional (cfg.orchard.enable && cfg.cdk-mintd.address != "127.0.0.1"
           && builtins.match "127\\.[0-9]+\\.[0-9]+\\.[0-9]+" cfg.cdk-mintd.address != null)
           "${cfg.cdk-mintd.address}/32";
+        # Avahi's directory is masked only when Avahi is enabled (pkgs/lib.nix)
+        avahi = cfg.avahi.enable;
       };
       # A custom unit with the restriction, which must start on every node,
       # also when no service enforces Tor
@@ -999,6 +1001,27 @@ let
       tests = mkForce {
         bitcoind = true;
         bitcoind-group-read = true;
+      };
+    };
+
+    # Test `tor-enforce` with systemd-resolved and Avahi, and restart them and D-Bus.
+    # A D-Bus restart disrupts its clients, so this scenario runs only the bitcoind
+    # test and then `tor-enforce`. No test may run after `tor-enforce`.
+    # D-Bus goes first: Avahi exits when the bus goes away, and its restart
+    # brings it back.
+    torEnforceResolvers = {
+      # Enforce Tor for bitcoind, so a real service gets the Avahi mask too
+      imports = [ ../modules/presets/enable-tor.nix ];
+      services.resolved.enable = true;
+      services.avahi.enable = true;
+      # `boot.isContainer` defaults this to true, which resolved rejects
+      networking.useHostResolvConf = mkForce false;
+      test.data.tor-enforce-restart = [ "dbus" "systemd-resolved" "avahi-daemon" ];
+      test.data.tor-enforce-probed = [ "bitcoind" ];
+      # The bitcoind test waits for bitcoind, so `live_probe` covers a real running unit
+      tests = mkForce {
+        bitcoind = true;
+        tor-enforce = true;
       };
     };
 

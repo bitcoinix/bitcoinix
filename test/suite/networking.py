@@ -467,7 +467,7 @@ def test_netns_forwarding():
 
 # Services with `tor.enforce`, and charge-lnd, reach only localhost and, with
 # netns-isolation, their namespace subnet, and can't use the local resolver
-# sockets (nscd, systemd-resolved, D-Bus). `test_data["tor-enforce"]` selects the
+# sockets (nscd, systemd-resolved, D-Bus, Avahi). `test_data["tor-enforce"]` selects the
 # enabled units with this restriction, running or not.
 @test("tor-enforce")
 def test_tor_enforce():
@@ -490,6 +490,8 @@ def test_tor_enforce():
     # Directories masked with fail-closed (no `-`) entries; each must be present
     # and hidden.
     masks = ["/run/nscd", "/run/systemd/resolve", "/run/dbus"]
+    if data["avahi"]:
+        masks.append("/run/avahi-daemon")
 
     # Check each unit's own properties before setting up the probes, so a unit
     # that lost its deny rule, allow list or masks fails here.
@@ -541,7 +543,12 @@ def test_tor_enforce():
     sockets = {
         "/run/nscd/socket",
         "/run/systemd/resolve/io.systemd.Resolve",
+        "/run/systemd/resolve/io.systemd.Resolve.Monitor",
+        # systemd 262 links these into /run/systemd/resolve
+        "/run/varlink/registry/io.systemd.Resolve",
+        "/run/varlink/registry/io.systemd.Resolve.Monitor",
         "/run/dbus/system_bus_socket",
+        "/run/avahi-daemon/socket",
     }
 
     # 1. Replay each unit's own IP filter and masks in a transient unit, so
@@ -566,6 +573,9 @@ def test_tor_enforce():
 
     # 2. For units actually running, probe their real cgroup and mount namespace.
     running = [u for u in units if show(u, "MainPID") != "0"]
+    # Units the scenario requires to be probed (`torEnforceResolvers`)
+    unprobed = set(test_data.get("tor-enforce-probed", [])) - set(running)
+    assert not unprobed, f"not probed: {sorted(unprobed)}"
 
     def live_probe():
         for unit in running:
@@ -591,6 +601,16 @@ def test_tor_enforce():
     if machine.execute("systemctl is-enabled nscd")[0] == 0:
         succeed("systemctl restart nscd")
         machine.wait_for_unit("nscd")
+        succeed("test -S /run/nscd/socket")
+        live_probe()
+    # Scenario `torEnforceResolvers` restarts D-Bus and the other resolvers too
+    for unit in test_data.get("tor-enforce-restart", []):
+        succeed(f"systemctl restart {unit}")
+        machine.wait_for_unit(unit)
+        # The probe skips a missing socket. A restart that removes a masked
+        # directory also removes the sockets that socket units keep there.
+        for sock in sockets:
+            succeed(f"test -S {sock}")
         live_probe()
 
     succeed(f"systemctl stop {listener}", f"ip addr del {blocked}/32 dev lo")
