@@ -72,7 +72,7 @@ in {
           in nbLib.mkOnionService {
             port = if externalPort != null then externalPort else service.port;
             target.port = service.onionPort or service.port;
-            target.addr = nbLib.address service.address;
+            target.addr = nbLib.connectAddress service.address;
           }
         );
       };

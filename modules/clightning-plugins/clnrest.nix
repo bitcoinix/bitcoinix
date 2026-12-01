@@ -86,9 +86,10 @@ in
   inherit options;
 
   config = mkIf cfg.enable {
+    # clnrest joins its host and port as `host:port`
     services.clightning.pluginsConfig = ''
       plugin=${lib.getExe cfg.package}
-      clnrest-host=${cfg.address}
+      clnrest-host=${nbLib.bracketIPv6 cfg.address}
       clnrest-port=${toString cfg.port}
     '';
 
@@ -116,7 +117,7 @@ in
       # But when clnrest is running for the first time, certificates are generated
       # before the server starts, which can take a few seconds.
       ''
-        while ! { exec 3>/dev/tcp/${nbLib.address cfg.address}/${toString cfg.port}; } &>/dev/null; do
+        while ! { exec 3>/dev/tcp/${nbLib.address (removePrefix "[" (removeSuffix "]" cfg.address))}/${toString cfg.port}; } &>/dev/null; do
           sleep 0.1
         done
       ''

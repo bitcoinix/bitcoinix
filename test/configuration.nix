@@ -62,6 +62,26 @@ let
   # A host that only imports the modules
   modulesOnly = evaluate {};
   bitcoin = evaluate { services.bitcoind.enable = true; };
+  # Services that connect to each other over IPv6
+  ipv6 = evaluate {
+    services.bitcoind = {
+      rpc.address = "::1";
+      # lnd's ZMQ client can't use IPv6
+      zmqpubrawblock = "tcp://127.0.0.1:28332";
+      zmqpubrawtx = "tcp://127.0.0.1:28333";
+    };
+    services.lnd = { enable = true; address = "::"; restAddress = "::"; };
+    nix-bitcoin.onionServices.lnd.enable = true;
+    services.btcpayserver = { enable = true; lightningBackend = "lnd"; };
+  };
+  # The generated file that a unit's script or command names. It keeps only the
+  # file's own string context, so reading or using the file builds nothing else.
+  storePathIn = suffix: text: let
+    path = lib.removePrefix "--conf=" (lib.findFirst (lib.hasSuffix suffix)
+      (throw "No file ending in ${suffix}")
+      (lib.concatMap (lib.splitString " ") (lib.splitString "\n" (builtins.unsafeDiscardStringContext text))));
+  in builtins.appendContext path
+    (lib.filterAttrs (key: _: key == path || lib.hasSuffix "${suffix}.drv" key) (builtins.getContext text));
   regtest = evaluate { services.bitcoind = { enable = true; network = "regtest"; }; };
   electrs = evaluate { services.electrs.enable = true; };
   prunedElectrs = evaluate {
@@ -1178,6 +1198,41 @@ let
         { rpcEndpoint = "[::1]:10010"; extraIPs = [ "::1" ]; }
         { rpcEndpoint = "0.0.0.0:10010"; extraIPs = [ "0.0.0.0" ]; }
       ];
+    };
+    testIpv6Endpoints = let
+      # clnrest needs the host in brackets, bash's /dev/tcp needs it without,
+      # and Tor's target needs a connectable address in brackets
+      clnrest = address: host: with (evaluate {
+        services.clightning = {
+          enable = true;
+          plugins.clnrest = { enable = true; inherit address; lnconnect = { enable = true; onion = true; }; };
+        };
+      }); [
+        (lib.hasInfix "clnrest-host=${host}\n" services.clightning.pluginsConfig)
+        (lib.hasInfix "/dev/tcp/::1/3010;" systemd.services.clightning.postStart)
+        ((lib.head services.tor.relay.onionServices.clnrest.map).target.addr == "[::1]")
+      ];
+      zmqRefused = bitcoind: lib.any (lib.hasPrefix "lnd's ZMQ client can't use an IPv6 address")
+        (failedAssertions (evaluate { services.bitcoind = bitcoind; services.lnd.enable = true; }));
+    in {
+      expr = with ipv6; [
+        (lib.hasInfix "server=https://[::1]:8080/;" (builtins.readFile
+          (storePathIn "btcpayserver-config" systemd.services.btcpayserver.serviceConfig.ExecStart)))
+        (lib.head services.tor.relay.onionServices.lnd.map).target.addr
+      ] ++ clnrest "::1" "[::1]" ++ clnrest "[::1]" "[::1]" ++ clnrest "::" "[::]" ++ clnrest "[::]" "[::]"
+        ++ map zmqRefused [
+          {}
+          { rpc.address = "0.0.0.0"; }
+          { rpc.address = "::1"; zmqpubrawblock = "tcp://127.0.0.1:28332"; zmqpubrawtx = "tcp://127.0.0.1:28333"; }
+          { rpc.address = "::1"; }
+          { rpc.address = "[::]"; }
+          { rpc.address = "fd00::2"; }
+          { zmqpubrawblock = "tcp://[::1]:28332"; }
+          { zmqpubrawtx = "tcp://::1:28333"; }
+        ];
+      expected = [ true "[::1]" ]
+        ++ lib.concatLists (lib.replicate 4 [ true true true ])
+        ++ [ false false false true true true true true ];
     };
     testAddressWithPort = {
       expr = map (address: base.config.nix-bitcoin.lib.addressWithPort address 3010)
@@ -2928,6 +2983,12 @@ else
     (
       for result in ${toString (rtlAddressRefused ++ rtlAddressAccepted)}; do [[ -e $result ]]; done
     )
+
+    # lnd reaches an IPv6 bitcoind RPC address and listens on one in brackets
+    lndConf=${storePathIn "-lnd.conf" ipv6.systemd.services.lnd.preStart}
+    grep -qxF 'bitcoind.rpchost=[::1]:8332' "$lndConf"
+    grep -qxF 'listen=[::]:9735' "$lndConf"
+    grep -qxF 'restlisten=[::]:8080' "$lndConf"
 
     echo '${toString (builtins.length (builtins.attrNames tests))} configuration tests passed' > "$out"
   ''

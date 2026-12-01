@@ -549,7 +549,8 @@ def test_btcpayserver():
 
 
 def rtl_url(address, port):
-    host = f"[{address}]" if ":" in address else address
+    # An onion service's target has an IPv6 address in brackets already
+    host = f"[{address}]" if ":" in address and not address.startswith("[") else address
     return f"http://{host}:{port}/rtl"
 
 

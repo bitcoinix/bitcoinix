@@ -124,8 +124,7 @@ let
   # Kept outside dataDir, owned by root and included in the node's backups.
   stateDir = "/var/lib/nixos/cdk-mintd";
   dataPath = toString (/. + cfg.dataDir);
-  bracketIPv6 = addr: if hasInfix ":" addr && !hasPrefix "[" addr then "[${addr}]" else addr;
-  connectAddress = addr: bracketIPv6 (nbLib.address (removeSuffix "]" (removePrefix "[" addr)));
+  inherit (nbLib) bracketIPv6 connectAddress;
   configState = pkgs.writeText "cdk-mintd-config-state.json" (builtins.toJSON {
     config = configFile;
     allowNewWallet = cfg.onchain.enable && cfg.onchain.allowNewWallet;
