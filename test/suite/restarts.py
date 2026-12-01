@@ -420,6 +420,11 @@ def test_lnd_macaroon_revocation():
     # Readable by the lncli wrapper, which runs as the lnd user
     copies = "/run/lnd-macaroon-revocation-test"
     restart_message = "Restart lnd to close the connections of deleted macaroons"
+    # lnd's server logs this as it starts. A SIGTERM after lnd's chain sync and
+    # before this line makes lnd panic.
+    notifier_message = "ChannelNotifier starting"
+    # The restart runs in a unit of its own, so search the whole journal
+    count_timeouts = "journalctl -b -q -o cat | grep -cF \"lnd's server didn't start in\" || true"
 
     def count_logs(message):
         return f"journalctl -b -q -o cat -u lnd | grep -cF '{message}' || true"
@@ -454,7 +459,7 @@ def test_lnd_macaroon_revocation():
         return path
 
     succeed("systemctl start lnd")
-    machine.wait_until_succeeds(f"{lncli} getinfo")
+    wait_for_lnd_server()
     succeed(f"install -d -m 700 -o {data['user']} {copies}")
     saved = {name: copy_configured(name) for name in configured}
     stale = {root_key_id: bake(root_key_id) for root_key_id in (first, last)}
@@ -468,6 +473,8 @@ def test_lnd_macaroon_revocation():
 
     restarts = int(succeed(count_logs(restart_message)))
     failures = int(succeed(count_logs("Failed with result")))
+    notifiers = int(succeed(count_logs(notifier_message)))
+    timeouts = int(succeed(count_timeouts))
     runtime_dir = succeed("stat -c %i /run/lnd")
     succeed("systemctl restart lnd")
     # Deleting the stale root keys restarted lnd once more. That start found
@@ -480,7 +487,14 @@ def test_lnd_macaroon_revocation():
     assert int(succeed(count_logs("Failed with result"))) == failures, "lnd failed"
     # Services may read the macaroons while lnd restarts
     assert succeed("stat -c %i /run/lnd") == runtime_dir, "/run/lnd was removed"
-    machine.wait_until_succeeds(f"{lncli} getinfo")
+    wait_for_lnd_server()
+    # The restart waited for the server of the first start. In the VM, lnd's chain
+    # syncs only on regtest. Elsewhere, the restart waited until the timeout.
+    if test_data.get("num_blocks"):
+        assert int(succeed(count_logs(notifier_message))) == notifiers + 2, "lnd was restarted too early"
+        assert int(succeed(count_timeouts)) == timeouts, "The restart didn't see lnd's server"
+    else:
+        assert int(succeed(count_timeouts)) == timeouts + 1, "The restart didn't wait for lnd's server"
 
     root_key_ids = succeed_json(f"{lncli} listmacaroonids")["root_key_ids"]
     for root_key_id, macaroon in stale.items():
@@ -521,8 +535,9 @@ def test_lnd_macaroon_revocation():
     assert_full_match("systemctl show -P ActiveState lnd", "inactive\n")
     # A stop of lnd waits while a unit that runs after lnd stops. If the
     # restart can't run then, it stops lnd and fails.
+    succeed("systemctl start lnd")
+    wait_for_lnd_server()
     succeed(
-        "systemctl start lnd",
         "systemd-run --unit=lnd-test-slow-stop --remain-after-exit"
         " -p After=lnd.service -p Requires=lnd.service"
         " -p 'ExecStop=/run/current-system/sw/bin/sleep 5' /run/current-system/sw/bin/true",

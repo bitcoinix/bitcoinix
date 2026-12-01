@@ -34,7 +34,9 @@ restarts. A change of one of them gives the macaroon a new ID. Each time lnd sta
 bitcoinix deletes the root key of every ID from 7953919891889717248 to
 7954201366866427903 (`0x6e62000000000000` to `0x6e62ffffffffffff`) that no
 configured macaroon uses. If it deleted a root key, it restarts lnd once more,
-which closes the connections that use these macaroons. If this restart fails
+which closes the connections that use these macaroons. It first waits for lnd's
+server to start, for about a minute at most, as lnd can crash when it stops
+while its server starts. If this restart fails
 while the old lnd process still runs, it stops lnd. So when you change or
 remove a macaroon, its copies stop working when lnd restarts during the
 deployment. Until then, a leaked copy keeps working. Copies created before
