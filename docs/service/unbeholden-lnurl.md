@@ -76,7 +76,8 @@ The payments API runs on the same listener as the Lightning Addresses:
   connects from, or onion clients pass it. `settings.trusted_proxies` must exclude it too,
   or an onion client can send `X-Forwarded-For` with an allowed address and pass any
   `allowed_ips`. Evaluation fails if either contains it, also as part of a range such as
-  `127.0.0.0/8`. With namespace isolation, the nginx of bitcoinix runs in its own
+  `127.0.0.0/8`, or contains an entry the check can't parse, such as a zoned IPv6
+  address. With namespace isolation, the nginx of bitcoinix runs in its own
   namespace and connects from that namespace's address, so listing that address in
   `trusted_proxies` is safe. A reverse proxy in the host namespace, or any proxy without
   namespace isolation, connects from the same address as Tor.

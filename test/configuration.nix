@@ -911,6 +911,12 @@ let
         ipv6Loopback = { address = "::"; allowed = [ "127.0.0.1" ]; trusted = [ "::2/127" ]; };
         netnsBridge = { netns = true; allowed = [ "169.254.1.0/24" ]; trusted = [ "169.254.1.10" ]; };
         netnsNginx = { netns = true; allowed = [ "127.0.0.1" ]; trusted = [ "169.254.1.21" ]; };
+        ipv6AnyZero = { address = "::0"; allowed = [ "::1" ]; trusted = [ "::1" ]; };
+        ipv6AnyFull = { address = "0:0:0:0:0:0:0:0"; allowed = [ "::1" ]; trusted = [ "::1" ]; };
+        ipv4Any = { address = "0.0.0.0"; allowed = [ "127.0.0.1" ]; };
+        zoned = { address = "::1"; allowed = [ "::1%lo" ]; trusted = [ "::1%lo" ]; };
+        zonedMapped = { netns = true; allowed = [ "::ffff:169.254.1.10%nb-br" ]; };
+        unparsed = { allowed = [ "localhost" ]; trusted = [ "127.0.0.1/33" ]; };
       };
       expected = {
         trustedLoopback = [ "`trusted_proxies`" ];
@@ -926,6 +932,12 @@ let
         ipv6Loopback = [];
         netnsBridge = [ "`trusted_proxies`" "the `allowed_ips`" ];
         netnsNginx = [];
+        ipv6AnyZero = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        ipv6AnyFull = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        ipv4Any = [ "the `allowed_ips`" ];
+        zoned = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        zonedMapped = [ "the `allowed_ips`" ];
+        unparsed = [ "`trusted_proxies`" "the `allowed_ips`" ];
       };
     };
     testLnurlRejectsDuplicateVoucherIds = let
