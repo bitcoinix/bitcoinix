@@ -4,7 +4,7 @@
 # so the dashboard listens on TCP itself.
 # `connectionsMax` raises the proxy's default limit of 256 connections.
 { name, socketPath, user, connectionsMax ? null }:
-{ config, lib, pkgs, ... }:
+{ config, lib, ... }:
 
 with lib;
 let
@@ -15,6 +15,9 @@ let
   cfg = config.services.${name};
   dataDir = cfg.dataDir or null;
   nbLib = config.nix-bitcoin.lib;
+  # The dashboard's module gives `address` the type `nbLib.types.ipAddress`.
+  # systemd skips addresses it can't parse. A path or @name creates a Unix
+  # socket instead. Either would leave the HTTP port unreserved.
   # ListenStream needs brackets around an IPv6 address.
   address = if hasInfix ":" cfg.address then "[${cfg.address}]" else cfg.address;
   listenAddress = "${address}:${toString cfg.port}";
@@ -45,26 +48,6 @@ in {
         BindIPv6Only = "both";
       };
     };
-
-    # systemd skips addresses it can't parse. A path or @name creates a Unix
-    # socket instead. Either would leave the HTTP port unreserved.
-    system.checks = [
-      (pkgs.runCommand "check-${name}-address" { inherit (cfg) address; } ''
-        ${pkgs.buildPackages.python3}/bin/python3 -I -c '
-        import ipaddress, os, sys
-        address = os.environ["address"]
-        try:
-            ipaddress.ip_address(address)
-            valid = "%" not in address
-        except ValueError:
-            valid = False
-        if not valid:
-            sys.exit("Error: services.${name}.address must be a numeric IP address without "
-                     f"a zone ID, like 127.0.0.1 or ::1, not {address!r}")
-        '
-        touch $out
-      '')
-    ];
 
     systemd.services.${proxy} = {
       requires = [ "${socket}.socket" ];

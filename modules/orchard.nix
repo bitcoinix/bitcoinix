@@ -5,7 +5,7 @@ let
   options.services.orchard = {
     enable = mkEnableOption "Orchard, a web dashboard for the local CDK Cashu mint";
     address = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "HTTP listen address. Use an SSH tunnel, onion service or HTTPS reverse proxy for remote access.";
     };

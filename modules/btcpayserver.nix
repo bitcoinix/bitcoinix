@@ -6,9 +6,9 @@ let
     btcpayserver = {
       enable = mkEnableOption "btcpayserver, a self-hosted Bitcoin payment processor";
       address = mkOption {
-        type = types.str;
+        type = nbLib.types.ipAddress;
         default = "127.0.0.1";
-        description = "Address to listen on. Without netns-isolation, a numeric IP address without a zone ID.";
+        description = "Address to listen on.";
       };
       port = mkOption {
         type = types.port;

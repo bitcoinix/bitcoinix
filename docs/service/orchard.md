@@ -62,6 +62,9 @@ permissions and removes access for other users. Without Orchard, normal `0700`
 enforcement applies on every run.
 Without network namespace isolation, a systemd socket reserves the HTTP port
 even while Orchard is stopped and proxies connections to its private Unix socket.
+`services.orchard.address` must be a numeric IP address without a zone ID, with or
+without network namespace isolation. With a host name, a zone ID or a socket path,
+evaluation fails.
 
 Management operations use CDK's gRPC API with mutual TLS. The RPC
 listener stays on loopback, or the mint's private namespace address, independently

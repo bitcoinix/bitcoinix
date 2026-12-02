@@ -649,17 +649,63 @@ let
     echo "address: $publicAddress"
   '';
 
-  # The build check of RTL's address, run by the check below
-  rtlAddressCheck = address: lib.head (builtins.filter (check: check.name == "check-rtl-address")
-    (evaluate {
-      services.rtl = { enable = true; nodes.lnd.enable = true; inherit address; };
-    }).system.checks);
-  # systemd would skip the listener or take a unix socket
-  rtlAddressRefused = map (address: pkgs.testers.testBuildFailure' {
-    drv = rtlAddressCheck address;
-    expectedBuilderLogEntries = [ "must be a numeric IP address without a zone ID" "not '${address}'" ];
-  }) [ "localhost" "fe80::1%lo" "/run/rtl/frontend.sock" "@rtl-ui" "1.2.3" ];
-  rtlAddressAccepted = map rtlAddressCheck [ "127.0.0.1" "::1" "::ffff:127.0.0.1" "0.0.0.0" "::" ];
+  # Values for `testAddressTypes`
+  addressTypes = import ../pkgs/address-types.nix lib;
+  ipv4Addresses = [ "127.0.0.1" "0.0.0.0" "255.255.255.255" "169.254.1.29" ];
+  ipv6Addresses = [
+    "::1" "::" "::ffff:127.0.0.1" "fe80::1" "2001:DB8::8:800:200C:417A" "1:2:3:4:5:6:7:8"
+    "1:2:3:4:5:6:1.2.3.4" "1::" "1:2:3:4:5:6:7::" "::2:3:4:5:6:7:8"
+  ];
+  bracketedIPv6Addresses = [ "[::1]" "[::]" "[::ffff:127.0.0.1]" ];
+  # systemd would skip a host name or zone ID and take a path or @name as a
+  # unix socket. clnrest would listen on ::1 for localhost, but Tor forwards to
+  # 127.0.0.1.
+  notIPAddresses = [
+    "localhost" "cafe" "fe80::1%lo" "/run/rtl/frontend.sock" "@rtl-ui" "" " 127.0.0.1" "127.0.0.1\n"
+    "1.2.3" "1.2.3.4.5" "256.0.0.1" "010.0.0.1" "::ffff:01.2.3.4" "1:2:3:4:5:6:7:1.2.3.4"
+    ":::" "1::2::3" "12345::" "g::1" "1:2:3:4:5:6:7" "1:2:3:4:5:6:7:8:9" "1:2:3:4:5:6:7:8::"
+    "[127.0.0.1]" "[::1" "::1]" "[[::1]]" "[]" "[fe80::1%lo]"
+  ];
+  # Evaluating an address option fails for a host name and works for an IP
+  # address, also with netns-isolation, which sets the address
+  addressOptionTests = lib.mapAttrs' (name: { path, module, netnsAddress }: let
+    address = extraModule: lib.getAttrFromPath path (evaluate { imports = [ module extraModule ]; });
+    evaluates = value: (builtins.tryEval (address (lib.setAttrByPath path value))).success;
+  in lib.nameValuePair "testAddressOption-${name}" {
+    expr = {
+      localhost = evaluates "localhost";
+      ipv4 = evaluates "10.0.0.2";
+      ipv6 = evaluates "fd00::2";
+      bracketed = evaluates "[::1]";
+      netns = address { nix-bitcoin.netns-isolation.enable = true; };
+    };
+    expected = {
+      localhost = false; ipv4 = true; ipv6 = true;
+      bracketed = name == "clnrest";
+      netns = netnsAddress;
+    };
+  }) {
+    rtl = {
+      path = [ "services" "rtl" "address" ];
+      module.services.rtl = { enable = true; nodes.lnd.enable = true; };
+      netnsAddress = "169.254.1.29";
+    };
+    btcpayserver = {
+      path = [ "services" "btcpayserver" "address" ];
+      module.services.btcpayserver.enable = true;
+      netnsAddress = "169.254.1.24";
+    };
+    orchard = {
+      path = [ "services" "orchard" "address" ];
+      module.services.orchard.enable = true;
+      netnsAddress = "169.254.1.37";
+    };
+    clnrest = {
+      path = [ "services" "clightning" "plugins" "clnrest" "address" ];
+      module.services.clightning = { enable = true; plugins.clnrest.enable = true; };
+      netnsAddress = "169.254.1.13";
+    };
+  };
 
   lnurlConfig = backend: module: evaluate {
     imports = [ module ];
@@ -778,7 +824,8 @@ let
   tests = lib.mapAttrs' (name: case: lib.nameValuePair "testREST-${name}" {
     expr = restAllowed case.args;
     inherit (case) expected;
-  }) restCases // cdkMintdTests // orchardTests // lnurlTests // extraConfigTests // pluginsConfigTests // pluginMigrationTests // {
+  }) restCases // cdkMintdTests // orchardTests // lnurlTests // extraConfigTests // pluginsConfigTests // pluginMigrationTests
+     // addressOptionTests // {
     testLockedPackagesDefault = {
       expr = bitcoin.nix-bitcoin.useVersionLockedPkgs;
       expected = true;
@@ -1198,6 +1245,64 @@ let
         { rpcEndpoint = "[::1]:10010"; extraIPs = [ "::1" ]; }
         { rpcEndpoint = "0.0.0.0:10010"; extraIPs = [ "0.0.0.0" ]; }
       ];
+    };
+    # The address types take numeric IP addresses only. Lists the misjudged values.
+    testAddressTypes = let
+      inherit (addressTypes) isIPv4 isIPv6 types;
+      misjudged = check: accepted: refused:
+        builtins.filter (value: !check value) accepted ++ builtins.filter check refused;
+      ipAddresses = ipv4Addresses ++ ipv6Addresses;
+    in {
+      expr = {
+        isIPv4 = misjudged isIPv4 ipv4Addresses (ipv6Addresses ++ bracketedIPv6Addresses ++ notIPAddresses);
+        isIPv6 = misjudged isIPv6 ipv6Addresses (ipv4Addresses ++ bracketedIPv6Addresses ++ notIPAddresses);
+        ipAddress = misjudged types.ipAddress.check ipAddresses (bracketedIPv6Addresses ++ notIPAddresses);
+        ipAddressOrBracketedIPv6 = misjudged types.ipAddressOrBracketedIPv6.check
+          (ipAddresses ++ bracketedIPv6Addresses) notIPAddresses;
+        nonString = map types.ipAddress.check [ 2130706433 null ];
+      };
+      expected = {
+        isIPv4 = []; isIPv6 = []; ipAddress = []; ipAddressOrBracketedIPv6 = [];
+        nonString = [ false false ];
+      };
+    };
+    # `mergeTypes` merges address types of the same name, as for an option
+    # declared twice, and keeps every note in either order
+    testAddressTypesMerge = let
+      inherit (addressTypes.types) ipAddress ipAddressOrBracketedIPv6 withNote;
+      clnrest = base.options.services.clightning.plugins.clnrest.address.type;
+      merged = a: b: (lib.types.mergeTypes a b).description;
+      noteA = withNote "a" ipAddressOrBracketedIPv6;
+      noteB = withNote "b" ipAddressOrBracketedIPv6;
+      # Chained notes, out of order and repeated
+      chained = withNote "a" (withNote "b" (withNote "a" ipAddressOrBracketedIPv6));
+      twoNotes = "${ipAddressOrBracketedIPv6.description} (a) (b)";
+    in {
+      expr = {
+        self = map (type: merged type type == type.description) [ ipAddress ipAddressOrBracketedIPv6 clnrest ];
+        clnrestNote = lib.hasSuffix "admin rune, see the 0.2.2 upgrade notes)" clnrest.description;
+        baseAndNoted = merged ipAddressOrBracketedIPv6 noteA;
+        notedAndBase = merged noteA ipAddressOrBracketedIPv6;
+        twoNotes = merged noteA noteB;
+        twoNotesSwapped = merged noteB noteA;
+        chained = [ chained.description (merged chained chained) ];
+        otherName = (lib.types.mergeTypes ipAddress ipAddressOrBracketedIPv6)._type;
+      };
+      expected = {
+        self = [ true true true ];
+        clnrestNote = true;
+        baseAndNoted = noteA.description;
+        notedAndBase = noteA.description;
+        inherit twoNotes;
+        twoNotesSwapped = twoNotes;
+        chained = [ twoNotes twoNotes ];
+        otherName = "merge-error";
+      };
+    };
+    # `nix-bitcoin.lib.types` extends `lib.types` for code under `with nbLib;`
+    testLibTypes = {
+      expr = with lib; with base.config.nix-bitcoin.lib; [ types.port.name types.ipAddress.name ];
+      expected = [ lib.types.port.name "ipAddress" ];
     };
     testIpv6Endpoints = let
       # clnrest needs the host in brackets, bash's /dev/tcp needs it without,
@@ -2289,8 +2394,6 @@ let
       unset = module: (rtl module).systemd.services.rtl.serviceConfig.UnsetEnvironment or null;
       portRejected = port: module: lib.any (lib.hasInfix "`services.rtl.port` must not be 0")
         (failedAssertions (rtl { imports = [ module ]; services.rtl.port = port; }));
-      checked = module: lib.any (check: check.name == "check-rtl-address")
-        (rtl module).system.checks;
       notice = hasNotice "systemd holds `services.rtl.address`";
       rtlOnly = { services.rtl = { enable = true; nodes.lnd.enable = true; }; };
     in {
@@ -2310,13 +2413,7 @@ let
         portZero = portRejected 0 {};
         portOne = portRejected 1 {};
         portZeroNetns = portRejected 0 { nix-bitcoin.netns-isolation.enable = true; };
-        # The system build checks the address, see `rtlAddressRefused`
-        checked = checked {};
-        checkedNetns = checked { nix-bitcoin.netns-isolation.enable = true; };
         notice = notice rtlOnly;
-        # The notice doesn't name an address that systemd refuses
-        noticeHostName = hasNotice "localhost:3000"
-          { imports = [ rtlOnly ]; services.rtl.address = "localhost"; };
         noticeNetns = notice { imports = [ rtlOnly ]; nix-bitcoin.netns-isolation.enable = true; };
       };
       expected = {
@@ -2330,10 +2427,7 @@ let
         portZero = true;
         portOne = false;
         portZeroNetns = false;
-        checked = true;
-        checkedNetns = false;
         notice = true;
-        noticeHostName = false;
         noticeNetns = false;
       };
     };
@@ -3101,12 +3195,6 @@ else
         || fail "73-seat-late.rules no longer applies the uaccess tag, recheck our rules"
       $systemd/bin/udevadm verify --resolve-names=never "$rules"/71-hardware-wallets-*.rules \
         || fail "udevadm verify failed"
-    )
-
-    # RTL's address check fails for an address that systemd can't hold a port on,
-    # and passes for a numeric IP address
-    (
-      for result in ${toString (rtlAddressRefused ++ rtlAddressAccepted)}; do [[ -e $result ]]; done
     )
 
     # lnd reaches an IPv6 bitcoind RPC address and listens on one in brackets

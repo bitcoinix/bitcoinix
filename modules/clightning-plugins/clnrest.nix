@@ -19,7 +19,14 @@ let
         '';
       };
       address = mkOption {
-        type = types.str;
+        # clnrest listens on the first address that a host name resolves to, like
+        # ::1 for localhost. Tor resolves its onion service's target to 127.0.0.1.
+        # The type error is the only message that an affected operator is sure to
+        # see. NixOS's warnings or RTL's assertions can read this address before
+        # a versioning notice prints.
+        type = with nbLib.types; withNote
+          "with an onion service, a host name may have leaked clnrest's admin rune, see the 0.2.2 upgrade notes"
+          ipAddressOrBracketedIPv6;
         default = "127.0.0.1";
         description = "Address to listen for REST connections.";
       };
