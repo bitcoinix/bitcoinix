@@ -12,7 +12,7 @@ in
     and `port` for it with a socket unit, `rtl-proxy-*.socket`, also while RTL
     is stopped. The address must be a numeric IP address without a zone ID,
     like `127.0.0.1`. A host name like `localhost`, a zone ID like `%lo` or a
-    socket path now fails the system build with an error that names the address.
+    socket path now fails evaluation with an error that names the option.
     The first switch to this version stops RTL before it starts the socket unit,
     so another local user could take the port in between. Deploy with
     `nixos-rebuild boot` and reboot. After the reboot or a switch, check that

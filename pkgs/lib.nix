@@ -188,6 +188,14 @@ let self = {
 
   addressWithPort = addr: port: "${self.connectAddress addr}:${toString port}";
 
+  # Predicates and option types for numeric IP addresses, like `types.ipAddress`.
+  # systemd can't hold a port on a host name, and a host name can resolve to
+  # another address for Tor than for the daemon.
+  inherit (import ./address-types.nix lib) isIPv4 isIPv6 isIPAddress;
+  # Extends `lib.types`, so that `types.port` still works in code under
+  # `with config.nix-bitcoin.lib;`, where the innermost `with` wins
+  types = lib.types // (import ./address-types.nix lib).types;
+
   optionalAttr = cond: name: if cond then name else null;
 
   mkCertExtraAltNames = cert:

@@ -15,8 +15,9 @@ from `nodeinfo | jq -r .btcpayserver.local_address` instead, e.g. `169.254.1.24:
 A local user who takes BTCPay Server's port could show you a fake login page and collect
 the admin password. So without `netns-isolation`, BTCPay Server listens on a unix socket,
 and systemd holds `services.btcpayserver.address` and `port` with a socket unit,
-`btcpayserver-proxy-*.socket`, also while BTCPay Server is stopped. The address must then
-be a numeric IP address without a zone ID. A switch that changes the address or port frees
+`btcpayserver-proxy-*.socket`, also while BTCPay Server is stopped. The address must be a
+numeric IP address without a zone ID, with or without `netns-isolation`. With a host name
+or a zone ID, evaluation fails. A switch that changes the address or port frees
 the port for a moment, so deploy such a change with `nixos-rebuild boot` and reboot. In the tunnel, use the address and port that systemd holds, as
 above, and not `localhost`.
 

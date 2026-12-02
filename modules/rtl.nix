@@ -5,7 +5,7 @@ let
   options.services.rtl = {
     enable = mkEnableOption "Ride The Lightning, a web interface for LND and Core Lightning";
     address = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "IP address of the web interface.";
     };
