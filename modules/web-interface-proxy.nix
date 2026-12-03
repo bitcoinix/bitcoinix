@@ -15,12 +15,11 @@ let
   cfg = config.services.${name};
   dataDir = cfg.dataDir or null;
   nbLib = config.nix-bitcoin.lib;
-  # The dashboard's module gives `address` the type `nbLib.types.ipAddress`.
+  # The dashboard's module gives `address` the type `nbLib.types.ipAddress`
+  # and `port` the type `nbLib.types.nonZeroPort`.
   # systemd skips addresses it can't parse. A path or @name creates a Unix
   # socket instead. Either would leave the HTTP port unreserved.
-  # ListenStream needs brackets around an IPv6 address.
-  address = if hasInfix ":" cfg.address then "[${cfg.address}]" else cfg.address;
-  listenAddress = "${address}:${toString cfg.port}";
+  listenAddress = nbLib.bindAddressWithPort cfg.address cfg.port;
   # A switch replaces a removed socket unit, but doesn't restart a changed one.
   proxy = "${name}-proxy";
   socket = "${proxy}-${substring 0 8 (builtins.hashString "sha256" listenAddress)}";
@@ -29,14 +28,6 @@ let
     config.systemd.services.${name}.serviceConfig;
 in {
   config = mkIf (cfg.enable && !config.nix-bitcoin.netns-isolation.enable) {
-    assertions = [{
-      assertion = cfg.port != 0;
-      message = ''
-        `services.${name}.port` must not be 0. The systemd socket needs a fixed
-        TCP port. Omit this setting to use the default port.
-      '';
-    }];
-
     systemd.sockets.${socket} = {
       wantedBy = [ "sockets.target" ];
       listenStreams = [ listenAddress ];

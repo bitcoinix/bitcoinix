@@ -1,9 +1,9 @@
-{ config, ... }:
+{ config, options, ... }:
 
-let
-  inherit (config.services) lnd;
-in {
-  condition = lnd.enable && builtins.elem lnd.rpcAddress [ "" "[]" ];
+{
+  # Read definitions directly: `host` rejects empty values before config merges.
+  condition = config.services.lnd.enable && builtins.any (addr: builtins.elem addr [ "" "[]" ])
+    options.services.lnd.rpcAddress.definitions;
   message = ''
     An empty LND RPC host now fails evaluation. Remove `services.lnd.rpcAddress`
     to use loopback (`127.0.0.1`). Set it to `::` to keep the previous IPv6-only

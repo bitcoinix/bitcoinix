@@ -20,17 +20,17 @@ let
       '';
     };
     address = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "HTTP server address.";
     };
     port = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 60846; # A random private port
       description = "HTTP server port.";
     };
     allowedHosts = mkOption {
-      type = with types; listOf str;
+      type = with nbLib.types; listOf hostname;
       default = [];
       example = [ "wallet.example.com" ];
       description = ''
@@ -41,14 +41,17 @@ let
       '';
     };
     allowedClients = mkOption {
-      type = with types; listOf str;
+      type = with nbLib.types; listOf (oneOf [
+        ipAddressOrRange (enum [ "any" "localhost" "link-local" "multicast" ])
+      ]);
       default = [];
       example = [ "192.0.2.10" "192.0.2.0/24" ];
       description = ''
         IP addresses or networks, in addition to localhost, that can connect to the service,
         e.g. an https reverse proxy on another host. Set {option}`services.unbeholden-wallet.address`
         to a non-local address too.
-        systemd ignores entries it can't parse.
+        Ranges use CIDR notation. The systemd address groups `any`, `localhost`,
+        `link-local` and `multicast` are also accepted.
         The service can also open connections to these addresses.
         This doesn't open the firewall port.
         Not supported with netns-isolation.

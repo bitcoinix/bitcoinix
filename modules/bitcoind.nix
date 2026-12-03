@@ -6,18 +6,18 @@ let
     services.bitcoind = {
       enable = mkEnableOption "Bitcoin daemon";
       address = mkOption {
-        type = types.str;
+        type = nbLib.types.host;
         default = "127.0.0.1";
         description = "Address to listen for peer connections.";
       };
       port = mkOption {
-        type = types.port;
+        type = nbLib.types.nonZeroPort;
         default = ports.p2p;
         defaultText = literalMD (describePorts "p2p");
         description = "Port to listen for peer connections.";
       };
       onionPort = mkOption {
-        type = types.nullOr types.port;
+        type = types.nullOr nbLib.types.nonZeroPort;
         # When the bitcoind onion service is enabled, add an onion-tagged socket
         # to distinguish local connections from Tor connections
         default = if (config.nix-bitcoin.onionServices.bitcoind.enable or false) then ports.onion else null;
@@ -44,7 +44,7 @@ let
         '';
       };
       whitelistedPort = mkOption {
-        type = types.port;
+        type = nbLib.types.nonZeroPort;
         default = 8335;
         description = "See `listenWhitelisted`.";
       };
@@ -77,14 +77,14 @@ let
       };
       rpc = {
         address = mkOption {
-          type = types.str;
+          type = nbLib.types.host;
           default = "127.0.0.1";
           description = ''
             Address to listen for JSON-RPC connections.
           '';
         };
         port = mkOption {
-          type = types.port;
+          type = nbLib.types.nonZeroPort;
           default = ports.rpc;
           defaultText = literalMD (describePorts "rpc");
           description = "Port to listen for JSON-RPC connections.";
@@ -95,10 +95,10 @@ let
           description = "The number of threads to service RPC calls.";
         };
         allowip = mkOption {
-          type = types.listOf types.str;
+          type = types.listOf nbLib.types.ipAddressOrRange;
           default = [ "127.0.0.1" ];
           description = ''
-            Allow JSON-RPC connections from specified sources.
+            Allow JSON-RPC connections from these IPv4 or IPv6 addresses or CIDR ranges.
           '';
         };
         users = mkOption {
@@ -273,7 +273,7 @@ let
         };
         localSources = mkOption {
           internal = true;
-          type = types.listOf types.str;
+          type = types.listOf nbLib.types.ipAddressOrRange;
           default = [];
           description = ''
             `rpc.allowip` entries that are considered local for `rest.allowNonLocal`,
@@ -303,7 +303,7 @@ let
         '';
       };
       addnodes = mkOption {
-        type = types.listOf types.str;
+        type = with nbLib.types; listOf (either host hostWithPort);
         default = [];
         example = [ "ecoc5q34tmbq54wl.onion" ];
         description = "Add nodes to connect to and attempt to keep the connections open";
@@ -467,11 +467,11 @@ let
     # Connection options
     listen=${if (cfg.listen || cfg.listenWhitelisted) then "1" else "0"}
     ${optionalString cfg.listen
-      "bind=${cfg.address}:${toString cfg.port}"}
+      "bind=${nbLib.bindAddressWithPort cfg.address cfg.port}"}
     ${optionalString (cfg.listen && cfg.onionPort != null)
-      "bind=${cfg.address}:${toString cfg.onionPort}=onion"}
+      "bind=${nbLib.bindAddressWithPort cfg.address cfg.onionPort}=onion"}
     ${optionalString cfg.listenWhitelisted
-      "whitebind=${cfg.address}:${toString cfg.whitelistedPort}"}
+      "whitebind=${nbLib.bindAddressWithPort cfg.address cfg.whitelistedPort}"}
     ${optionalString (cfg.proxy != null) "proxy=${cfg.proxy}"}
     ${optionalString (cfg.i2p != false) "i2psam=${nbLib.addressWithPort i2pSAM.address i2pSAM.port}"}
     ${optionalString (cfg.i2p == "only-outgoing") "i2pacceptincoming=0"}

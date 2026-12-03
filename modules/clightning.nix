@@ -5,17 +5,17 @@ let
   options.services.clightning = {
     enable = mkEnableOption "Core Lightning (CLN), a specification compliant Lightning Network implementation in C";
     address = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "Address to listen for peer connections.";
     };
     port = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 9735;
       description = "Port to listen for peer connections.";
     };
     proxy = mkOption {
-      type = types.nullOr types.str;
+      type = with nbLib.types; nullOr ipAddressWithPort;
       default = if cfg.tor.proxy then config.nix-bitcoin.torClientAddressWithPort else null;
       description = ''
         Socks proxy for connecting to Tor nodes (or for all connections if option always-use-proxy is set).
@@ -137,7 +137,7 @@ let
     ${optionalString (!cfg.useBcliPlugin) "disable-plugin=bcli"}
     ${optionalString (cfg.proxy != null) "proxy=${cfg.proxy}"}
     always-use-proxy=${boolToString cfg.always-use-proxy}
-    bind-addr=${cfg.address}:${toString cfg.port}
+    bind-addr=${nbLib.bindAddressWithPort cfg.address cfg.port}
     bitcoin-rpcconnect=${nbLib.address bitcoind.rpc.address}
     bitcoin-rpcport=${toString bitcoind.rpc.port}
     bitcoin-rpcuser=${bitcoind.rpc.users.clightning.name}

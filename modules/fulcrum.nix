@@ -21,12 +21,12 @@ let
       '';
     };
     address = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "Address to listen for RPC connections.";
     };
     port = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 50001;
       description = "Port to listen for RPC connections.";
     };
@@ -70,7 +70,7 @@ let
 
   configFile = builtins.toFile "fulcrum.conf" ''
     datadir = ${cfg.dataDir}
-    tcp = ${cfg.address}:${toString cfg.port}
+    tcp = ${nbLib.bindAddressWithPort cfg.address cfg.port}
 
     bitcoind = ${nbLib.addressWithPort bitcoind.rpc.address bitcoind.rpc.port}
     rpcuser = ${bitcoind.rpc.users.public.name}

@@ -40,12 +40,12 @@ let
           '';
         };
         address = mkOption {
-          type = types.str;
+          type = nbLib.types.ipAddress;
           default = "127.0.0.1";
           description = "HTTP server address.";
         };
         port = mkOption {
-          type = types.port;
+          type = nbLib.types.nonZeroPort;
           default = 60845; # A random private port
           description = "HTTP server port.";
         };
@@ -84,12 +84,12 @@ let
       };
 
       address = mkOption {
-        type = types.str;
+        type = nbLib.types.ipAddress;
         default = "127.0.0.1";
         description = "Mempool backend address.";
       };
       port = mkOption {
-        type = types.port;
+        type = nbLib.types.nonZeroPort;
         default = 8999;
         description = "Mempool backend port.";
       };
@@ -172,8 +172,6 @@ let
   cacheDir = "/var/cache/mempool";
 
   inherit (config.services) bitcoind;
-
-  torSocket = config.services.tor.client.socksListenAddress;
 
   # See the `services.nginx` definition further below below
   # on how to use these snippets.
@@ -305,7 +303,7 @@ in {
         AUTOMATIC_POOLS_UPDATE = true;
       };
       CORE_RPC = {
-        HOST = bitcoind.rpc.address;
+        HOST = nbLib.address bitcoind.rpc.address;
         PORT = bitcoind.rpc.port;
         USERNAME = bitcoind.rpc.users.mempool.name;
         # Set at service start from the secret file, see `preStart`
@@ -314,7 +312,7 @@ in {
       ELECTRUM = let
         server = config.services.${cfg.electrumServer};
       in {
-        HOST = server.address;
+        HOST = nbLib.address server.address;
         PORT = server.port;
         TLS_ENABLED = false;
       };
@@ -330,8 +328,8 @@ in {
       SOCKS5PROXY = {
         ENABLED = true;
         USE_ONION = true;
-        HOST = torSocket.addr;
-        PORT = torSocket.port;
+        HOST = nbLib.torClient.addr;
+        PORT = nbLib.torClient.port;
       };
     };
 
@@ -378,7 +376,7 @@ in {
       commonHttpConfig = frontend.nginxConfig.httpConfig;
       virtualHosts."mempool" = {
         serverName = "_";
-        listen = [ { addr = cfg.frontend.address; port = cfg.frontend.port; } ];
+        listen = [ { addr = nbLib.bracketIPv6 cfg.frontend.address; port = cfg.frontend.port; } ];
         root = cfg.frontend.staticContentRoot;
         extraConfig =
           frontend.nginxConfig.staticContent +

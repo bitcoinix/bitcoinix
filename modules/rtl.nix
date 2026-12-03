@@ -10,7 +10,7 @@ let
       description = "IP address of the web interface.";
     };
     port = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 3000;
       description = "Port of the web interface.";
     };

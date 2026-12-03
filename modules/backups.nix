@@ -208,7 +208,7 @@ let
     # bitcoind writes its cookie to /run/bitcoind, see ./bitcoind.nix.
     cli = concatStringsSep " " [
       "${config.nix-bitcoin.pkgs.bitcoind}/bin/bitcoin-cli -noconf"
-      "-rpcconnect=${bitcoind.rpc.address} -rpcport=${toString bitcoind.rpc.port}"
+      "-rpcconnect=${nbLib.address bitcoind.rpc.address} -rpcport=${toString bitcoind.rpc.port}"
       "-rpccookiefile=/run/bitcoind/.cookie"
     ];
     jq = "${pkgs.jq}/bin/jq";
@@ -345,7 +345,9 @@ in {
           Group = bitcoind.group;
           ReadWritePaths = [ walletBackupDir ];
           # The unit only talks to bitcoind. `localhost` covers an RPC address like 0.0.0.0.
-          IPAddressAllow = [ "localhost" bitcoind.rpc.address ];
+          IPAddressAllow = [ "localhost" ]
+            ++ optional (nbLib.isIPAddress bitcoind.rpc.address)
+              (nbLib.address bitcoind.rpc.address);
         };
       };
 

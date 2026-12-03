@@ -13,12 +13,12 @@ let
       '';
     };
     address = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "HTTP listen address. Use a reverse proxy for public HTTPS access.";
     };
     port = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 8085;
       description = "HTTP listen port.";
     };

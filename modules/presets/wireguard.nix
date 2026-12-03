@@ -16,9 +16,12 @@ with lib;
 let
   options.nix-bitcoin.wireguard = {
     subnet = mkOption {
-      type = types.str;
+      type = nbLib.mkAddressType "wireguardSubnet" {
+        description = "first three octets of an IPv4 /24 subnet, like 10.10.0";
+        check = prefix: isString prefix && nbLib.isIPv4 "${prefix}.0";
+      };
       default = "10.10.0";
-      description = "The /24 subnet of the wireguard network.";
+      description = "First three octets of the WireGuard network's IPv4 /24 subnet.";
     };
     restrictPeer = mkOption {
       type = types.bool;
@@ -29,6 +32,7 @@ let
     };
   };
 
+  nbLib = config.nix-bitcoin.lib;
   cfg = config.nix-bitcoin.wireguard;
   wgSubnet = cfg.subnet;
   inherit (config.networking.wireguard.interfaces) wg-nb;

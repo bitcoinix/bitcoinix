@@ -5,12 +5,12 @@ let
   options.services.electrs = {
     enable = mkEnableOption "electrs, an Electrum server implemented in Rust";
     address = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "Address to listen for RPC connections.";
     };
     port = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 50001;
       description = "Port to listen for RPC connections.";
     };
@@ -20,7 +20,7 @@ let
       description = "The data directory for electrs.";
     };
     monitoringPort = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 4224;
       description = "Prometheus monitoring port.";
     };
@@ -53,8 +53,6 @@ let
   bindexMarker = "${dbPath}.bindex";
   # Exit status for an old index, excluded from restarts
   oldIndexStatus = 78;
-  # Not `nbLib.addressWithPort`: electrs can't resolve a bracketed address with a zone
-  daemonRpcAddr = "${nbLib.address bitcoind.rpc.address}:${toString bitcoind.rpc.port}";
 in {
   inherit options;
 
@@ -118,9 +116,9 @@ in {
           --network=${nbLib.networkName { mainnet = "bitcoin"; }} \
           --db-dir='${cfg.dataDir}' \
           --daemon-dir='${bitcoind.dataDir}' \
-          --electrum-rpc-addr=${cfg.address}:${toString cfg.port} \
-          --monitoring-addr=${cfg.address}:${toString cfg.monitoringPort} \
-          --daemon-rpc-addr=${daemonRpcAddr} \
+          "--electrum-rpc-addr=${nbLib.bindAddressWithPort cfg.address cfg.port}" \
+          "--monitoring-addr=${nbLib.bindAddressWithPort cfg.address cfg.monitoringPort}" \
+          "--daemon-rpc-addr=${nbLib.addressWithPort bitcoind.rpc.address bitcoind.rpc.port}" \
           ${cfg.extraArgs}
         '';
         User = cfg.user;
