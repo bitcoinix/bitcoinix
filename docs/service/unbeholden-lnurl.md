@@ -70,7 +70,9 @@ The payments API runs on the same listener as the Lightning Addresses:
 - The onion service forwards the whole listener, `/payments` included. Anyone with the
   onion address and a client's token can pay. Tor connects from the onion target address,
   `127.0.0.1` by default, or with namespace isolation from the host's bridge address,
-  which every host process uses. `allowed_ips` and `trusted_proxies` can't tell onion
+  which every host process uses. For another target in `127.0.0.0/8`, Linux connects
+  from `127.0.0.1` unless that target is assigned to an interface, so the check below
+  covers both addresses. `allowed_ips` and `trusted_proxies` can't tell onion
   clients from local processes that connect from this address.
 - With the onion service, a payments client's `allowed_ips` must exclude the address Tor
   connects from, or onion clients pass it. `settings.trusted_proxies` must exclude it too,

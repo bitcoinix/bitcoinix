@@ -882,7 +882,7 @@ let
     testLnurlRejectsTorAddress = let
       rejected = { netns ? false, onion ? true, address ? "127.0.0.1",
                    trusted ? [], allowed ? null }: let
-        messages = lib.filter (lib.hasInfix "the address Tor connects from")
+        messages = lib.filter (lib.hasInfix "where Tor connects from")
           (failedAssertions (evaluate {
             nix-bitcoin.netns-isolation.enable = netns;
             nix-bitcoin.onionServices.unbeholden-lnurl.enable = onion;
@@ -917,6 +917,8 @@ let
         zoned = { address = "::1"; allowed = [ "::1%lo" ]; trusted = [ "::1%lo" ]; };
         zonedMapped = { netns = true; allowed = [ "::ffff:169.254.1.10%nb-br" ]; };
         unparsed = { allowed = [ "localhost" ]; trusted = [ "127.0.0.1/33" ]; };
+        loopbackOther = { address = "127.0.0.2"; allowed = [ "127.0.0.1" ]; trusted = [ "127.0.0.1" ]; };
+        loopbackOtherSelf = { address = "127.0.0.2"; allowed = [ "127.0.0.2" ]; trusted = [ "127.0.0.3" ]; };
       };
       expected = {
         trustedLoopback = [ "`trusted_proxies`" ];
@@ -938,6 +940,8 @@ let
         zoned = [ "`trusted_proxies`" "the `allowed_ips`" ];
         zonedMapped = [ "the `allowed_ips`" ];
         unparsed = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        loopbackOther = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        loopbackOtherSelf = [ "the `allowed_ips`" ];
       };
     };
     testLnurlRejectsDuplicateVoucherIds = let

@@ -184,11 +184,15 @@ let
   netnsIsolation = config.nix-bitcoin.netns-isolation;
   onion = config.nix-bitcoin.onionServices.unbeholden-lnurl.enable;
   listenAddress = parsePrefix bareAddress;
-  # Tor connects to the onion target, a local address, from that same address
-  torSource = if netnsIsolation.enable then netnsIsolation.bridgeIp
+  # Tor connects to the onion target, a local address, from that same address,
+  # except within 127.0.0.0/8, where the source is 127.0.0.1 unless the target
+  # is assigned to an interface itself
+  torSources = if netnsIsolation.enable then [ netnsIsolation.bridgeIp ]
     else if listenAddress != null && all (bit: bit == 0) listenAddress.bits then
-      (if listenAddress.v6 then "::1" else "127.0.0.1")
-    else bareAddress;
+      [ (if listenAddress.v6 then "::1" else "127.0.0.1") ]
+    else if listenAddress != null && !listenAddress.v6 && take 8 listenAddress.bits == toBits 8 127 then
+      unique [ bareAddress "127.0.0.1" ]
+    else [ bareAddress ];
 
   # An address or CIDR as the service parses `trusted_proxies` and `allowed_ips`
   # with Go's netip: { v6; bits; length; }, or null if invalid
@@ -223,12 +227,12 @@ let
     else null;
   toBits = width: n: genList (i: mod (n / pow2 (width - 1 - i)) 2) width;
   pow2 = n: foldl' (x: _: 2 * x) 1 (genList id n);
-  torAddress = parsePrefix torSource;
   # Entries that can't be parsed here, such as zoned addresses, count as admitting Tor
   admitsTor = filter (text: let prefix = parsePrefix text; in
-    prefix == null || torAddress == null
-    || prefix.v6 == torAddress.v6
-      && take prefix.length prefix.bits == take prefix.length torAddress.bits);
+    prefix == null || any (torAddress: torAddress == null
+      || prefix.v6 == torAddress.v6
+        && take prefix.length prefix.bits == take prefix.length torAddress.bits)
+      (map parsePrefix torSources));
   exposedToOnion = paymentsClients && onion;
   unrestrictedClients = attrNames (filterAttrs (_: client: client.allowed_ips or [] == [])
     cfg.settings.payments.clients);
@@ -373,7 +377,7 @@ in {
     } {
       assertion = torTrustedProxies == [];
       message = ''
-        services.unbeholden-lnurl: `trusted_proxies` admits ${torSource}, the address Tor connects from,
+        services.unbeholden-lnurl: `trusted_proxies` admits ${concatStringsSep " or " torSources}, where Tor connects from,
         through ${concatStringsSep ", " torTrustedProxies}, or contains entries this check can't parse.
         An onion client could then send `X-Forwarded-For` with an allowed address and pass the payments
         clients' `allowed_ips`. Remove these entries, or disable nix-bitcoin.onionServices.unbeholden-lnurl.
@@ -382,7 +386,7 @@ in {
       assertion = torAllowedClients == {};
       message = ''
         services.unbeholden-lnurl: the `allowed_ips` of payments clients ${concatStringsSep ", " (attrNames torAllowedClients)}
-        admit ${torSource}, the address Tor connects from, through ${concatStringsSep ", " (unique (concatLists (attrValues torAllowedClients)))},
+        admit ${concatStringsSep " or " torSources}, where Tor connects from, through ${concatStringsSep ", " (unique (concatLists (attrValues torAllowedClients)))},
         or contain entries this check can't parse. Onion clients pass them. Remove these entries, or disable
         nix-bitcoin.onionServices.unbeholden-lnurl.
       '';
