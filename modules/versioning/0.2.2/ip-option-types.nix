@@ -51,8 +51,18 @@ let
       name = "nix-bitcoin.onionServices.${name}.externalPort";
       value = onion.externalPort;
     }) (filterAttrs (name: onion: onion.enable && services.${name}.enable) config.nix-bitcoin.onionServices);
-  invalid = map (entry: entry.name)
-    (filter (entry: !(builtins.tryEval (builtins.deepSeq entry.value true)).success) values);
+  valid = entry: let
+    result = builtins.tryEval (builtins.deepSeq entry.value (
+      # `host` also serves remote-node clients, but Core's local bind/rpcbind
+      # parsers do not resolve names. Match the module's listener assertions.
+      if entry.name == "services.bitcoind.rpc.address"
+        || entry.name == "services.bitcoind.address" && (services.bitcoind.listen || services.bitcoind.listenWhitelisted)
+      then config.nix-bitcoin.lib.isIPAddress entry.value
+        || config.systemd.services.bitcoind.serviceConfig.Type != "notify"
+      else true
+    ));
+  in result.success && result.value;
+  invalid = map (entry: entry.name) (filter (entry: !valid entry) values);
 in {
   condition = invalid != [];
   message = ''
@@ -62,6 +72,8 @@ in {
     allowlist entry, and fixed TCP ports from 1 to 65535. Convert explicit RPC
     netmasks to CIDR notation. Host options take a name or IP without a port;
     proxy endpoints require a numeric IP and port (IPv6 in brackets).
+    Bitcoin Core's local peer and RPC listeners require numeric IP addresses;
+    host names remain supported with the bitcoind-remote.nix preset.
     LNURL SOCKS URLs may include credentials. I2P addnodes may use port 0.
     CLBOSS with Tor requires an IPv4 Tor SOCKS listener for the torify wrapper.
     Replace the rejected values as described in the IP option upgrade notes.

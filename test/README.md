@@ -68,6 +68,9 @@ nix eval .#checks.x86_64-linux.module-config.testCount
 nix build --no-link .#checks.x86_64-linux.module-config .#checks.x86_64-linux.test-runner \
   .#checks.x86_64-linux.lnd-macaroon-filters
 
+# Compare generated IP/CIDR/endpoint cases with Python and libc parsers.
+nix build --no-link .#checks.x86_64-linux.address-parsers
+
 # Check the docs site builder and build the module option list of docs/options.md.
 nix build --no-link .#checks.x86_64-linux.docs-tools .#checks.x86_64-linux.docs-options
 

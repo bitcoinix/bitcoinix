@@ -40,7 +40,11 @@ its own list entry.
   `services.lnd.certificate.extraIPs` takes numeric IP addresses; put DNS names
   in `services.lnd.certificate.extraDomains`. `services.lnd.rpcAddress`,
   `services.bitcoind.address` and `services.bitcoind.rpc.address` take a
-  numeric IP or host name without a port; `services.bitcoind.addnodes` accepts
+  numeric IP or host name without a port. A **local Bitcoin Core daemon**
+  requires numeric IPs for `rpc.address` and for `address` when `listen` or
+  `listenWhitelisted` is enabled. Replace local listener names such as
+  `localhost` with `127.0.0.1` or `::1`; the `bitcoind-remote.nix` preset still
+  accepts host names for remote client connections. `services.bitcoind.addnodes` accepts
   those with an optional `:port` (for `.b32.i2p` peers, omit the port or use `:0`).
   bitcoinix adds `services.lnd.rpcAddress` to the generated TLS certificate as
   an IP or DNS SAN. `services.unbeholden-wallet.allowedHosts` takes host names

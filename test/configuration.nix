@@ -1822,6 +1822,28 @@ let
         }));
       expected = [ true ];
     };
+    testBitcoindListenerHosts = let
+      check = remote: settings: failedAssertions (evaluate {
+        imports = lib.optional remote ../modules/presets/bitcoind-remote.nix;
+        services.bitcoind = { enable = true; } // settings;
+      });
+      peerError = "services.bitcoind.address must be a numeric IP address when a local bitcoind listens for peers. Host names are supported with the bitcoind-remote.nix preset.";
+      rpcError = "services.bitcoind.rpc.address must be a numeric IP address for a local bitcoind RPC listener. Host names are supported with the bitcoind-remote.nix preset.";
+    in {
+      expr = {
+        peer = check false { listen = true; address = "localhost"; };
+        whitebind = check false { listenWhitelisted = true; address = "localhost"; };
+        rpc = check false { rpc.address = "localhost"; };
+        unusedPeer = check false { address = "localhost"; };
+        numeric = map (address: check false { listen = true; inherit address; rpc.address = address; })
+          [ "127.0.0.1" "::1" "[::1]" ];
+        remote = check true { listen = true; address = "peer.example"; rpc.address = "rpc.example"; };
+      };
+      expected = {
+        peer = [ peerError ]; whitebind = [ peerError ]; rpc = [ rpcError ];
+        unusedPeer = []; numeric = [ [] [] [] ]; remote = [];
+      };
+    };
     testBitcoindRemoteRejectsNetns = {
       expr = map (module: failedAssertions (evaluate {
         imports = [ ../modules/presets/bitcoind-remote.nix module ];

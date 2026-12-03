@@ -30,6 +30,9 @@ in {
   testAddressMigrationAffectedSettings = {
     expr = map check [
       mask
+      { services.bitcoind = { enable = true; listen = true; address = "localhost"; }; }
+      { services.bitcoind = { enable = true; listenWhitelisted = true; address = "localhost"; }; }
+      { services.bitcoind = { enable = true; rpc.address = "localhost"; }; }
       { services.clightning = { enable = true; proxy = "localhost:9050"; }; }
       { services.electrs = { enable = true; address = "localhost"; }; }
       { services.lnd = { enable = true; certificate.extraIPs = [ "example.com" ]; }; }
@@ -55,12 +58,16 @@ in {
         services.tor.client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9050; };
       }
     ];
-    expected = lib.replicate 13 true;
+    expected = lib.replicate 16 true;
   };
   testAddressMigrationUnaffected = {
     expr = map check [
       {}
       valid
+      { services.bitcoind = { enable = true; address = "localhost"; }; }
+      { imports = [ ../modules/presets/bitcoind-remote.nix ];
+        services.bitcoind = { enable = true; listen = true; address = "peer.example"; rpc.address = "rpc.example"; };
+      }
       { imports = [ valid ]; nix-bitcoin.netns-isolation.enable = true; }
       # Invalid settings of disabled services are unused.
       { services.electrs.address = "localhost"; }
@@ -71,7 +78,7 @@ in {
         services.tor.client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9150; };
       }
     ];
-    expected = lib.replicate 7 false;
+    expected = lib.replicate 9 false;
   };
   testAddressMigrationReleaseTransition = let
     eval = configVersion: releasedVersion: base.extendModules { modules = [ mask {

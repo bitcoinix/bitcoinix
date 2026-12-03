@@ -8,7 +8,10 @@ let
       address = mkOption {
         type = nbLib.types.host;
         default = "127.0.0.1";
-        description = "Address to listen for peer connections.";
+        description = ''
+          Numeric IP address to listen for peer connections. Host names are
+          supported as client destinations with the `bitcoind-remote.nix` preset.
+        '';
       };
       port = mkOption {
         type = nbLib.types.nonZeroPort;
@@ -81,6 +84,8 @@ let
           default = "127.0.0.1";
           description = ''
             Address to listen for JSON-RPC connections.
+            A local daemon requires a numeric IP address. With the
+            `bitcoind-remote.nix` preset, a host name is also supported.
           '';
         };
         port = mkOption {
@@ -542,6 +547,14 @@ in {
         builtins.match "[[:space:]]*([^[:space:].=#]+[.])?(no)?(rpcallowip|includeconf)[[:space:]]*=.*" line != null
       ) (splitString "\n" cfg.extraConfig);
     in [
+      { assertion = !(cfg.listen || cfg.listenWhitelisted) || nbLib.isIPAddress cfg.address
+          || config.systemd.services.bitcoind.serviceConfig.Type != "notify";
+        message = "services.bitcoind.address must be a numeric IP address when a local bitcoind listens for peers. Host names are supported with the bitcoind-remote.nix preset.";
+      }
+      { assertion = nbLib.isIPAddress cfg.rpc.address
+          || config.systemd.services.bitcoind.serviceConfig.Type != "notify";
+        message = "services.bitcoind.rpc.address must be a numeric IP address for a local bitcoind RPC listener. Host names are supported with the bitcoind-remote.nix preset.";
+      }
       { assertion = !cfg.rest.enable || cfg.rest.allowNonLocal || nonLocalSources == [];
         message = ''
           The bitcoind REST interface is unauthenticated and would be reachable from

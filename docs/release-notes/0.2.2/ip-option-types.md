@@ -17,6 +17,8 @@ ports. Mempool supports IPv6 SOCKS listeners; `torify` (used by CLBOSS with Tor)
 requires IPv4 and rejects IPv6 during evaluation. LNURL SOCKS URLs preserve
 optional authentication/stream-isolation credentials, and Bitcoin Core
 `addnodes` preserves explicit port zero for I2P destinations.
+Local Bitcoin Core peer and RPC listeners reject host names during evaluation;
+the remote-node preset still accepts them for client connections.
 Affected configurations receive a 0.2.2 migration notice for the stricter types.
 LND includes the RPC host in the generated TLS certificate, using a DNS
 subject alternative name when `services.lnd.rpcAddress` is a host name.
