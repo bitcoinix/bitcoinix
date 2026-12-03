@@ -4,7 +4,9 @@ with lib;
 
 # See `man systemd.exec` and `man systemd.resource-control` for an explanation
 # of the systemd-related options available through this file.
-let self = {
+let
+  addressTypes = import ./address-types.nix lib;
+  self = {
   # Override daemon-specific network names, passing other names through unchanged.
   networkName = overrides:
     overrides.${config.services.bitcoind.network} or config.services.bitcoind.network;
@@ -170,31 +172,44 @@ let self = {
     version = 3;
   };
 
-  # Convert a bind address, which may be a special INADDR_ANY address,
-  # to an actual IP address
-  address = addr:
-    if addr == "0.0.0.0" then
+  # Convert a bind address, which may be a special INADDR_ANY address
+  # (or bracketed IPv6), to a bare connectable address.
+  address = addr: let
+    bare = removePrefix "[" (removeSuffix "]" addr);
+  in
+    if bare == "0.0.0.0" then
       "127.0.0.1"
-    else if addr == "::" then
+    else if bare == "::" || (builtins.match "[0:.]+" bare != null && self.isIPv6 bare) then
       "::1"
     else
-      addr;
+      bare;
 
   # `host:port` strings and Tor targets need an IPv6 address in brackets
   bracketIPv6 = addr: if hasInfix ":" addr && !hasPrefix "[" addr then "[${addr}]" else addr;
 
-  # The address that clients connect to for a bind address, bare or in brackets
-  connectAddress = addr: self.bracketIPv6 (self.address (removePrefix "[" (removeSuffix "]" addr)));
+  # Binding keeps wildcard addresses. Clients connect to the matching loopback.
+  bindAddressWithPort = addr: port: "${self.bracketIPv6 addr}:${toString port}";
+  connectAddress = addr: self.bracketIPv6 (self.address addr);
+  addressWithPort = addr: port: self.bindAddressWithPort (self.address addr) port;
 
-  addressWithPort = addr: port: "${self.connectAddress addr}:${toString port}";
+  # NixOS renders the SOCKSPort address verbatim, so IPv6 needs brackets on
+  # input. A port on its own tells Tor to listen on IPv4 loopback.
+  torClient = let
+    listen = config.services.tor.client.socksListenAddress;
+    addr = if (listen.addr or null) == null then "127.0.0.1" else listen.addr;
+    port = if isInt listen then listen else listen.port or null;
+    bareAddr = removePrefix "[" (removeSuffix "]" addr);
+  in if (listen.unix or null) == null
+    && (self.isIPv4 addr || (isString addr && hasPrefix "[" addr && hasSuffix "]" addr && self.isIPv6 bareAddr))
+    && self.types.nonZeroPort.check port
+  then { addr = self.address bareAddr; inherit port; }
+  else throw "Set services.tor.client.socksListenAddress to a fixed TCP port and a numeric address, with brackets around IPv6 (for example [::1]).";
 
-  # Predicates and option types for numeric IP addresses, like `types.ipAddress`.
-  # systemd can't hold a port on a host name, and a host name can resolve to
-  # another address for Tor than for the daemon.
-  inherit (import ./address-types.nix lib) isIPv4 isIPv6 isIPAddress;
+  # Predicates and option types for network addresses, ranges, hosts and ports.
+  inherit (addressTypes) mkAddressType ipAddressBits isIPv4 isIPv6 isIPAddress;
   # Extends `lib.types`, so that `types.port` still works in code under
   # `with config.nix-bitcoin.lib;`, where the innermost `with` wins
-  types = lib.types // (import ./address-types.nix lib).types;
+  types = lib.types // addressTypes.types;
 
   optionalAttr = cond: name: if cond then name else null;
 

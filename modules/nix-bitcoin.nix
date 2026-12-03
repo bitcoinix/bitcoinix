@@ -1,7 +1,7 @@
 { config, options, pkgs, lib, ... }:
 
 with lib;
-{
+let nbLib = config.nix-bitcoin.lib; in {
   options = {
     nix-bitcoin = {
       pkgs = mkOption {
@@ -73,10 +73,10 @@ with lib;
       };
 
       torClientAddressWithPort = mkOption {
+        type = nbLib.types.ipAddressWithPort;
         internal = true;
         readOnly = true;
-        default = with config.services.tor.client.socksListenAddress;
-          "${addr}:${toString port}";
+        default = with nbLib.torClient; nbLib.bindAddressWithPort addr port;
         defaultText = "(See source)";
       };
 
@@ -87,7 +87,7 @@ with lib;
         readOnly = true;
         default = pkgs.writers.writeBashBin "torify" ''
           exec ${pkgs.tor}/bin/torify \
-            --address ${config.services.tor.client.socksListenAddress.addr} \
+            --address ${nbLib.torClient.addr} --port ${toString nbLib.torClient.port} \
             "$@"
         '';
         defaultText = "(See source)";
