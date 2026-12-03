@@ -12,8 +12,12 @@ LND certificate IPs, Unbeholden Wallet allowed hosts, Bitcoin Core peer/RPC host
 and `addnodes`, and the WireGuard `/24` subnet prefix during evaluation.
 Services that join a listen address with a port (`bitcoind`, `clightning`,
 `electrs`, `fulcrum`, `mempool.frontend` and `unbeholden-lnurl`) also bracket
-IPv6 addresses automatically, and `torify` / Mempool now respect custom Tor
-SOCKS ports and IPv6 listeners.
+IPv6 addresses automatically. `torify` and Mempool respect custom Tor SOCKS
+ports. Mempool supports IPv6 SOCKS listeners; `torify` (used by CLBOSS with Tor)
+requires IPv4 and rejects IPv6 during evaluation. LNURL SOCKS URLs preserve
+optional authentication/stream-isolation credentials, and Bitcoin Core
+`addnodes` preserves explicit port zero for I2P destinations.
+Affected configurations receive a 0.2.2 migration notice for the stricter types.
 LND includes the RPC host in the generated TLS certificate, using a DNS
 subject alternative name when `services.lnd.rpcAddress` is a host name.
 See [Upgrading to config version 0.2.2](../../upgrading/0.2.2/ip-option-types.md).

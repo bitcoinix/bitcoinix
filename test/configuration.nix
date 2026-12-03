@@ -9,6 +9,9 @@ let
     nix-bitcoin.secretsSetupMethod = "manual";
   };
   evaluate = module: (base.extendModules { modules = [ module ]; }).config;
+  customTorClient = evaluate {
+    services.tor.client.socksListenAddress = lib.mkForce { addr = "127.0.0.2"; port = 19150; };
+  };
   failedAssertions = config:
     map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
   versioningErrors = config: builtins.filter (message:
@@ -1038,13 +1041,14 @@ let
   };
 
   addressTypeTests = import ./address-types.nix { inherit lib base; };
+  addressMigrationTests = import ./address-migrations.nix { inherit lib base; };
   orchardTests = import ./orchard-configuration.nix { inherit lib evaluate failedAssertions; };
   cdkMintdTests = import ./cdk-mintd-configuration.nix { inherit lib evaluate failedAssertions; };
 
   tests = lib.mapAttrs' (name: case: lib.nameValuePair "testREST-${name}" {
     expr = restAllowed case.args;
     inherit (case) expected;
-  }) restCases // addressTypeTests // cdkMintdTests // orchardTests // lnurlTests // extraConfigTests // pluginsConfigTests // pluginMigrationTests
+  }) restCases // addressTypeTests // addressMigrationTests // cdkMintdTests // orchardTests // lnurlTests // extraConfigTests // pluginsConfigTests // pluginMigrationTests
      // addressOptionTests // {
     testLockedPackagesDefault = {
       expr = bitcoin.nix-bitcoin.useVersionLockedPkgs;
@@ -1534,8 +1538,7 @@ let
           endpoint = cfg.nix-bitcoin.torClientAddressWithPort;
           mempoolHost = cfg.services.mempool.settings.SOCKS5PROXY.HOST;
           mempoolPort = cfg.services.mempool.settings.SOCKS5PROXY.PORT;
-          torify = lib.hasInfix "--address ${cfg.nix-bitcoin.lib.torClient.addr} --port ${toString cfg.nix-bitcoin.lib.torClient.port}"
-            cfg.nix-bitcoin.torify.content;
+          torify = (builtins.tryEval (builtins.deepSeq cfg.nix-bitcoin.torify.content true)).success;
         };
       in builtins.tryEval (builtins.deepSeq res res);
     in {
@@ -1555,8 +1558,8 @@ let
       expected = {
         ipv4 = { endpoint = "127.0.0.2:9150"; mempoolHost = "127.0.0.2"; mempoolPort = 9150; torify = true; };
         intPort = { endpoint = "127.0.0.1:9150"; mempoolHost = "127.0.0.1"; mempoolPort = 9150; torify = true; };
-        ipv6 = { endpoint = "[::1]:9150"; mempoolHost = "::1"; mempoolPort = 9150; torify = true; };
-        ipv6Any = { endpoint = "[::1]:9150"; mempoolHost = "::1"; mempoolPort = 9150; torify = true; };
+        ipv6 = { endpoint = "[::1]:9150"; mempoolHost = "::1"; mempoolPort = 9150; torify = false; };
+        ipv6Any = { endpoint = "[::1]:9150"; mempoolHost = "::1"; mempoolPort = 9150; torify = false; };
         rejected = [ false false false false false ];
       };
     };
@@ -1588,6 +1591,18 @@ let
         addnodes = [ true false false false ];
         proxy = [ true true true true ];
       };
+    };
+    testBitcoindI2PPeers = let
+      hash = lib.concatStrings (lib.replicate 51 "a");
+      peer = "${hash}q.b32.i2p";
+      values = [ peer "${peer}:0" "${lib.toUpper peer}:0" "${peer}:8333"
+        "${hash}b.b32.i2p:0" "${hash}.b32.i2p:0" "${hash}qq.b32.i2p:0"
+        "${hash}0.b32.i2p:0" "node.i2p:0" "node.example:0" "127.0.0.1:0" "[::1]:0" ];
+      accepts = value: (builtins.tryEval (builtins.deepSeq
+        (evaluate { services.bitcoind.addnodes = [ value ]; }).services.bitcoind.addnodes true)).success;
+    in {
+      expr = map accepts values;
+      expected = [ true true true true false false false false false false false false ];
     };
     testUnbeholdenWalletNetworkOptions = let
       evalField = field: value: (builtins.tryEval (builtins.deepSeq
@@ -3446,6 +3461,9 @@ else
   pkgs.runCommand "nix-bitcoin-configuration-tests" {
     passthru.testCount = builtins.length (builtins.attrNames tests);
   } ''
+    ${pkgs.python3}/bin/python ${./torify-test.py} \
+      ${customTorClient.nix-bitcoin.torify}/bin/torify ${pkgs.curl}/bin/curl
+
     mkdir secrets run
     echo secret > secrets/bitcoin-rpcpassword-privileged
     sed -e "s|@secretsDir@|$PWD/secrets|g; s|/run/bitcoind/|$PWD/run/|g" ${remotePresetPreStart} > prestart.sh

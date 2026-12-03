@@ -303,10 +303,21 @@ let
         '';
       };
       addnodes = mkOption {
-        type = with nbLib.types; listOf (either host hostWithPort);
+        type = with nbLib.types; listOf (oneOf [ host hostWithPort
+          (nbLib.mkAddressType "i2pPeerWithZeroPort" {
+            description = "I2P destination with port 0";
+            # Core recognizes 256-bit base32 destinations. The final character
+            # encodes one bit, followed by four zero padding bits.
+            check = value: isString value
+              && builtins.match "[a-z2-7]{51}[aq][.]b32[.]i2p:0" (toLower value) != null;
+          })
+        ]);
         default = [];
         example = [ "ecoc5q34tmbq54wl.onion" ];
-        description = "Add nodes to connect to and attempt to keep the connections open";
+        description = ''
+          Add nodes to connect to and attempt to keep the connections open.
+          For I2P destinations, omit the port or use an explicit `:0`.
+        '';
       };
       discover = mkOption {
         type = types.nullOr types.bool;

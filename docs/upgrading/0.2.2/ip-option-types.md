@@ -24,17 +24,24 @@ its own list entry.
 - **Proxy endpoints & Tor SOCKS listener**: `services.clightning.proxy` and
   `services.lnd.tor-socks` require a numeric `ip:port` such as `127.0.0.1:9050`
   or `[::1]:9050` (port `1`–`65535`). `services.unbeholden-lnurl.settings.outbound_proxy`
-  requires `socks5://127.0.0.1:9050` or `socks5://[::1]:9050`. For services using
+  accepts `socks5://127.0.0.1:9050` or `socks5://[::1]:9050`, with optional
+  credentials such as `socks5://user:password@127.0.0.1:9050` for authentication
+  or Tor stream isolation. Percent-encode reserved characters in credentials
+  (for example `%40` for `@`). For services using
   the NixOS Tor client, set `services.tor.client.socksListenAddress` to a fixed
   TCP port and numeric address with brackets around IPv6 (e.g.
   `{ addr = "[::1]"; port = 9150; }`), since NixOS writes the address into
-  `SOCKSPort` verbatim.
+  `SOCKSPort` verbatim. The `torify` wrapper used by CLBOSS with Tor requires
+  an **IPv4** SOCKS listener, such as `{ addr = "127.0.0.1"; port = 9150; }`.
+  The pinned torsocks cannot redirect IPv4 sockets to an IPv6 proxy, even
+  with `TORSOCKS_ENABLE_IPV6=1`; IPv6 now fails evaluation when this wrapper
+  is used. Native SOCKS clients such as Mempool can still use IPv6.
 - **Hosts, certificate IPs & WireGuard subnet**:
   `services.lnd.certificate.extraIPs` takes numeric IP addresses; put DNS names
   in `services.lnd.certificate.extraDomains`. `services.lnd.rpcAddress`,
   `services.bitcoind.address` and `services.bitcoind.rpc.address` take a
   numeric IP or host name without a port; `services.bitcoind.addnodes` accepts
-  those with an optional `:port` (for `.b32.i2p` peers, omit the port).
+  those with an optional `:port` (for `.b32.i2p` peers, omit the port or use `:0`).
   bitcoinix adds `services.lnd.rpcAddress` to the generated TLS certificate as
   an IP or DNS SAN. `services.unbeholden-wallet.allowedHosts` takes host names
   without a port. `nix-bitcoin.wireguard.subnet` takes the first three decimal

@@ -52,12 +52,22 @@ let
           };
           outbound_proxy = mkOption {
             type = types.nullOr (nbLib.mkAddressType "lnurlSocks5Proxy" {
-              description = "SOCKS5 URL with a numeric IP address and port, like socks5://127.0.0.1:9050 or socks5://[::1]:9050";
-              check = url: isString url && hasPrefix "socks5://" url
-                && nbLib.types.ipAddressWithPort.check (removePrefix "socks5://" url);
+              description = "SOCKS5 URL with optional credentials and a numeric IP address and port, like socks5://user:password@127.0.0.1:9050 or socks5://[::1]:9050";
+              check = url: isString url && hasPrefix "socks5://" url && (let
+                parts = splitString "@" (removePrefix "socks5://" url);
+                # RFC 3986 userinfo: percent-encode reserved characters such as
+                # @ and /. Keep SOCKS authentication and Tor stream isolation.
+                userinfo = "([a-zA-Z0-9._~!$&'()*+,;=:-]|%[0-9a-fA-F]{2})*";
+              in length parts <= 2
+                && (length parts == 1 || builtins.match userinfo (head parts) != null)
+                && nbLib.types.ipAddressWithPort.check (last parts));
             });
             default = null;
-            description = "SOCKS5 proxy for notifications, webhooks, Nostr publishing and Lightning Address lookups.";
+            description = ''
+              SOCKS5 proxy for notifications, webhooks, Nostr publishing and Lightning
+              Address lookups. Optional URL credentials support authentication and
+              Tor stream isolation; percent-encode reserved characters in credentials.
+            '';
           };
           verify_key_file = mkOption {
             type = types.str;

@@ -21,7 +21,11 @@ let
     "127.0.0.1:9050" "0.0.0.0:1" "192.0.2.1:65535"
     "[::1]:9050" "[::]:80" "[::ffff:127.0.0.1]:443" "[2001:db8::1]:8333"
   ];
-  socks5Urls = map (ep: "socks5://${ep}") ipWithPorts;
+  socks5Urls = (map (ep: "socks5://${ep}") ipWithPorts) ++ [
+    "socks5://isolation-user:isolation-pass@127.0.0.1:9050"
+    "socks5://user:p%40ss%2Fword@[::1]:9050"
+    "socks5://user@127.0.0.1:9050"
+  ];
 
   label63 = lib.concatStrings (lib.replicate 63 "a");
   label64 = "${label63}a";
@@ -47,6 +51,11 @@ let
     "127.0.0.1:0" "127.0.0.1:080" "127.0.0.1:65536" "127.0.0.1:" ":9050"
     "1:2:3:4:5:6:7:8:9050" "[127.0.0.1]:9050" "[example.com]:80" "example.com:0" "example.com:65536"
     "socks5://localhost:9050" "socks5://::1:9050" "socks5://127.0.0.1:0"
+    "socks5://user:pass@127.0.0.1:0" "socks5://user:pass@localhost:9050"
+    "socks5://user:bad%escape@127.0.0.1:9050" "socks5://user:bad%2@127.0.0.1:9050"
+    "socks5://user:raw@pass@127.0.0.1:9050" "socks5://user:raw/pass@127.0.0.1:9050"
+    "socks5://user:raw?pass@127.0.0.1:9050" "socks5://user:raw#pass@127.0.0.1:9050"
+    "socks5://user:raw pass@127.0.0.1:9050"
     "socks5://127.0.0.1:9050/" "http://127.0.0.1:80" "https://[::1]:443"
     "-bad" "bad-" "a..b" ".example.com" "example.com.." "256.0.0.1." "bad_host.example"
     label64 host254 2130706433
