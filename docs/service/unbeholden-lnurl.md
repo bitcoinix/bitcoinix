@@ -30,14 +30,19 @@ addresses or CIDRs if it forwards `X-Forwarded-Host` or `X-Forwarded-For`.
 With namespace isolation, use the service's namespace address as the proxy target.
 Onion domains can use HTTP through `nix-bitcoin.onionServices.unbeholden-lnurl.enable`.
 
-`settings.withdraw` defines vouchers, `settings.notifications.ntfy` enables payment
-notifications, and `settings.nostr = {};` enables zap receipts. Amounts are in
+`settings.withdraw` defines vouchers, `settings.payments.clients` the clients of the
+payments API, `settings.notifications.ntfy` and `settings.notifications.webhooks` payment
+notifications, and `settings.nostr = {};` zap receipts. Amounts are in
 millisatoshis. `settings` takes the keys of the
 [example config](https://github.com/unbeholdendev/unbeholden-lnurl/blob/main/config.example.yaml),
 except `listen`, `state_dir` and the node connection, which the module sets.
 
-The config is world-readable in the Nix store. Store an ntfy token in a runtime file
-and set `settings.notifications.ntfy.token_file` to its path. On a public ntfy server,
+The config is world-readable in the Nix store. Store ntfy and payments API tokens and
+webhook signing keys in runtime files readable by the `unbeholden-lnurl` user, and set
+their `token_file` or `secret_file` to the path, as a string. The module rejects `token`
+and `secret` for payments clients and webhooks, and Nix paths such as `./token`, which
+copy the file into the store. The module doesn't generate these,
+since the receiving service or client needs the same value. On a public ntfy server,
 anyone who knows the topic can read the notifications, so choose a topic that is hard
 to guess or protect it with a token. The module generates persistent verification,
 voucher and Nostr keys through Bitcoinix secrets. Setting `settings.withdraw_secret`
@@ -50,15 +55,51 @@ preserves voucher claims, settlement cursors and zap receipts. Changing a vouche
 secret changes its URLs; changing the verification key invalidates old verify URLs.
 Treat voucher URLs as bearer secrets. A restored backup restores the voucher secret
 but not the claims made since the backup, so those vouchers can be claimed again.
+It also rolls back `payments.json`: daily budgets reset, and a client that retries a
+Lightning Address payment with the same ID after the restore gets paid again.
 
-With vouchers, the service can pay any invoice from the node's Lightning balance
-(LND `SendPaymentV2`, Core Lightning `pay`). Only the service itself enforces the
-voucher amounts.
+With vouchers or payments clients, the service can pay any invoice from the node's
+Lightning balance (LND `SendPaymentV2`, Core Lightning `pay`). Only the service itself
+enforces the voucher amounts and the clients' limits. A client without `max_payment` and
+`daily_budget` can spend the whole balance, and a client without `allowed_ips` accepts
+requests from any address.
+
+The payments API runs on the same listener as the Lightning Addresses:
+
+- Don't route `/payments` through a public reverse proxy.
+- The onion service forwards the whole listener, `/payments` included. Anyone with the
+  onion address and a client's token can pay. Tor connects from the onion target address,
+  `127.0.0.1` by default, or with namespace isolation from the host's bridge address,
+  which every host process uses. For another target in `127.0.0.0/8`, Linux connects
+  from `127.0.0.1` unless that target is assigned to an interface, so the check below
+  covers both addresses. `allowed_ips` and `trusted_proxies` can't tell onion
+  clients from local processes that connect from this address.
+- With the onion service, a payments client's `allowed_ips` must exclude the address Tor
+  connects from, or onion clients pass it. `settings.trusted_proxies` must exclude it too,
+  or an onion client can send `X-Forwarded-For` with an allowed address and pass any
+  `allowed_ips`. Evaluation fails if either contains it, also as part of a range such as
+  `127.0.0.0/8`, or contains an entry the check can't parse, such as a zoned IPv6
+  address. With namespace isolation, the nginx of bitcoinix runs in its own
+  namespace and connects from that namespace's address, so listing that address in
+  `trusted_proxies` is safe. A reverse proxy in the host namespace, or any proxy without
+  namespace isolation, connects from the same address as Tor.
+- Without [network namespace isolation](../configuration.md#network-namespace-isolation),
+  the listener is plain HTTP on the host's loopback address. While the service is down,
+  for example during a restart, or while it connects to its node at startup, another
+  local user can listen on its port and receive the tokens that clients send. Enable
+  namespace isolation if you use payments clients.
+
+The module also warns about payments clients without namespace isolation, and about
+clients without `allowed_ips` while the onion service is enabled.
 
 Rate limits apply per client address. Behind the onion service every client comes
 from Tor's address, so they all share one limit, and one client can use it up.
 
-Set `services.unbeholden-lnurl.tor.proxy = true;` to send notifications and Nostr
-publishing through Tor. The local node connection stays direct. Zap receipts go to
-relays that the payer chooses, so without the proxy anyone who pays a zap learns the
-node's IP address, even when the Lightning Address is published only as an onion.
+Set `services.unbeholden-lnurl.tor.proxy = true;` to send notifications, webhooks, Nostr
+publishing and the payments API's Lightning Address lookups through Tor. Without the
+proxy, the service can't pay onion Lightning Addresses, or addresses whose server has a
+private IP address. The local node connection stays
+direct. Zap receipts go to relays that the payer chooses, so without the proxy anyone who
+pays a zap learns the node's IP address, even when the Lightning Address is published
+only as an onion. Likewise, without the proxy, paying a Lightning Address through the payments
+API tells that address's server the node's IP address.

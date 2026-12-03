@@ -50,6 +50,8 @@ let
         (mkIfTest "lndconnect-onion-lnd-restart" [ curl netcat ])
         # Needed to trace the commands run by secret generation
         (mkIfTest "secrets-no-argv" [ strace ])
+        # Checks the permissions of Unbeholden LNURL's macaroon
+        (mkIfTest "unbeholden-lnurl" [ curl xxd ])
         # Talks to the Electrum relay
         (mkIfTest "unbeholden-wallet" [ websocat ])
         # Check that initialization guards reject ACL write access.
@@ -277,9 +279,18 @@ let
       };
 
       tests.unbeholden-lnurl = cfg.unbeholden-lnurl.enable;
-      test.data.unbeholden-lnurl = {
+      test.data.unbeholden-lnurl = let
+        settings = cfg.unbeholden-lnurl.settings;
+      in {
         inherit (cfg.unbeholden-lnurl) port backend dataDir;
         clnDataDir = cfg.clightning.dataDir;
+        lnd = { inherit (cfg.lnd) networkDir user restPort; };
+        receives = settings.addresses != {};
+        pays = settings.withdraw != [] || settings.payments.clients != {};
+        # Watches settled invoices
+        notifies = settings.notifications.ntfy != null || settings.nostr != null
+          || lib.any (hook: lib.elem "payment.received" (hook.events or []))
+            (lib.attrValues settings.notifications.webhooks);
       };
 
       tests.unbeholden-wallet = cfg.unbeholden-wallet.enable;
@@ -908,11 +919,40 @@ let
           min_sendable = 1000;
           max_sendable = 1000000;
         };
+        settings.payments.clients.test.token_file = "/etc/unbeholden-lnurl/payments-token";
+      };
+      environment.etc = lib.mapAttrs (_: text: {
+        inherit text;
+        user = "unbeholden-lnurl";
+        mode = "0400";
+      }) {
+        "unbeholden-lnurl/payments-token" = "0123456789abcdef0123456789abcdef";
+        # Split, so that secret scanners don't take this test key for a Stripe secret
+        "unbeholden-lnurl/webhook-secret" = "whsec_" + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
       };
     };
 
     unbeholden-lnurl-cln = {
       imports = [ scenarios.unbeholden-lnurl-lnd ];
+      services.unbeholden-lnurl.backend = lib.mkForce "clightning";
+    };
+
+    # Only notifications: the service opens no HTTP listener
+    unbeholden-lnurl-webhooks-lnd = {
+      imports = [ scenarios.unbeholden-lnurl-lnd ];
+      services.unbeholden-lnurl.settings = {
+        addresses = lib.mkForce {};
+        payments.clients = lib.mkForce {};
+        notifications.webhooks.test = {
+          url = "https://127.0.0.1/hook";
+          events = [ "payment.received" ];
+          secret_file = "/etc/unbeholden-lnurl/webhook-secret";
+        };
+      };
+    };
+
+    unbeholden-lnurl-webhooks-cln = {
+      imports = [ scenarios.unbeholden-lnurl-webhooks-lnd ];
       services.unbeholden-lnurl.backend = lib.mkForce "clightning";
     };
 

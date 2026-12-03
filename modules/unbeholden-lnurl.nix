@@ -53,7 +53,7 @@ let
           outbound_proxy = mkOption {
             type = with types; nullOr str;
             default = null;
-            description = "SOCKS5 proxy for ntfy notifications and Nostr publishing.";
+            description = "SOCKS5 proxy for notifications, webhooks, Nostr publishing and Lightning Address lookups.";
           };
           verify_key_file = mkOption {
             type = types.str;
@@ -98,6 +98,24 @@ let
               the token stays out of the Nix store.
             '';
           };
+          notifications.webhooks = mkOption {
+            type = with types; attrsOf (attrsOf yaml.type);
+            default = {};
+            description = ''
+              Signed webhook endpoints by name. Each endpoint sets `secret_file` to the
+              path of a runtime file, as a string. `secret` would put the signing key in
+              the Nix store.
+            '';
+          };
+          payments.clients = mkOption {
+            type = with types; attrsOf (attrsOf yaml.type);
+            default = {};
+            description = ''
+              Payments API clients by name. Each client can pay from the node's Lightning
+              balance. Each client sets `token_file` to the path of a runtime file, as a
+              string. `token` would put the token in the Nix store.
+            '';
+          };
           nostr = mkOption {
             type = types.nullOr (types.submodule {
               freeformType = yaml.type;
@@ -135,8 +153,93 @@ let
   isLnd = cfg.backend == "lnd";
   receiving = cfg.settings.addresses != {};
   withdraw = cfg.settings.withdraw != [];
-  subscribing = cfg.settings.notifications.ntfy != null || cfg.settings.nostr != null;
+  paymentsClients = cfg.settings.payments.clients != {};
+  paying = withdraw || paymentsClients;
+  ntfy = cfg.settings.notifications.ntfy != null;
+  nostr = cfg.settings.nostr != null;
+  webhooks = attrValues cfg.settings.notifications.webhooks;
+  subscribing = ntfy || nostr
+    || any (hook: elem "payment.received" (hook.events or [])) webhooks;
+  # A path value, or a string with store context, copies the secret to the store
+  isRuntimePath = value: isString value && !hasContext value;
+  storedSecrets =
+    mapAttrsToList (name: _: "payments.clients.${name}.token_file")
+      (filterAttrs (_: client: client ? token || !isRuntimePath (client.token_file or null))
+        cfg.settings.payments.clients)
+    ++ mapAttrsToList (name: _: "notifications.webhooks.${name}.secret_file")
+      (filterAttrs (_: hook: hook ? secret || !isRuntimePath (hook.secret_file or null))
+        cfg.settings.notifications.webhooks);
+  voucherIds = concatMap (voucher:
+    if voucher.id or "" != "" then [ voucher.id ]
+    else if voucher.prefix or "" != "" then
+      genList (i: let n = toString (i + 1); in
+        "${voucher.prefix}-${fixedWidthString (max 3 (stringLength n)) "0" n}")
+        (voucher.count or 0)
+    else []) cfg.settings.withdraw;
+  duplicateVoucherIds = attrNames (filterAttrs (_: n: n > 1)
+    (zipAttrsWith (_: length) (map (id: { ${id} = id; }) voucherIds)));
   generateWithdrawSecret = cfg.settings.withdraw_secret_file != null;
+
+  bareAddress = removePrefix "[" (removeSuffix "]" cfg.address);
+  netnsIsolation = config.nix-bitcoin.netns-isolation;
+  onion = config.nix-bitcoin.onionServices.unbeholden-lnurl.enable;
+  listenAddress = parsePrefix bareAddress;
+  # Tor connects to the onion target, a local address, from that same address,
+  # except within 127.0.0.0/8, where the source is 127.0.0.1 unless the target
+  # is assigned to an interface itself
+  torSources = if netnsIsolation.enable then [ netnsIsolation.bridgeIp ]
+    else if listenAddress != null && all (bit: bit == 0) listenAddress.bits then
+      [ (if listenAddress.v6 then "::1" else "127.0.0.1") ]
+    else if listenAddress != null && !listenAddress.v6 && take 8 listenAddress.bits == toBits 8 127 then
+      unique [ bareAddress "127.0.0.1" ]
+    else [ bareAddress ];
+
+  # An address or CIDR as the service parses `trusted_proxies` and `allowed_ips`
+  # with Go's netip: { v6; bits; length; }, or null if invalid
+  parsePrefix = text: let
+    parts = splitString "/" text;
+    bare = length parts == 1;
+    addr = parseAddress (head parts);
+    width = length addr.bits;
+    prefixLength = if bare then width
+      else if match "[0-9]+" (last parts) != null then toInt (last parts) else -1;
+    mapped = addr.v6 && take 96 addr.bits == genList (i: if i < 80 then 0 else 1) 96;
+  in if length parts > 2 || addr == null || prefixLength < 0 || prefixLength > width then null
+    else if bare && mapped then { v6 = false; bits = drop 96 addr.bits; length = 32; }
+    else addr // { length = prefixLength; };
+  parseAddress = text: let
+    ipv4 = match "([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})" text;
+    octets = map toInt ipv4;
+    groups = splitString ":" text;
+    # `lib.network` can't parse an embedded IPv4 address, such as ::ffff:127.0.0.1
+    embedded = parseAddress (last groups);
+    hexGroups = if hasInfix "." (last groups) then
+      if embedded == null || embedded.v6 then null
+      else init groups ++ map (bits: toHexString (foldl' (n: bit: 2 * n + bit) 0 bits))
+        [ (take 16 embedded.bits) (drop 16 embedded.bits) ]
+      else groups;
+    ipv6 = builtins.tryEval (network.ipv6.fromString (concatStringsSep ":" hexGroups)).address;
+  in if ipv4 != null then
+      if all (octet: octet <= 255) octets
+      then { v6 = false; bits = concatMap (toBits 8) octets; } else null
+    else if hasInfix ":" text && hexGroups != null && ipv6.success then
+      { v6 = true; bits = concatMap (group: toBits 16 (fromHexString group)) (splitString ":" ipv6.value); }
+    else null;
+  toBits = width: n: genList (i: mod (n / pow2 (width - 1 - i)) 2) width;
+  pow2 = n: foldl' (x: _: 2 * x) 1 (genList id n);
+  # Entries that can't be parsed here, such as zoned addresses, count as admitting Tor
+  admitsTor = filter (text: let prefix = parsePrefix text; in
+    prefix == null || any (torAddress: torAddress == null
+      || prefix.v6 == torAddress.v6
+        && take prefix.length prefix.bits == take prefix.length torAddress.bits)
+      (map parsePrefix torSources));
+  exposedToOnion = paymentsClients && onion;
+  unrestrictedClients = attrNames (filterAttrs (_: client: client.allowed_ips or [] == [])
+    cfg.settings.payments.clients);
+  torTrustedProxies = optionals exposedToOnion (admitsTor cfg.settings.trusted_proxies);
+  torAllowedClients = optionalAttrs exposedToOnion (filterAttrs (_: entries: entries != [])
+    (mapAttrs (_: client: admitsTor (toList (client.allowed_ips or [])))
+      cfg.settings.payments.clients));
 
   runeFile = "${cfg.dataDir}/cln-rune";
   runuser = "${pkgs.util-linux}/bin/runuser";
@@ -149,9 +252,7 @@ let
     else if isList value then map removeNulls value
     else value;
   configFile = yaml.generate "unbeholden-lnurl.yaml" (removeNulls cfg.settings // {
-    listen = let
-      bare = removePrefix "[" (removeSuffix "]" cfg.address);
-    in "${if hasInfix ":" bare then "[${bare}]" else bare}:${toString cfg.port}";
+    listen = "${nbLib.bracketIPv6 bareAddress}:${toString cfg.port}";
     state_dir = cfg.dataDir;
   } // (if isLnd then {
     lnd = {
@@ -173,11 +274,15 @@ let
       "/lnrpc.Lightning/ListInvoices"
       "/lnrpc.Lightning/SubscribeInvoices"
     ]
-    ++ optionals withdraw [ "/routerrpc.Router/SendPaymentV2" "/lnrpc.Lightning/GetInfo" ];
+    ++ optionals paying [
+      "/routerrpc.Router/SendPaymentV2"
+      "/routerrpc.Router/TrackPaymentV2"
+      "/lnrpc.Lightning/GetInfo"
+    ];
   clnMethods = optional receiving "invoice"
     ++ optional (receiving || subscribing) "listinvoices"
     ++ optional subscribing "waitanyinvoice"
-    ++ optionals withdraw [ "pay" "listpays" "getinfo" ];
+    ++ optionals paying [ "pay" "listpays" "getinfo" ];
   runeRestrictions = builtins.toJSON [ (map (method: "method=${method}") clnMethods) ];
 
   # clightning has no IDs of our own for runes. So it records the rune it
@@ -257,9 +362,47 @@ in {
     systemd.services.clightning.postStart = mkAfter revokeRecordedRune;
   }) (mkIf cfg.enable {
     assertions = [ {
-      assertion = receiving || withdraw || subscribing;
-      message = "services.unbeholden-lnurl requires addresses, withdraw vouchers, notifications or nostr in its settings.";
+      assertion = receiving || paying || ntfy || webhooks != [] || nostr;
+      message = "services.unbeholden-lnurl requires addresses, withdraw vouchers, payments clients, notifications or nostr in its settings.";
+    } {
+      assertion = duplicateVoucherIds == [];
+      message = "services.unbeholden-lnurl: duplicate withdraw voucher IDs: ${concatStringsSep ", " duplicateVoucherIds}";
+    } {
+      assertion = storedSecrets == [];
+      message = ''
+        services.unbeholden-lnurl: set ${concatStringsSep ", " storedSecrets} to the path
+        of a runtime file, as a string, instead of `token`, `secret` or a Nix path.
+        These would put the secret in the world-readable Nix store.
+      '';
+    } {
+      assertion = torTrustedProxies == [];
+      message = ''
+        services.unbeholden-lnurl: `trusted_proxies` admits ${concatStringsSep " or " torSources}, where Tor connects from,
+        through ${concatStringsSep ", " torTrustedProxies}, or contains entries this check can't parse.
+        An onion client could then send `X-Forwarded-For` with an allowed address and pass the payments
+        clients' `allowed_ips`. Remove these entries, or disable nix-bitcoin.onionServices.unbeholden-lnurl.
+      '';
+    } {
+      assertion = torAllowedClients == {};
+      message = ''
+        services.unbeholden-lnurl: the `allowed_ips` of payments clients ${concatStringsSep ", " (attrNames torAllowedClients)}
+        admit ${concatStringsSep " or " torSources}, where Tor connects from, through ${concatStringsSep ", " (unique (concatLists (attrValues torAllowedClients)))},
+        or contain entries this check can't parse. Onion clients pass them. Remove these entries, or disable
+        nix-bitcoin.onionServices.unbeholden-lnurl.
+      '';
     } ];
+
+    warnings = optional (paymentsClients && !netnsIsolation.enable) ''
+      services.unbeholden-lnurl: payments clients without nix-bitcoin.netns-isolation.
+      While the service is down or connecting to its node, another local user can listen
+      on ${cfg.address}:${toString cfg.port}, receive the clients' tokens and pay from the node.
+      Enable nix-bitcoin.netns-isolation.
+    '' ++ optional (exposedToOnion && unrestrictedClients != []) ''
+      services.unbeholden-lnurl: the onion service exposes the payments API at /payments.
+      Anyone with the onion address and a token of ${concatStringsSep ", " unrestrictedClients} can pay,
+      since these clients have no `allowed_ips`. Set `allowed_ips`, or disable
+      nix-bitcoin.onionServices.unbeholden-lnurl.
+    '';
 
     services.lnd = mkIf isLnd {
       enable = true;
@@ -322,7 +465,7 @@ in {
     nix-bitcoin.secrets = {
       unbeholden-lnurl-verify.user = cfg.user;
       unbeholden-lnurl-withdraw = mkIf generateWithdrawSecret { inherit (cfg) user; };
-      unbeholden-lnurl-nostr = mkIf (cfg.settings.nostr != null) { inherit (cfg) user; };
+      unbeholden-lnurl-nostr = mkIf nostr { inherit (cfg) user; };
     };
     nix-bitcoin.generateSecretsCmds.unbeholden-lnurl = concatMapStrings (name: ''
       if isAbsent ${name}; then
@@ -332,6 +475,6 @@ in {
       fi
     '') ([ "unbeholden-lnurl-verify" ]
       ++ optional generateWithdrawSecret "unbeholden-lnurl-withdraw"
-      ++ optional (cfg.settings.nostr != null) "unbeholden-lnurl-nostr");
+      ++ optional nostr "unbeholden-lnurl-nostr");
   }) ];
 }

@@ -29,5 +29,5 @@
 | `nbxplorer` | [2.6.23](https://github.com/btcpayserver/NBXplorer/releases/tag/v2.6.23) | unstable |
 | `rtl` | [0.15.17](https://github.com/Ride-The-Lightning/RTL/releases/tag/v0.15.17) | unstable |
 | `trustedcoin` | [0.8.7](https://github.com/nbd-wtf/trustedcoin/releases/tag/v0.8.7) | unstable |
-| `unbeholden-lnurl` | [0.4.0](https://github.com/unbeholdendev/unbeholden-lnurl/releases/tag/v0.4.0) | local |
+| `unbeholden-lnurl` | [0.7.1](https://github.com/unbeholdendev/unbeholden-lnurl/releases/tag/v0.7.1) | local |
 | `unbeholden-wallet` | [0.4.0](https://github.com/unbeholdendev/unbeholden-wallet/releases/tag/v0.4.0) | local |

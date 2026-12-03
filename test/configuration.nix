@@ -773,6 +773,195 @@ let
         "/lnrpc.Lightning/SubscribeInvoices"
       ];
     };
+    testLnurlPaymentsPermissions = {
+      expr = builtins.fromJSON ("[" + (evaluate {
+        services.unbeholden-lnurl = {
+          enable = true;
+          settings.payments.clients.shop.token_file = "/run/shop";
+        };
+      }).services.lnd.macaroons.unbeholden-lnurl.permissions + "]");
+      expected = map (action: { entity = "uri"; inherit action; }) [
+        "/routerrpc.Router/SendPaymentV2"
+        "/routerrpc.Router/TrackPaymentV2"
+        "/lnrpc.Lightning/GetInfo"
+      ];
+    };
+    testLnurlWebhooksOnlyPermissions = let
+      config = evaluate {
+        services.unbeholden-lnurl = {
+          enable = true;
+          settings.notifications.webhooks.hook = {
+            url = "https://example.com/hook";
+            events = [ "payment.received" ];
+            secret_file = "/run/hook";
+          };
+        };
+      };
+    in {
+      expr = {
+        assertions = failedAssertions config;
+        permissions = builtins.fromJSON
+          ("[" + config.services.lnd.macaroons.unbeholden-lnurl.permissions + "]");
+      };
+      expected = {
+        assertions = [];
+        permissions = map (action: { entity = "uri"; inherit action; }) [
+          "/lnrpc.Lightning/LookupInvoice"
+          "/lnrpc.Lightning/ListInvoices"
+          "/lnrpc.Lightning/SubscribeInvoices"
+        ];
+      };
+    };
+    testLnurlSentWebhookPermissions = {
+      expr = builtins.fromJSON ("[" + (evaluate {
+        services.unbeholden-lnurl = {
+          enable = true;
+          settings.payments.clients.shop.token_file = "/run/shop";
+          settings.notifications.webhooks.hook = {
+            url = "https://example.com/hook";
+            events = [ "payment.sent" "payment.failed" ];
+            secret_file = "/run/hook";
+          };
+        };
+      }).services.lnd.macaroons.unbeholden-lnurl.permissions + "]");
+      expected = map (action: { entity = "uri"; inherit action; }) [
+        "/routerrpc.Router/SendPaymentV2"
+        "/routerrpc.Router/TrackPaymentV2"
+        "/lnrpc.Lightning/GetInfo"
+      ];
+    };
+    testLnurlRejectsStoredSecrets = let
+      rejected = settings: lib.any (lib.hasInfix "instead of `token`, `secret` or a Nix path")
+        (failedAssertions (evaluate {
+          services.unbeholden-lnurl = { enable = true; inherit settings; };
+        }));
+      client = token: { payments.clients.shop = token; };
+      hook = secret: {
+        notifications.webhooks.hook = { url = "https://example.com/hook";
+          events = [ "payment.received" ]; } // secret;
+      };
+    in {
+      expr = map rejected [
+        (client { token_file = "/run/shop"; })
+        (client { token = "0123456789abcdef0123456789abcdef"; })
+        (client { token_file = ./configuration.nix; })
+        (client { token_file = "${./configuration.nix}"; })
+        (hook { secret_file = "/run/hook"; })
+        (hook { secret = "whsec_" + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="; })
+        (hook { secret_file = ./configuration.nix; })
+      ];
+      expected = [ false true true true false true true ];
+    };
+    testLnurlWarnsAboutPaymentsExposure = let
+      warnings = module: map (warning: lib.head (lib.splitString "\n" warning))
+        (builtins.filter (lib.hasPrefix "services.unbeholden-lnurl:") (evaluate {
+          imports = [ module ];
+          services.unbeholden-lnurl = {
+            enable = true;
+            settings.payments.clients.shop.token_file = "/run/shop";
+          };
+        }).warnings);
+      noClient = lnurlConfig "lnd" { nix-bitcoin.onionServices.unbeholden-lnurl.enable = true; };
+    in {
+      expr = {
+        default = warnings {};
+        isolated = warnings { nix-bitcoin.netns-isolation.enable = true; };
+        onion = warnings {
+          nix-bitcoin.netns-isolation.enable = true;
+          nix-bitcoin.onionServices.unbeholden-lnurl.enable = true;
+        };
+        noClient = builtins.filter (lib.hasPrefix "services.unbeholden-lnurl:") noClient.warnings;
+      };
+      expected = {
+        default = [ "services.unbeholden-lnurl: payments clients without nix-bitcoin.netns-isolation." ];
+        isolated = [];
+        onion = [ "services.unbeholden-lnurl: the onion service exposes the payments API at /payments." ];
+        noClient = [];
+      };
+    };
+    testLnurlRejectsTorAddress = let
+      rejected = { netns ? false, onion ? true, address ? "127.0.0.1",
+                   trusted ? [], allowed ? null }: let
+        messages = lib.filter (lib.hasInfix "where Tor connects from")
+          (failedAssertions (evaluate {
+            nix-bitcoin.netns-isolation.enable = netns;
+            nix-bitcoin.onionServices.unbeholden-lnurl.enable = onion;
+            services.unbeholden-lnurl = {
+              enable = true;
+              address = lib.mkIf (!netns) address;
+              settings.trusted_proxies = trusted;
+              settings.payments.clients.shop = { token_file = "/run/shop"; }
+                // lib.optionalAttrs (allowed != null) { allowed_ips = allowed; };
+            };
+          }));
+      in lib.filter (option: lib.any (lib.hasPrefix "services.unbeholden-lnurl: ${option}") messages)
+        [ "`trusted_proxies`" "the `allowed_ips`" ];
+    in {
+      expr = lib.mapAttrs (_: rejected) {
+        trustedLoopback = { trusted = [ "127.0.0.1" ]; };
+        allowedLoopbackRange = { allowed = [ "10.0.0.0/8" "127.0.0.0/8" ]; };
+        allowedEverything = { allowed = [ "0.0.0.0/0" ]; };
+        allowedMapped = { allowed = [ "::ffff:127.0.0.1" ]; };
+        allowedMappedRange = { allowed = [ "::ffff:127.0.0.0/104" ]; };
+        allowedOtherFamily = { allowed = [ "::1" ]; trusted = [ "::/0" ]; };
+        allowedOther = { allowed = [ "127.0.0.2" "10.0.0.0/8" ]; };
+        noAllowedIps = {};
+        withoutOnion = { onion = false; trusted = [ "127.0.0.1" ]; allowed = [ "127.0.0.1" ]; };
+        ipv6Any = { address = "::"; allowed = [ "::/0" ]; trusted = [ "::0:1" ]; };
+        ipv6Loopback = { address = "::"; allowed = [ "127.0.0.1" ]; trusted = [ "::2/127" ]; };
+        netnsBridge = { netns = true; allowed = [ "169.254.1.0/24" ]; trusted = [ "169.254.1.10" ]; };
+        netnsNginx = { netns = true; allowed = [ "127.0.0.1" ]; trusted = [ "169.254.1.21" ]; };
+        ipv6AnyZero = { address = "::0"; allowed = [ "::1" ]; trusted = [ "::1" ]; };
+        ipv6AnyFull = { address = "0:0:0:0:0:0:0:0"; allowed = [ "::1" ]; trusted = [ "::1" ]; };
+        ipv4Any = { address = "0.0.0.0"; allowed = [ "127.0.0.1" ]; };
+        zoned = { address = "::1"; allowed = [ "::1%lo" ]; trusted = [ "::1%lo" ]; };
+        zonedMapped = { netns = true; allowed = [ "::ffff:169.254.1.10%nb-br" ]; };
+        unparsed = { allowed = [ "localhost" ]; trusted = [ "127.0.0.1/33" ]; };
+        loopbackOther = { address = "127.0.0.2"; allowed = [ "127.0.0.1" ]; trusted = [ "127.0.0.1" ]; };
+        loopbackOtherSelf = { address = "127.0.0.2"; allowed = [ "127.0.0.2" ]; trusted = [ "127.0.0.3" ]; };
+      };
+      expected = {
+        trustedLoopback = [ "`trusted_proxies`" ];
+        allowedLoopbackRange = [ "the `allowed_ips`" ];
+        allowedEverything = [ "the `allowed_ips`" ];
+        allowedMapped = [ "the `allowed_ips`" ];
+        allowedMappedRange = [];
+        allowedOtherFamily = [];
+        allowedOther = [];
+        noAllowedIps = [];
+        withoutOnion = [];
+        ipv6Any = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        ipv6Loopback = [];
+        netnsBridge = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        netnsNginx = [];
+        ipv6AnyZero = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        ipv6AnyFull = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        ipv4Any = [ "the `allowed_ips`" ];
+        zoned = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        zonedMapped = [ "the `allowed_ips`" ];
+        unparsed = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        loopbackOther = [ "`trusted_proxies`" "the `allowed_ips`" ];
+        loopbackOtherSelf = [ "the `allowed_ips`" ];
+      };
+    };
+    testLnurlRejectsDuplicateVoucherIds = let
+      voucher = attrs: { domain = "example.com"; description = "Tip"; amount = 1000; } // attrs;
+      duplicates = withdraw: lib.filter (lib.hasPrefix "services.unbeholden-lnurl: duplicate withdraw voucher IDs")
+        (failedAssertions (evaluate {
+          services.unbeholden-lnurl = { enable = true; settings.withdraw = withdraw; };
+        }));
+    in {
+      expr = map duplicates [
+        [ (voucher { id = "tip-001"; }) (voucher { prefix = "tip"; count = 2; }) ]
+        [ (voucher { id = "tip-1000"; }) (voucher { prefix = "tip"; count = 1000; }) ]
+        [ (voucher { id = "tip-003"; }) (voucher { prefix = "tip"; count = 2; }) ]
+      ];
+      expected = [
+        [ "services.unbeholden-lnurl: duplicate withdraw voucher IDs: tip-001" ]
+        [ "services.unbeholden-lnurl: duplicate withdraw voucher IDs: tip-1000" ]
+        []
+      ];
+    };
     testLnurlRevokesUnusedRune = {
       expr = lib.mapAttrs (_: config: lib.hasInfix "unbeholden-lnurl-rune"
         config.systemd.services.clightning.postStart) {
@@ -792,7 +981,7 @@ let
       expected = { enforce = true; proxy = "socks5://127.0.0.1:9050"; };
     };
     testLnurlRequiresFeature = {
-      expr = builtins.elem "services.unbeholden-lnurl requires addresses, withdraw vouchers, notifications or nostr in its settings."
+      expr = builtins.elem "services.unbeholden-lnurl requires addresses, withdraw vouchers, payments clients, notifications or nostr in its settings."
         (failedAssertions (evaluate { services.unbeholden-lnurl.enable = true; }));
       expected = true;
     };
@@ -1102,6 +1291,19 @@ let
         {}
       ];
       expected = [ false false true true ];
+    };
+    # Before 0.2.2, Unbeholden LNURL titled voucher payouts "Voucher claimed" in ntfy
+    testVersioningLnurlVoucherNtfy = let
+      lnurl = settings: { services.unbeholden-lnurl = { enable = true; inherit settings; }; };
+      ntfy.notifications.ntfy = { url = "https://ntfy.sh"; topic = "test"; };
+      withdraw.withdraw = [ { id = "tip"; domain = "example.com"; description = "Tip"; amount = 1000; } ];
+    in {
+      expr = map (hasNotice "titles the ntfy message for a voucher payout") [
+        (lnurl (ntfy // withdraw))
+        (lnurl ntfy)
+        (lnurl withdraw)
+      ];
+      expected = [ true false false ];
     };
     # Before 0.2.1, group bitcoin could write the bitcoind data dir
     testVersioningBitcoindDataDir = {
