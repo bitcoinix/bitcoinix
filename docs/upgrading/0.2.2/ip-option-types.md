@@ -1,0 +1,45 @@
+#### IP address, range, host and port option types
+
+If evaluation reports an invalid IP, range, host, proxy or port option, check
+the value it names. Write IPv4 addresses as four decimal octets without leading
+zeros, omit IPv6 zone IDs such as `%eth0`, and give each address or CIDR range
+its own list entry.
+
+- **Service listen addresses**: All service listen address options
+  (`nbxplorer`, `mempool`, `mempool.frontend`, `unbeholden-wallet`,
+  `cdk-mintd`, `clightning`, `electrs`, `fulcrum`, `lnd`, `lnd.restAddress` and
+  `unbeholden-lnurl`, joining `btcpayserver`, `clnrest`, `orchard` and `rtl`)
+  now use a single numeric IP type. Bare IPv4, bare IPv6 and bracketed IPv6
+  (normalized to bare) are all accepted; host names such as `localhost` fail
+  evaluation.
+- **Allowlists and ranges**: `services.bitcoind.rpc.allowip`,
+  `services.bitcoind.rest.localSources`,
+  `services.unbeholden-lnurl.settings.trusted_proxies`,
+  `services.unbeholden-lnurl.settings.payments.clients.<name>.allowed_ips` and
+  `services.unbeholden-wallet.allowedClients` accept individual IPv4/IPv6
+  addresses and CIDR ranges such as `192.0.2.0/24` and `2001:db8::/64`. Convert
+  any explicit netmask in `bitcoind.rpc.allowip` (such as `192.0.2.0/255.255.255.0`)
+  to CIDR notation (`192.0.2.0/24`). Unbeholden Wallet also accepts systemd's
+  `any`, `localhost`, `link-local` and `multicast` groups.
+- **Proxy endpoints & Tor SOCKS listener**: `services.clightning.proxy` and
+  `services.lnd.tor-socks` require a numeric `ip:port` such as `127.0.0.1:9050`
+  or `[::1]:9050` (port `1`–`65535`). `services.unbeholden-lnurl.settings.outbound_proxy`
+  requires `socks5://127.0.0.1:9050` or `socks5://[::1]:9050`. For services using
+  the NixOS Tor client, set `services.tor.client.socksListenAddress` to a fixed
+  TCP port and numeric address with brackets around IPv6 (e.g.
+  `{ addr = "[::1]"; port = 9150; }`), since NixOS writes the address into
+  `SOCKSPort` verbatim.
+- **Hosts, certificate IPs & WireGuard subnet**:
+  `services.lnd.certificate.extraIPs` takes numeric IP addresses; put DNS names
+  in `services.lnd.certificate.extraDomains`. `services.lnd.rpcAddress`,
+  `services.bitcoind.address` and `services.bitcoind.rpc.address` take a
+  numeric IP or host name without a port; `services.bitcoind.addnodes` accepts
+  those with an optional `:port` (for `.b32.i2p` peers, omit the port).
+  bitcoinix adds `services.lnd.rpcAddress` to the generated TLS certificate as
+  an IP or DNS SAN. `services.unbeholden-wallet.allowedHosts` takes host names
+  without a port. `nix-bitcoin.wireguard.subnet` takes the first three decimal
+  octets of the `/24` network (e.g. `"10.10.0"`).
+- **Fixed TCP ports**: All bitcoinix service port options (including explicit
+  onion service `externalPort` and SSHFS replication port) now require an
+  integer from `1` to `65535`. If any port was set to `0`, remove the override
+  to use its default or choose a non-zero port.
