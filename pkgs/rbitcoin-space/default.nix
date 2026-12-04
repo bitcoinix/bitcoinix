@@ -10,13 +10,13 @@
 , writableTmpDirAsHomeHook
 }:
 let
-  version = "0.5.0";
+  version = "0.6.0";
 
   src = fetchFromGitHub {
     owner = "smolcars";
     repo = "rbitcoin-space";
     tag = "v${version}";
-    hash = "sha256-yDicdA+Mq4LQHgFlRM9JzbMaJXIvnn4LRMf4FP0sn3I=";
+    hash = "sha256-bgjoThM8+eAADWTP0Huv/P33e6eMmm67MyMLbvWqFwk=";
   };
 
   # The frontend is built separately from the server, as upstream's Dockerfile does.
@@ -75,13 +75,13 @@ rustPlatform.buildRustPackage {
   pname = "rbitcoin-space";
   inherit version src;
 
-  cargoHash = "sha256-ZwRP1QD2zvTGPvsnW9bQMVY3/M5RFvzF/dJPxjCBG0E=";
+  cargoHash = "sha256-kIH8lCzbrXADVg0g/twoN/leATjtF44X7AImlhUF51A=";
 
   cargoBuildFlags = [ "-p" "rbitcoin-space" ];
 
   # The commit of tag v${version}, reported at /healthz. The source archive has no .git,
   # and build.rs only accepts a full commit hash.
-  SOURCE_REVISION = "6c0012ecc79f71a20221244b2a70aa50966748b3";
+  SOURCE_REVISION = "bbbc6fe9feb8d81c2b8f13bf2dff4f05bd593233";
 
   # Upstream CI runs the suite on every merge; several tests need a regtest rbitcoin
   # node or a browser, so the package only builds the server.
