@@ -7,6 +7,8 @@ API.
 - Turn it on with `services.rbitcoin-space.enable = true;`.
 - It requires rbitcoin as its backend and enables [rbitcoin](../../service/rbitcoin.md) for
   you, with its RPC, Electrum and Esplora servers. It doesn't run on bitcoind or electrs.
+  It needs rbitcoin 0.10.0 or later, and evaluation fails if `services.rbitcoin.package`
+  is older.
 - It is separate from mempool and works with any `services.mempool.electrumServer`.
 - `services.rbitcoin.esplora` is new and serves rbitcoin's Esplora REST API on port 3002.
 - It starts once rbitcoin has caught up and opened its RPC port, and serves pages once

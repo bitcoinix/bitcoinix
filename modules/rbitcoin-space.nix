@@ -166,6 +166,15 @@ in {
           `settings` is copied to the world-readable Nix store.
         '';
       }
+      # Against an older rbitcoin, Esplora returns empty address histories
+      # without an error, and the explorer stores some of them in its ledger.
+      { assertion = versionAtLeast rbitcoin.package.version "0.10.0";
+        message = ''
+          services.rbitcoin-space requires rbitcoin 0.10.0 or later, but
+          services.rbitcoin.package is ${rbitcoin.package.version}.
+          Use nixpkgs' rbitcoin 0.10.0 or later (the default).
+        '';
+      }
     ];
 
     services.rbitcoin = {

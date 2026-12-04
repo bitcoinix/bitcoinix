@@ -1665,6 +1665,23 @@ let
         }
       ];
     };
+    testRbitcoinSpaceRequiresRbitcoin0_10 = let
+      withRbitcoin = version: failedAssertions (evaluate {
+        services.rbitcoin-space.enable = true;
+        services.rbitcoin.package = lib.mkIf (version != null)
+          (pkgs.rbitcoin.overrideAttrs {
+            inherit version;
+            __intentionallyOverridingVersion = true;
+          });
+      });
+    in {
+      expr = map withRbitcoin [ null "0.10.0" "0.10.1" "0.9.2" ];
+      expected = [ [] [] [] [ ''
+        services.rbitcoin-space requires rbitcoin 0.10.0 or later, but
+        services.rbitcoin.package is 0.9.2.
+        Use nixpkgs' rbitcoin 0.10.0 or later (the default).
+      '' ] ];
+    };
     testLightningRejectsPortCollision = {
       expr = map (lib.hasInfix "LND and clightning can't both bind")
         (failedAssertions conflictingLightning);
