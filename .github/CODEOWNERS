@@ -12,3 +12,9 @@
 /.github/workflows/release.yml  @seberm @prusnak
 /.github/CODEOWNERS             @seberm @prusnak
 /SECURITY.md                    @seberm @prusnak
+
+# Workflows that the repository's Actions policy allows to run on
+# pull_request_target. They get a write token even for fork PRs, so they must
+# never check out or run PR code. Keep this list in sync with that policy.
+/.github/workflows/labeler.yml  @seberm @prusnak
+/.github/workflows/pr-size.yml  @seberm @prusnak

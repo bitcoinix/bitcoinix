@@ -58,6 +58,15 @@ refresh when a PR changes, when its target branch receives a push, and hourly.
 If the matching repository label is missing, the workflow removes stale size
 labels. The thresholds are in the [size workflow](../.github/workflows/pr-size.yml).
 
+Both workflows run on `pull_request_target`, so they get a token that can write
+labels even for PRs from forks. GitHub blocks this event in public repositories
+unless an Actions policy allows it. The repository's policy (Settings → Actions →
+Policies) allows it only for these two workflow files, and only together with
+`push`, `schedule` and `workflow_dispatch`, the other events they use. Neither
+workflow may check out or run PR code or use secrets. `.github/CODEOWNERS` requires
+a maintainer review for changes to them. A new `pull_request_target` workflow needs
+to be added to both the policy and `CODEOWNERS`.
+
 ## Run a dev shell
 
 Run these commands inside the Linux environment selected above when using a Mac.
@@ -380,7 +389,8 @@ Add a compromised key to `helper/release-keys/ssh-revoked-keys` instead (and kee
 
 `.github/CODEOWNERS` assigns the release-signing files (the key files, `fetch-release.sh`,
 `make-release.sh`, both `check-release-notes` files, `release.yml` and `SECURITY.md`) to the
-maintainers. It only has an effect if a branch protection rule (or ruleset) on `master`
-requires review from code owners, which is a repository setting made in GitHub. Code
+maintainers, together with the `pull_request_target` workflows
+(see [Pull request labels](#pull-request-labels)). It only has an effect if a branch
+protection rule (or ruleset) on `master` requires review from code owners, which is a repository setting made in GitHub. Code
 owners need write access to the repository, otherwise GitHub ignores them. With two
 maintainers listed, a change by one of them needs the other's approval.
