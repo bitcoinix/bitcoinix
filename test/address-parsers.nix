@@ -30,7 +30,23 @@ let
       after = substring (pos + 1) (stringLength text) text;
     in [ text "${before}${after}" "${before}${char}${after}" "${before}${char}${substring pos (stringLength text) text}" ];
   in concatMap mutate (addresses ++ ranges ++ endpoints);
-  candidates = concatMap generate (genList lib.id 64) ++ [
+  # Cover every IPv6 group-count split (with and without `::`, hex-only and
+  # embedded IPv4) so off-by-one regressions in any RFC 3986 alternative fail.
+  ipv6GroupBoundaries = let
+    hextets = n: concatStringsSep ":" (genList (i: toString (i + 1)) n);
+    rightHex = left: right: concatStringsSep ":" (genList (i: toString (left + i + 1)) right);
+    rightV4 = left: right:
+      (lib.optionalString (right > 0) "${rightHex left right}:") + "1.2.3.4";
+  in
+    genList (n: hextets (n + 1)) 9
+    ++ genList (n: "${hextets (n + 1)}:1.2.3.4") 7
+    ++ concatMap (left: concatMap (right:
+      lib.optional (left + right <= 9) "${hextets left}::${rightHex left right}"
+    ) (genList lib.id 9)) (genList lib.id 9)
+    ++ concatMap (left: concatMap (right:
+      lib.optional (left + right <= 7) "${hextets left}::${rightV4 left right}"
+    ) (genList lib.id 7)) (genList lib.id 8);
+  candidates = concatMap generate (genList lib.id 64) ++ ipv6GroupBoundaries ++ [
     "" "::" "::1" "::ffff:127.0.0.1" "0.0.0.0" "255.255.255.255"
     "256.0.0.1" "010.0.0.1" "fe80::1%lo" "[fe80::1%lo]:80"
     "::/0" "::/128" "::/129" "127.0.0.1/32" "127.0.0.1/33"
