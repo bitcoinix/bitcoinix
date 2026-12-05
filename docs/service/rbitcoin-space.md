@@ -63,7 +63,12 @@ Things to know:
   need: without `netns-isolation`, onion visitors also connect from loopback, so each
   could pick its own address through the header, and `CLIENT_MAX_CONNECTIONS` does not
   apply to a trusted proxy's connections, so one Tor client could take all of the
-  explorer's connections (`MAX_CONNECTIONS`, 1024).
+  explorer's connections (`MAX_CONNECTIONS`, 1024). With `netns-isolation`, the same
+  holds for the bridge address, `nix-bitcoin.netns-isolation.bridgeIp`
+  (`169.254.<addressblock>.10`): Tor runs in the host's namespace, so onion visitors
+  connect from it, and so does a reverse proxy on the host. Listing it is the same as
+  listing loopback without `netns-isolation`. Only a proxy in a namespace of its own,
+  like nginx, connects from an address of its own.
 - **Data.** `services.rbitcoin-space.dataDir` (default `/var/lib/rbitcoin-space`) holds a
   SQLite store, `<network>.sqlite` (e.g. `mainnet.sqlite`). A backfill fills its block
   rows and keeps the node about half busy while it runs (`BACKFILL_BUSY_PERCENT`,
