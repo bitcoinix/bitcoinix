@@ -219,7 +219,7 @@ let
   disabledEntryIds = [
     # electrs's and fulcrum's
     { bitcoind = 16; custom = 31; }
-    # rbitcoin's
+    # rbitcoin's and rbitcoin-space's
     { bitcoind = 35; custom = 38; }
   ];
   # Enabled entries that share an id, and the shared ids in the error
@@ -237,6 +237,13 @@ let
         nix-bitcoin.netns-isolation.services.bitcoind.id = lib.mkForce 35;
       };
       shared = "35 (bitcoind, rbitcoin)";
+    }
+    {
+      module = {
+        services.rbitcoin-space.enable = true;
+        nix-bitcoin.netns-isolation.services.bitcoind.id = lib.mkForce 38;
+      };
+      shared = "38 (bitcoind, rbitcoin-space)";
     }
   ];
   # Whether netns-isolation rejects a node that forwards for other networks
