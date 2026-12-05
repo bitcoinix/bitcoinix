@@ -55,7 +55,13 @@ Things to know:
   `services.rbitcoin-space.broadcast = false`). Behind a reverse proxy, set
   `TRUSTED_PROXY_HEADER` and `TRUSTED_PROXIES` in `services.rbitcoin-space.settings`, or
   every visitor shares the proxy's limit. Through the onion service, all visitors arrive
-  from Tor's address and Tor sends no such header, so they share one limit.
+  from Tor's address and share one limit. Tor adds no client address header and passes on
+  the one a visitor sends. So while the onion service points at the explorer, do not list
+  loopback (`127.0.0.1`, `::1`) in `TRUSTED_PROXIES`, as a proxy on the same host would
+  need: without `netns-isolation`, onion visitors also connect from loopback, so each
+  could pick its own address through the header, and `CLIENT_MAX_CONNECTIONS` does not
+  apply to a trusted proxy's connections, so one Tor client could take all of the
+  explorer's connections (`MAX_CONNECTIONS`, 1024).
 - **Data.** `services.rbitcoin-space.dataDir` (default `/var/lib/rbitcoin-space`) holds a
   SQLite store, `<network>.sqlite` (e.g. `mainnet.sqlite`). A backfill fills its block
   rows and keeps the node about half busy while it runs (`BACKFILL_BUSY_PERCENT`,

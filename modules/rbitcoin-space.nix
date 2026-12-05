@@ -50,8 +50,7 @@ let
       default = { };
       example = {
         BACKFILL_BUSY_PERCENT = 25;
-        TRUSTED_PROXY_HEADER = "X-Real-IP";
-        TRUSTED_PROXIES = "127.0.0.1";
+        CLIENT_RATE_PER_SEC = 40;
       };
       description = ''
         Further environment variables, documented in upstream's
