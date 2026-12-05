@@ -11,8 +11,9 @@ API.
   is older.
 - It is separate from mempool and works with any `services.mempool.electrumServer`.
 - `services.rbitcoin.esplora` is new and serves rbitcoin's Esplora REST API on port 3002.
-- It starts once rbitcoin has caught up and opened its RPC port, and serves pages once
-  rbitcoin's address index has also reached the tip.
+- It starts once rbitcoin's own process holds its RPC, Esplora and Electrum ports. On a
+  fresh node that is after the sync and the address index build, since rbitcoin opens
+  Esplora and Electrum only once the index has reached the tip.
 - Its store in `services.rbitcoin-space.dataDir` keeps block audits, mempool history and
   replacements that no backfill rebuilds, and the backups leave it out. See the
   [service notes](../../service/rbitcoin-space.md) to back it up.

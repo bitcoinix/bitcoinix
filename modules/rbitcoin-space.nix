@@ -128,18 +128,57 @@ let
 
   toEnv = v: if isBool v then boolToString v else toString v;
 
+  # rbitcoin opens Esplora and Electrum only once its address index reaches
+  # the tip, on a fresh node days after RPC. Until then any local user can
+  # listen on those ports, and the explorer would serve that listener's
+  # blocks, transactions and address histories, and store its blocks.
+  # `rbitcoin-space-servers` creates `serversOwned` while rbitcoin's main
+  # process holds both ports, like `rbitcoin-rpc-cookie` does for the cookie.
+  serversDir = "/run/rbitcoin-space-servers";
+  serversOwned = "${serversDir}/owned";
+  servers = "Esplora (${hostPort rbitcoin.esplora.address rbitcoin.esplora.port})"
+    + " and Electrum (${hostPort rbitcoin.electrum.address rbitcoin.electrum.port})";
+
+  watchServers = nbLib.script "rbitcoin-space-servers" ''
+    pid=$(${config.systemd.package}/bin/systemctl show -P MainPID rbitcoin.service)
+    if [[ ! $pid =~ ^[1-9][0-9]*$ ]]; then
+      echo "rbitcoin has no main process"
+      exit 1
+    fi
+    owned() {
+      ${rbitcoin.esplora.portOwnedBy} "$pid" && ${rbitcoin.electrum.portOwnedBy} "$pid"
+    }
+    if ! owned; then
+      echo "Waiting for rbitcoin to listen on ${servers}"
+      until owned; do sleep 5; done
+    fi
+    touch '${serversOwned}'
+    echo "rbitcoin holds its ${servers} ports"
+    # Exiting removes the runtime directory, and the unit restarts and waits
+    # again
+    while owned; do sleep 5; done
+    echo "rbitcoin no longer holds its ${servers} ports"
+    rm -f '${serversOwned}'
+    exit 1
+  '';
+
   # The RPC user and password come from rbitcoin's cookie, which rbitcoin
   # replaces on every start. They are read here, at every start of this
   # service, and passed in the environment (readable only by this user),
   # never on the command line or in the Nix store.
-  # The cookie is published only once rbitcoin holds its RPC port, after
-  # catch-up (see `services.rbitcoin.rpc.cookieFile`). Wait for it here, not
-  # in a start job, which would block for hours or days during the sync.
+  # The cookie is published only once rbitcoin holds its RPC port (see
+  # `services.rbitcoin.rpc.cookieFile`), and Esplora and Electrum open later
+  # still. Wait for them here, not in a start job, which would block for
+  # hours or days during the sync.
   start = pkgs.writers.writeBash "rbitcoin-space-start" ''
     set -euo pipefail
     if [[ ! -e '${rbitcoin.rpc.cookieFile}' ]]; then
       echo "Waiting for rbitcoin's RPC cookie at ${rbitcoin.rpc.cookieFile}"
       until [[ -e '${rbitcoin.rpc.cookieFile}' ]]; do sleep 5; done
+    fi
+    if [[ ! -e '${serversOwned}' ]]; then
+      echo "Waiting for rbitcoin's ${servers} servers"
+      until [[ -e '${serversOwned}' ]]; do sleep 5; done
     fi
     # The cookie is `user:password` with no trailing newline, so `read`
     # returns 1 at the end of the file even though it read the line.
@@ -212,6 +251,35 @@ in {
         # One descriptor per open socket; it serves up to 1,024 connections
         LimitNOFILE = 65536;
       } // nbLib.allowedIPAddresses cfg.tor.enforce;
+    };
+
+    systemd.services.rbitcoin-space-servers = {
+      description = "Watch that rbitcoin holds the ports rbitcoin.space reads";
+      # Starts and stops with rbitcoin, like `rbitcoin-rpc-cookie`. Stopping
+      # removes the runtime directory and `serversOwned` with it.
+      wantedBy = [ "rbitcoin.service" ];
+      bindsTo = [ "rbitcoin.service" ];
+      partOf = [ "rbitcoin.service" ];
+      after = [ "rbitcoin.service" ];
+      serviceConfig = {
+        # Waits without blocking a start job
+        Type = "exec";
+        ExecStart = watchServers;
+        # root, to see which process holds the ports
+        User = "root";
+        Group = cfg.group;
+        RuntimeDirectory = "rbitcoin-space-servers";
+        RuntimeDirectoryMode = "0750";
+        UMask = "0027";
+        Restart = "on-failure";
+        RestartSec = "5s";
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+        # rbitcoin's network namespace, with netns-isolation
+        NetworkNamespacePath = config.systemd.services.rbitcoin.serviceConfig.NetworkNamespacePath or null;
+      };
     };
 
     users.users.${cfg.user} = {

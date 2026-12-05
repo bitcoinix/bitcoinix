@@ -170,6 +170,15 @@ let
         default = 50001;
         description = "Port to listen for Electrum connections.";
       };
+      portOwnedBy = mkOption {
+        internal = true;
+        readOnly = true;
+        default = portOwnedBy "electrum" cfg.electrum.address cfg.electrum.port;
+        description = ''
+          Script that exits 0 if the process with the given pid owns the
+          Electrum port. Used by `rbitcoin-space-servers`.
+        '';
+      };
     };
     esplora = {
       enable = mkOption {
@@ -178,7 +187,9 @@ let
         description = ''
           Whether to serve the Esplora REST API over TCP (unauthenticated, like
           Electrum). Address and scripthash routes need
-          {option}`services.rbitcoin.shIndex`.
+          {option}`services.rbitcoin.shIndex`. The listener opens only after
+          rbitcoin has caught up, and with `shIndex` only once the scripthash
+          index has reached the tip.
         '';
       };
       address = mkOption {
@@ -191,6 +202,15 @@ let
         # rbitcoin's default, 3000, is RTL's default port
         default = 3002;
         description = "Port to listen for Esplora connections.";
+      };
+      portOwnedBy = mkOption {
+        internal = true;
+        readOnly = true;
+        default = portOwnedBy "esplora" cfg.esplora.address cfg.esplora.port;
+        description = ''
+          Script that exits 0 if the process with the given pid owns the
+          Esplora port. Used by `rbitcoin-space-servers`.
+        '';
       };
     };
     logLevel = mkOption {

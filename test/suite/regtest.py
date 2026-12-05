@@ -214,6 +214,22 @@ def test_rbitcoin_space_follows_node():
     succeed("systemctl start rbitcoin-space")
     rbitcoin_space_wait_ready()
 
+    # The explorer starts only once `rbitcoin-space-servers` has seen
+    # rbitcoin's own process hold its Esplora and Electrum ports
+    succeed("systemctl stop rbitcoin-space rbitcoin-space-servers")
+    succeed("test ! -e /run/rbitcoin-space-servers/owned")
+    since = succeed("date +%s").strip()
+    succeed("systemctl start rbitcoin-space")
+    machine.wait_until_succeeds(
+        f"journalctl -u rbitcoin-space --since=@{since} --grep \"Waiting for rbitcoin's Esplora\""
+    )
+    machine.sleep(5)
+    machine.fail(f"curl -sS {base}/readyz")
+    succeed("systemctl start rbitcoin-space-servers")
+    machine.wait_until_succeeds("test -e /run/rbitcoin-space-servers/owned")
+    rbitcoin_space_wait_ready()
+    mine_and_follow()
+
 
 @test("trustedcoin")
 def test_trustedcoin():

@@ -26,20 +26,29 @@ set `nix-bitcoin.onionServices.rbitcoin-space.enable = true;` and find the addre
 
 Things to know:
 
-- **First sync.** The explorer serves nothing while rbitcoin syncs. rbitcoin opens its RPC
-  port only once it has caught up with the chain, and `rbitcoin-space` waits for that
-  before it starts (`systemctl status rbitcoin-space` shows it waiting). The explorer
-  then reads blocks through rbitcoin's Esplora server, which opens only once the address
-  index has reached the tip, several hours after the sync on mainnet. So on a fresh
-  mainnet node, the site is down for rbitcoin's whole sync plus the index build. The
-  explorer reports ready (`curl http://localhost:60847/readyz`) once rbitcoin's RPC
-  answers and its Electrum server is up (with `netns-isolation`, use the
-  `local_address` from `nodeinfo`).
+- **First sync.** The explorer serves nothing while rbitcoin syncs. On a fresh node rbitcoin
+  opens its RPC port at once, but its Esplora and Electrum servers only once the address
+  index has reached the tip, several hours after the sync on mainnet. The explorer reads
+  blocks, transactions and address histories from Esplora and stores the blocks, and
+  until rbitcoin listens there, any other local user could, and serve forged data on the
+  public site. So `rbitcoin-space` waits until rbitcoin's own process holds its RPC,
+  Esplora and Electrum ports before it starts (`systemctl status rbitcoin-space` shows it
+  waiting, and `rbitcoin-space-servers` watches the two servers). On a fresh mainnet node,
+  the site is down for rbitcoin's whole sync plus the index build, and after every
+  restart until rbitcoin has caught up and opened Esplora again. The explorer reports
+  ready (`curl http://localhost:60847/readyz`) once rbitcoin's RPC answers and its
+  Electrum server is up (with `netns-isolation`, use the `local_address` from
+  `nodeinfo`).
+- **Network isolation.** The wait above covers the explorer's start. Enable
+  [network namespace isolation](../configuration.md#network-namespace-isolation) when
+  other users have accounts on the host, as for [rbitcoin](rbitcoin.md): it also covers a
+  crash, where another user could take a port before systemd stops the explorer, and
+  rbitcoin's other clients.
 - **The RPC cookie.** The explorer reads rbitcoin's RPC cookie at every start, so it joins
   group `rbitcoinrpc`, and the cookie is an admin credential (see [rbitcoin](rbitcoin.md)).
   rbitcoin writes a new cookie on every start, so the explorer stops and starts with it:
   `systemctl restart rbitcoin` also restarts `rbitcoin-space`, stopping rbitcoin stops it,
-  and after a crash it comes back once rbitcoin's RPC port is open again.
+  and after a crash it comes back once rbitcoin holds its ports again.
 - **No authentication.** The explorer is a public website. It rate-limits each client, and
   `POST /api/tx` relays transactions to the node (turn it off with
   `services.rbitcoin-space.broadcast = false`). Behind a reverse proxy, set

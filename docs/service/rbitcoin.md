@@ -45,7 +45,8 @@ Things to know before enabling it:
   host.
 - **Esplora.** `services.rbitcoin.esplora.enable` serves the Esplora REST API
   on port 3002 (rbitcoin's own default, 3000, is RTL's). Like Electrum, it has
-  no authentication.
+  no authentication, and it opens only once the address index has reached the
+  tip.
 - **RPC.** With `services.rbitcoin.rpc.enable`, rbitcoin serves a Bitcoin Core
   compatible JSON-RPC subset over TCP. When rbitcoin opens the RPC port
   depends on its address index. On a fresh node, until the index is built
