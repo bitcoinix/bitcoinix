@@ -26,6 +26,8 @@
   - [Nodeinfo](service/nodeinfo.md)
   - [SSH](service/sshd.md)
   - [Backups](service/backups.md)
+  - [rbitcoin](service/rbitcoin.md)
+  - [rbitcoin.space](service/rbitcoin-space.md)
   - [electrs and Fulcrum](service/electrs.md)
   - [RTL](service/rtl.md)
   - [BTCPay Server](service/btcpayserver.md)

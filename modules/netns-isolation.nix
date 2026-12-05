@@ -33,7 +33,6 @@ let
       type = types.attrsOf (types.submodule {
         options = {
           id = mkOption {
-            # TODO: Assert uniqueness
             type = types.ints.between 11 255;
             description = ''
               id for the netns, used for the IP address host part and
@@ -126,6 +125,12 @@ let
     ) base (builtins.attrNames base);
 
   enabledServices = filterAttrs (n: _: isEnabled n) cfg.services;
+  # Ids that more than one enabled entry uses, mapped to the names of those
+  # entries. Only enabled entries get a namespace, and a node may have given
+  # its own entry an id that a disabled module entry also has.
+  # test/configuration.nix checks that the modules' own entries are unique.
+  duplicateIds = filterAttrs (_: names: length names > 1)
+    (groupBy (n: toString cfg.services.${n}.id) (attrNames enabledServices));
   isEnabled = x: config.services.${x}.enable;
 
   ip = "${pkgs.iproute2}/bin/ip";
@@ -237,6 +242,13 @@ in {
         # subnet clear of them.
         assertion = !(builtins.elem cfg.addressblock [ 169 170 ]);
         message = "`nix-bitcoin.netns-isolation.addressblock` must not be 169 or 170: the subnet 169.254.${toString cfg.addressblock}.0/24 would include a cloud metadata address, which services with `tor.enforce` are then allowed to reach. Choose a different address block.";
+      }
+      {
+        # Namespaces with the same id get the same address and interface names
+        assertion = duplicateIds == {};
+        message = "`nix-bitcoin.netns-isolation.services` entries must have unique ids. Shared ids: "
+          + concatStringsSep "; " (mapAttrsToList (id: names: "${id} (${concatStringsSep ", " names})") duplicateIds)
+          + ". Give each entry its own `id`.";
       }
       {
         # A module that sets this forwards for other networks, and nb-netns-forward
@@ -483,13 +495,16 @@ in {
         id = 31;
         connections = [ "bitcoind" ];
       };
+      rbitcoin = {
+        id = 35;
+      };
       mempool = {
         id = 32;
-        connections = [
-          "bitcoind"
-          "nginx"
-          config.services.mempool.electrumServer
-        ];
+        connections = [ "nginx" ] ++ (
+          if config.services.mempool.electrumServer == "rbitcoin"
+          then [ "rbitcoin" ]
+          else [ "bitcoind" config.services.mempool.electrumServer ]
+        );
       };
       orchard = {
         id = 37;
@@ -505,6 +520,10 @@ in {
       unbeholden-lnurl = {
         id = 34;
         connections = [ config.services.unbeholden-lnurl.backend "nginx" ];
+      };
+      rbitcoin-space = {
+        id = 38;
+        connections = [ "rbitcoin" ];
       };
       unbeholden-wallet = {
         id = 33;
@@ -541,6 +560,15 @@ in {
     services.btcpayserver.address = netns.btcpayserver.address;
 
     services.rtl.address = netns.rtl.address;
+
+    services.rbitcoin = {
+      address = netns.rbitcoin.address;
+      rpc.address = netns.rbitcoin.address;
+      electrum.address = netns.rbitcoin.address;
+      esplora.address = netns.rbitcoin.address;
+    };
+
+    services.rbitcoin-space.address = netns.rbitcoin-space.address;
 
     services.mempool.address = netns.mempool.address;
     services.mempool.frontend.address = netns.nginx.address;

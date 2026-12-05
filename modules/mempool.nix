@@ -10,7 +10,8 @@ let
         description = ''
           Enable Mempool, a fully featured Bitcoin visualizer, explorer, and API service.
 
-          Note: Mempool enables `txindex` in bitcoind (this is a requirement).
+          Note: With `electrumServer` set to `electrs` or `fulcrum`, Mempool
+          enables `txindex` in bitcoind (this is a requirement).
 
           This module has two components:
           - A backend service (systemd service `mempool`)
@@ -94,7 +95,7 @@ let
         description = "Mempool backend port.";
       };
       electrumServer = mkOption {
-        type = types.enum [ "electrs" "fulcrum" ];
+        type = types.enum [ "electrs" "fulcrum" "rbitcoin" ];
         default = "electrs";
         description = ''
           The Electrum server to use for fetching address information.
@@ -104,6 +105,17 @@ let
             Small database size, slow when querying new addresses.
           - fulcrum:
             Large database size, quickly serves arbitrary address queries.
+          - rbitcoin:
+            Use rbitcoin as the node (instead of bitcoind) and as the Electrum
+            server. Mempool reads rbitcoin's RPC cookie instead of a password.
+            Addresses with more than `services.rbitcoin.maxShCreates`
+            outputs cannot be shown.
+
+            WARNING: Mempool joins group `rbitcoinrpc` to read rbitcoin's
+            RPC cookie, which is an administrative credential. With bitcoind,
+            mempool only holds the `public` user, limited by an RPC whitelist.
+            rbitcoin has no such restricted credential, so a compromised
+            mempool backend can stop the node or invalidate blocks.
         '';
       };
       settings = mkOption {
@@ -171,7 +183,10 @@ let
   configFile = builtins.toFile "mempool-config" (builtins.toJSON cfg.settings);
   cacheDir = "/var/cache/mempool";
 
-  inherit (config.services) bitcoind;
+  inherit (config.services) bitcoind rbitcoin;
+
+  useRbitcoin = cfg.electrumServer == "rbitcoin";
+  cookiePublisher = "rbitcoin-rpc-cookie.service";
 
   # See the `services.nginx` definition further below below
   # on how to use these snippets.
@@ -252,20 +267,36 @@ in {
           See docs/configuration.md, "Secrets dir".
         '';
       }
+      # mempool labels its blocks with the deployment's network
+      { assertion = !useRbitcoin || rbitcoin.network == bitcoind.network;
+        message = ''
+          services.mempool with electrumServer = "rbitcoin" shows rbitcoin's chain as
+          services.bitcoind.network (${bitcoind.network}), but services.rbitcoin.network
+          is ${rbitcoin.network}. Unset services.rbitcoin.network, which defaults to
+          services.bitcoind.network.
+        '';
+      }
     ];
 
-    services.bitcoind.txindex = true;
-    # Its own user, see ./bitcoind-rpc-public-whitelist.nix
-    services.bitcoind.rpc.users.mempool = {
-      passwordHMACFromFile = true;
-      # An empty public whitelist disables whitelisting, so it stays empty here too.
-      # mempool's block indexer calls `gettxoutsetinfo` when bitcoind has
-      # `coinstatsindex` enabled.
-      rpcwhitelist = let public = bitcoind.rpc.users.public.rpcwhitelist; in
-        optionals (public != []) (public ++ [ "gettxoutsetinfo" ]);
+    services.bitcoind = mkIf (!useRbitcoin) {
+      txindex = true;
+      # Its own user, see ./bitcoind-rpc-public-whitelist.nix
+      rpc.users.mempool = {
+        passwordHMACFromFile = true;
+        # An empty public whitelist disables whitelisting, so it stays empty here too.
+        # mempool's block indexer calls `gettxoutsetinfo` when bitcoind has
+        # `coinstatsindex` enabled.
+        rpcwhitelist = let public = bitcoind.rpc.users.public.rpcwhitelist; in
+          optionals (public != []) (public ++ [ "gettxoutsetinfo" ]);
+      };
     };
     services.electrs.enable = mkIf (cfg.electrumServer == "electrs" ) true;
     services.fulcrum.enable = mkIf (cfg.electrumServer == "fulcrum" ) true;
+    services.rbitcoin = mkIf useRbitcoin {
+      enable = true;
+      rpc.enable = true;
+      electrum.enable = true;
+    };
     services.mysql = {
       enable = true;
       package = pkgs.mariadb;
@@ -302,7 +333,15 @@ in {
         STDOUT_LOG_MIN_PRIORITY = mkDefault "info";
         AUTOMATIC_POOLS_UPDATE = true;
       };
-      CORE_RPC = {
+      # rbitcoin regenerates its cookie on every start. Mempool re-reads the
+      # cookie after an HTTP 401 only when it reads it from `COOKIE_PATH`,
+      # so pass the path, not the contents.
+      CORE_RPC = if useRbitcoin then {
+        HOST = nbLib.address rbitcoin.rpc.address;
+        PORT = rbitcoin.rpc.port;
+        COOKIE = true;
+        COOKIE_PATH = rbitcoin.rpc.cookieFile;
+      } else {
         HOST = nbLib.address bitcoind.rpc.address;
         PORT = bitcoind.rpc.port;
         USERNAME = bitcoind.rpc.users.mempool.name;
@@ -310,7 +349,7 @@ in {
         PASSWORD = null;
       };
       ELECTRUM = let
-        server = config.services.${cfg.electrumServer};
+        server = if useRbitcoin then rbitcoin.electrum else config.services.${cfg.electrumServer};
       in {
         HOST = nbLib.address server.address;
         PORT = server.port;
@@ -334,26 +373,46 @@ in {
     };
 
     systemd.services.mempool = rec {
-      wantedBy = [ "multi-user.target" ];
+      # mempool reads rbitcoin's cookie once and keeps it, so it must not
+      # outlive the publication: BindsTo stops it when `rbitcoin-rpc-cookie`
+      # withdraws the cookie and exits, and WantedBy starts it again with
+      # that unit. Not After: the cookie comes only once rbitcoin holds its
+      # RPC port, after a restart once it has caught up, and a start job
+      # ordered after it would hold up multi-user.target and
+      # nixos-rebuild switch until then. The start script waits instead.
+      wantedBy = [ "multi-user.target" ] ++ optional useRbitcoin cookiePublisher;
+      bindsTo = optional useRbitcoin cookiePublisher;
       requires = [ "mysql.service" ];
       wants = [ "${cfg.electrumServer}.service" "nix-bitcoin-secrets.target" ];
       after = requires ++ wants;
       preStart = ''
         mkdir -p '${cacheDir}/cache'
-        # jq reads the password from the file itself. A sed program would carry
-        # the password in its argv, readable by every local user through
-        # /proc/<pid>/cmdline while it runs. jq also escapes it as JSON.
-        conf=$(${pkgs.jq}/bin/jq --rawfile pw '${secretsDir}/bitcoin-rpcpassword-mempool' \
-          '.CORE_RPC.PASSWORD = ($pw | sub("\n+$"; ""))' ${configFile})
-        # config.json holds mempool's RPC password. Replace it in one step with mode 600,
-        # also when an earlier version left a file with laxer permissions.
-        install -T -m 600 <(echo "$conf") '${cacheDir}/config.json'
+        ${if useRbitcoin then ''
+          # Cookie auth: the config holds no secret. Same mode as below.
+          install -T -m 600 ${configFile} '${cacheDir}/config.json'
+        '' else ''
+          # jq reads the password from the file itself. A sed program would carry
+          # the password in its argv, readable by every local user through
+          # /proc/<pid>/cmdline while it runs. jq also escapes it as JSON.
+          conf=$(${pkgs.jq}/bin/jq --rawfile pw '${secretsDir}/bitcoin-rpcpassword-mempool' \
+            '.CORE_RPC.PASSWORD = ($pw | sub("\n+$"; ""))' ${configFile})
+          # config.json holds mempool's RPC password. Replace it in one step with mode 600,
+          # also when an earlier version left a file with laxer permissions.
+          install -T -m 600 <(echo "$conf") '${cacheDir}/config.json'
+        ''}
       '';
       environment.MEMPOOL_CONFIG_FILE = "${cacheDir}/config.json";
       # Outside production mode, Express error pages show stack traces with /nix/store paths
       environment.NODE_ENV = "production";
       serviceConfig = nbLib.defaultHardening // {
-        ExecStart = "${cfg.package}/bin/mempool-backend";
+        ExecStart = if useRbitcoin then nbLib.script "mempool-start" ''
+          # The cookie exists only while rbitcoin holds its RPC port, see above
+          if [[ ! -e '${rbitcoin.rpc.cookieFile}' ]]; then
+            echo "Waiting for rbitcoin's RPC cookie at ${rbitcoin.rpc.cookieFile}"
+            until [[ -e '${rbitcoin.rpc.cookieFile}' ]]; do sleep 5; done
+          fi
+          exec ${cfg.package}/bin/mempool-backend
+        '' else "${cfg.package}/bin/mempool-backend";
         CacheDirectory = "mempool";
         CacheDirectoryMode = "770";
         # Show "mempool" instead of "node" in the journal
@@ -387,17 +446,19 @@ in {
     users.users.${cfg.user} = {
       isSystemUser = true;
       inherit (cfg) group;
+      # Read rbitcoin's RPC cookie
+      extraGroups = optional useRbitcoin "rbitcoinrpc";
     };
     users.groups.${cfg.group} = {};
 
-    nix-bitcoin.secrets = {
+    nix-bitcoin.secrets = mkIf (!useRbitcoin) {
       bitcoin-rpcpassword-mempool = {
         inherit (bitcoind) user;
         inherit (cfg) group;
       };
       bitcoin-HMAC-mempool.user = bitcoind.user;
     };
-    nix-bitcoin.generateSecretsCmds.mempool = ''
+    nix-bitcoin.generateSecretsCmds.mempool = mkIf (!useRbitcoin) ''
       makeBitcoinRPCPassword mempool
     '';
   };
