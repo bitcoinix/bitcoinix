@@ -26,12 +26,12 @@ let
         # a versioning notice prints.
         type = with nbLib.types; withNote
           "with an onion service, a host name may have leaked clnrest's admin rune, see the 0.2.2 upgrade notes"
-          ipAddressOrBracketedIPv6;
+          ipAddress;
         default = "127.0.0.1";
         description = "Address to listen for REST connections.";
       };
       port = mkOption {
-        type = types.port;
+        type = nbLib.types.nonZeroPort;
         default = 3010;
         description = "REST server port.";
       };
@@ -124,7 +124,7 @@ in
       # But when clnrest is running for the first time, certificates are generated
       # before the server starts, which can take a few seconds.
       ''
-        while ! { exec 3>/dev/tcp/${nbLib.address (removePrefix "[" (removeSuffix "]" cfg.address))}/${toString cfg.port}; } &>/dev/null; do
+        while ! { exec 3>/dev/tcp/${nbLib.address cfg.address}/${toString cfg.port}; } &>/dev/null; do
           sleep 0.1
         done
       ''

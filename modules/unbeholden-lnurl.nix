@@ -10,12 +10,12 @@ let
       description = "The local Lightning node that creates invoices and pays vouchers.";
     };
     address = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "HTTP server address.";
     };
     port = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 8081;
       description = "HTTP server port.";
     };
@@ -46,14 +46,28 @@ let
         freeformType = yaml.type;
         options = {
           trusted_proxies = mkOption {
-            type = with types; listOf str;
+            type = with nbLib.types; listOf ipAddressOrRange;
             default = [];
             description = "IP addresses or CIDRs of reverse proxies whose `X-Forwarded-*` headers are trusted.";
           };
           outbound_proxy = mkOption {
-            type = with types; nullOr str;
+            type = types.nullOr (nbLib.mkAddressType "lnurlSocks5Proxy" {
+              description = "SOCKS5 URL with optional credentials and a numeric IP address and port, like socks5://user:password@127.0.0.1:9050 or socks5://[::1]:9050";
+              check = url: isString url && hasPrefix "socks5://" url && (let
+                parts = splitString "@" (removePrefix "socks5://" url);
+                # RFC 3986 userinfo: percent-encode reserved characters such as
+                # @ and /. Keep SOCKS authentication and Tor stream isolation.
+                userinfo = "([a-zA-Z0-9._~!$&'()*+,;=:-]|%[0-9a-fA-F]{2})*";
+              in length parts <= 2
+                && (length parts == 1 || builtins.match userinfo (head parts) != null)
+                && nbLib.types.ipAddressWithPort.check (last parts));
+            });
             default = null;
-            description = "SOCKS5 proxy for notifications, webhooks, Nostr publishing and Lightning Address lookups.";
+            description = ''
+              SOCKS5 proxy for notifications, webhooks, Nostr publishing and Lightning
+              Address lookups. Optional URL credentials support authentication and
+              Tor stream isolation; percent-encode reserved characters in credentials.
+            '';
           };
           verify_key_file = mkOption {
             type = types.str;
@@ -108,7 +122,14 @@ let
             '';
           };
           payments.clients = mkOption {
-            type = with types; attrsOf (attrsOf yaml.type);
+            type = types.attrsOf (types.submodule {
+              freeformType = types.attrsOf yaml.type;
+              options.allowed_ips = mkOption {
+                type = types.listOf nbLib.types.ipAddressOrRange;
+                default = [];
+                description = "Numeric IP addresses or CIDR ranges allowed to use this payments client.";
+              };
+            });
             default = {};
             description = ''
               Payments API clients by name. Each client can pay from the node's Lightning
@@ -180,65 +201,39 @@ let
     (zipAttrsWith (_: length) (map (id: { ${id} = id; }) voucherIds)));
   generateWithdrawSecret = cfg.settings.withdraw_secret_file != null;
 
-  bareAddress = removePrefix "[" (removeSuffix "]" cfg.address);
   netnsIsolation = config.nix-bitcoin.netns-isolation;
   onion = config.nix-bitcoin.onionServices.unbeholden-lnurl.enable;
-  listenAddress = parsePrefix bareAddress;
-  # Tor connects to the onion target, a local address, from that same address,
-  # except within 127.0.0.0/8, where the source is 127.0.0.1 unless the target
-  # is assigned to an interface itself
-  torSources = if netnsIsolation.enable then [ netnsIsolation.bridgeIp ]
-    else if listenAddress != null && all (bit: bit == 0) listenAddress.bits then
-      [ (if listenAddress.v6 then "::1" else "127.0.0.1") ]
-    else if listenAddress != null && !listenAddress.v6 && take 8 listenAddress.bits == toBits 8 127 then
-      unique [ bareAddress "127.0.0.1" ]
-    else [ bareAddress ];
 
-  # An address or CIDR as the service parses `trusted_proxies` and `allowed_ips`
-  # with Go's netip: { v6; bits; length; }, or null if invalid
-  parsePrefix = text: let
+  # Match Go netip: a bare IPv4-mapped address is unmapped, but an explicit
+  # IPv6 prefix keeps its family, even when it contains a dotted IPv4 tail.
+  prefix = text: let
     parts = splitString "/" text;
+    bits = nbLib.ipAddressBits (head parts);
+    mapped = hasPrefix (substring 0 96 (nbLib.ipAddressBits "::ffff:0.0.0.0")) bits;
     bare = length parts == 1;
-    addr = parseAddress (head parts);
-    width = length addr.bits;
-    prefixLength = if bare then width
-      else if match "[0-9]+" (last parts) != null then toInt (last parts) else -1;
-    mapped = addr.v6 && take 96 addr.bits == genList (i: if i < 80 then 0 else 1) 96;
-  in if length parts > 2 || addr == null || prefixLength < 0 || prefixLength > width then null
-    else if bare && mapped then { v6 = false; bits = drop 96 addr.bits; length = 32; }
-    else addr // { length = prefixLength; };
-  parseAddress = text: let
-    ipv4 = match "([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})" text;
-    octets = map toInt ipv4;
-    groups = splitString ":" text;
-    # `lib.network` can't parse an embedded IPv4 address, such as ::ffff:127.0.0.1
-    embedded = parseAddress (last groups);
-    hexGroups = if hasInfix "." (last groups) then
-      if embedded == null || embedded.v6 then null
-      else init groups ++ map (bits: toHexString (foldl' (n: bit: 2 * n + bit) 0 bits))
-        [ (take 16 embedded.bits) (drop 16 embedded.bits) ]
-      else groups;
-    ipv6 = builtins.tryEval (network.ipv6.fromString (concatStringsSep ":" hexGroups)).address;
-  in if ipv4 != null then
-      if all (octet: octet <= 255) octets
-      then { v6 = false; bits = concatMap (toBits 8) octets; } else null
-    else if hasInfix ":" text && hexGroups != null && ipv6.success then
-      { v6 = true; bits = concatMap (group: toBits 16 (fromHexString group)) (splitString ":" ipv6.value); }
-    else null;
-  toBits = width: n: genList (i: mod (n / pow2 (width - 1 - i)) 2) width;
-  pow2 = n: foldl' (x: _: 2 * x) 1 (genList id n);
-  # Entries that can't be parsed here, such as zoned addresses, count as admitting Tor
-  admitsTor = filter (text: let prefix = parsePrefix text; in
-    prefix == null || any (torAddress: torAddress == null
-      || prefix.v6 == torAddress.v6
-        && take prefix.length prefix.bits == take prefix.length torAddress.bits)
-      (map parsePrefix torSources));
+    address = if bare && mapped then substring 96 32 bits else bits;
+  in {
+    width = stringLength address;
+    network = if bare then address else substring 0 (toInt (last parts)) address;
+  };
+
+  target = nbLib.address cfg.address;
+  targetIP = prefix target;
+  # On 127/8 Tor may connect from the assigned target itself or 127.0.0.1.
+  torSources = if netnsIsolation.enable then [ netnsIsolation.bridgeIp ]
+    else if targetIP.network == nbLib.ipAddressBits "0.0.0.0" then [ "127.0.0.1" ]
+    else if targetIP.width == 32 && hasPrefix (prefix "127.0.0.0/8").network targetIP.network
+      then unique [ target "127.0.0.1" ]
+    else [ target ];
+  sourceIPs = map prefix torSources;
+  admitsTor = filter (text: let range = prefix text; in
+    any (ip: range.width == ip.width && hasPrefix range.network ip.network) sourceIPs);
   exposedToOnion = paymentsClients && onion;
-  unrestrictedClients = attrNames (filterAttrs (_: client: client.allowed_ips or [] == [])
+  unrestrictedClients = attrNames (filterAttrs (_: client: client.allowed_ips == [])
     cfg.settings.payments.clients);
   torTrustedProxies = optionals exposedToOnion (admitsTor cfg.settings.trusted_proxies);
   torAllowedClients = optionalAttrs exposedToOnion (filterAttrs (_: entries: entries != [])
-    (mapAttrs (_: client: admitsTor (toList (client.allowed_ips or [])))
+    (mapAttrs (_: client: admitsTor client.allowed_ips)
       cfg.settings.payments.clients));
 
   runeFile = "${cfg.dataDir}/cln-rune";
@@ -251,8 +246,9 @@ let
     if isAttrs value then mapAttrs (_: removeNulls) (filterAttrs (_: v: v != null) value)
     else if isList value then map removeNulls value
     else value;
+  listen = nbLib.bindAddressWithPort cfg.address cfg.port;
   configFile = yaml.generate "unbeholden-lnurl.yaml" (removeNulls cfg.settings // {
-    listen = "${nbLib.bracketIPv6 bareAddress}:${toString cfg.port}";
+    inherit listen;
     state_dir = cfg.dataDir;
   } // (if isLnd then {
     lnd = {
@@ -378,7 +374,7 @@ in {
       assertion = torTrustedProxies == [];
       message = ''
         services.unbeholden-lnurl: `trusted_proxies` admits ${concatStringsSep " or " torSources}, where Tor connects from,
-        through ${concatStringsSep ", " torTrustedProxies}, or contains entries this check can't parse.
+        through ${concatStringsSep ", " torTrustedProxies}.
         An onion client could then send `X-Forwarded-For` with an allowed address and pass the payments
         clients' `allowed_ips`. Remove these entries, or disable nix-bitcoin.onionServices.unbeholden-lnurl.
       '';
@@ -386,16 +382,15 @@ in {
       assertion = torAllowedClients == {};
       message = ''
         services.unbeholden-lnurl: the `allowed_ips` of payments clients ${concatStringsSep ", " (attrNames torAllowedClients)}
-        admit ${concatStringsSep " or " torSources}, where Tor connects from, through ${concatStringsSep ", " (unique (concatLists (attrValues torAllowedClients)))},
-        or contain entries this check can't parse. Onion clients pass them. Remove these entries, or disable
-        nix-bitcoin.onionServices.unbeholden-lnurl.
+        admit ${concatStringsSep " or " torSources}, where Tor connects from, through ${concatStringsSep ", " (unique (concatLists (attrValues torAllowedClients)))}.
+        Onion clients pass these allowlists. Remove these entries, or disable nix-bitcoin.onionServices.unbeholden-lnurl.
       '';
     } ];
 
     warnings = optional (paymentsClients && !netnsIsolation.enable) ''
       services.unbeholden-lnurl: payments clients without nix-bitcoin.netns-isolation.
       While the service is down or connecting to its node, another local user can listen
-      on ${cfg.address}:${toString cfg.port}, receive the clients' tokens and pay from the node.
+      on ${listen}, receive the clients' tokens and pay from the node.
       Enable nix-bitcoin.netns-isolation.
     '' ++ optional (exposedToOnion && unrestrictedClients != []) ''
       services.unbeholden-lnurl: the onion service exposes the payments API at /payments.

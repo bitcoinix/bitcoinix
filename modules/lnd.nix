@@ -5,41 +5,43 @@ let
   options.services.lnd = {
     enable = mkEnableOption "Lightning Network daemon, a Lightning Network implementation in Go";
     address = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "Address to listen for peer connections";
     };
     port = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 9735;
       description = "Port to listen for peer connections";
     };
     rpcAddress = mkOption {
-      type = types.str;
+      # The type error may fire before NixOS prints the 0.2.1 migration notice,
+      # so carry the migration hint in the type note (same pattern as clnrest).
+      type = with nbLib.types; withNote
+        "empty values are not allowed; omit to use 127.0.0.1, or set :: (IPv6-only) or 0.0.0.0 (IPv4-only) and include it in certificate subject alternative names — see docs/upgrading/0.2.1.md#empty-lnd-rpc-host"
+        host;
       default = "127.0.0.1";
-      description = "Address to listen for RPC connections. Use a non-empty address without whitespace. IPv6 addresses may be given with or without brackets.";
+      description = "Address to listen for RPC connections. Use a numeric IP address or a host name without a port. IPv6 addresses may be given with or without brackets.";
     };
     rpcPort = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 10009;
       description = "Port to listen for gRPC connections.";
     };
     rpcEndpoint = mkOption {
-      type = types.str;
+      type = nbLib.types.hostWithPort;
       internal = true;
       readOnly = true;
       # Use the address in the TLS certificate, including wildcard addresses.
-      default = let
-        host = if hasInfix ":" rpcHost then "[${rpcHost}]" else rpcHost;
-      in "${host}:${toString cfg.rpcPort}";
+      default = nbLib.bindAddressWithPort cfg.rpcAddress cfg.rpcPort;
     };
     restAddress = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "Address to listen for REST connections.";
     };
     restPort = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 8080;
       description = "Port to listen for REST connections.";
     };
@@ -63,18 +65,20 @@ let
       description = "The network data directory.";
     };
     tor-socks = mkOption {
-      type = types.nullOr types.str;
+      type = with nbLib.types; nullOr ipAddressWithPort;
       default = if cfg.tor.proxy then config.nix-bitcoin.torClientAddressWithPort else null;
       description = "Socks proxy for connecting to Tor nodes";
     };
     certificate = {
       extraIPs = mkOption {
-        type = with types; listOf str;
+        type = with nbLib.types; listOf ipAddress;
         default = [];
         example = [ "60.100.0.1" ];
         description = ''
           Extra `subjectAltName` IPs added to the certificate.
           This works the same as lnd option {option}`tlsextraip`.
+          A numeric RPC listener address is included automatically.
+          Use {option}`services.lnd.certificate.extraDomains` for DNS names.
         '';
       };
       extraDomains = mkOption {
@@ -84,6 +88,7 @@ let
         description = ''
           Extra `subjectAltName` domain names added to the certificate.
           This works the same as lnd option {option}`tlsextradomain`.
+          An RPC listener host name is included automatically.
         '';
       };
     };
@@ -148,26 +153,6 @@ let
   };
 
   cfg = config.services.lnd;
-  rpcHost = let
-    # Go's INI reader trims Unicode White_Space. Nix's [:space:] only covers
-    # ASCII, so include the remaining code points when checking the address.
-    unicodeSpaces = builtins.fromJSON ''[
-      "\u0085", "\u00a0", "\u1680", "\u2000", "\u2001", "\u2002", "\u2003",
-      "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a",
-      "\u2028", "\u2029", "\u202f", "\u205f", "\u3000"
-    ]'';
-    checkedAddress = builtins.replaceStrings unicodeSpaces (map (_: " ") unicodeSpaces) cfg.rpcAddress;
-  in
-    if builtins.match "[^][[:space:]]+|[[][^][[:space:]]+[]]" checkedAddress != null then
-      removePrefix "[" (removeSuffix "]" cfg.rpcAddress)
-    else let
-      migration = import ./versioning/0.2.1/lnd-empty-rpc-address.nix { inherit config; };
-      draft = "docs/upgrading/0.2.1/lnd-empty-rpc-address.md";
-      guide = if builtins.pathExists (../. + "/${draft}") then draft
-        else "docs/upgrading/0.2.1.md#empty-lnd-rpc-host";
-    in throw ("Invalid services.lnd.rpcAddress ${builtins.toJSON cfg.rpcAddress}. " +
-      (if elem cfg.rpcAddress [ "" "[]" ] then migration.message + "See ${guide}."
-       else "Use a non-empty address without whitespace, either bare or enclosed in one pair of brackets."));
   nbLib = config.nix-bitcoin.lib;
   secretsDir = config.nix-bitcoin.secretsDir;
   runAsUser = config.nix-bitcoin.runAsUserCmd;
@@ -181,8 +166,7 @@ let
   # It reads the host up to the first colon, so it can't use an IPv6 address,
   # with or without brackets.
   zmqAddressPattern = "((tcp|unix|ipc)://)?[^:]*(:[0-9]*)?";
-  listenAddress = address: port: "${nbLib.bracketIPv6 address}:${toString port}";
-  restListeners = [ (listenAddress cfg.restAddress cfg.restPort) ]
+  restListeners = [ (nbLib.bindAddressWithPort cfg.restAddress cfg.restPort) ]
     ++ optional (cfg.restSocket != null) "unix://${cfg.restSocket}";
   configFile = pkgs.writeText "lnd.conf" ''
     datadir=${cfg.dataDir}
@@ -193,7 +177,7 @@ let
     logging.file.disable=1
     logging.console.no-timestamps=1
 
-    listen=${listenAddress cfg.address cfg.port}
+    listen=${nbLib.bindAddressWithPort cfg.address cfg.port}
     rpclisten=${cfg.rpcEndpoint}
     ${concatMapStringsSep "\n" (address: "restlisten=${address}") restListeners}
 
@@ -278,7 +262,12 @@ in {
       "d '${cfg.dataDir}' 0770 ${cfg.user} ${cfg.group} - -"
     ];
 
-    services.lnd.certificate.extraIPs = mkIf (rpcHost != "127.0.0.1") [ rpcHost ];
+    # The base certificate already contains localhost and 127.0.0.1.
+    services.lnd.certificate = {
+      extraIPs = mkIf (nbLib.isIPAddress cfg.rpcAddress && cfg.rpcAddress != "127.0.0.1") [ cfg.rpcAddress ];
+      extraDomains = let name = removeSuffix "." cfg.rpcAddress; in
+        mkIf (!nbLib.isIPAddress cfg.rpcAddress && name != "localhost") [ name ];
+    };
 
     systemd.services.lnd = {
       # `wantedBy` bitcoind: a deploy that changes the bitcoind unit stops and

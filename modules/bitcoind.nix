@@ -6,18 +6,21 @@ let
     services.bitcoind = {
       enable = mkEnableOption "Bitcoin daemon";
       address = mkOption {
-        type = types.str;
+        type = nbLib.types.host;
         default = "127.0.0.1";
-        description = "Address to listen for peer connections.";
+        description = ''
+          Numeric IP address to listen for peer connections. Host names are
+          supported as client destinations with the `bitcoind-remote.nix` preset.
+        '';
       };
       port = mkOption {
-        type = types.port;
+        type = nbLib.types.nonZeroPort;
         default = ports.p2p;
         defaultText = literalMD (describePorts "p2p");
         description = "Port to listen for peer connections.";
       };
       onionPort = mkOption {
-        type = types.nullOr types.port;
+        type = types.nullOr nbLib.types.nonZeroPort;
         # When the bitcoind onion service is enabled, add an onion-tagged socket
         # to distinguish local connections from Tor connections
         default = if (config.nix-bitcoin.onionServices.bitcoind.enable or false) then ports.onion else null;
@@ -44,7 +47,7 @@ let
         '';
       };
       whitelistedPort = mkOption {
-        type = types.port;
+        type = nbLib.types.nonZeroPort;
         default = 8335;
         description = "See `listenWhitelisted`.";
       };
@@ -77,14 +80,16 @@ let
       };
       rpc = {
         address = mkOption {
-          type = types.str;
+          type = nbLib.types.host;
           default = "127.0.0.1";
           description = ''
             Address to listen for JSON-RPC connections.
+            A local daemon requires a numeric IP address. With the
+            `bitcoind-remote.nix` preset, a host name is also supported.
           '';
         };
         port = mkOption {
-          type = types.port;
+          type = nbLib.types.nonZeroPort;
           default = ports.rpc;
           defaultText = literalMD (describePorts "rpc");
           description = "Port to listen for JSON-RPC connections.";
@@ -95,10 +100,10 @@ let
           description = "The number of threads to service RPC calls.";
         };
         allowip = mkOption {
-          type = types.listOf types.str;
+          type = types.listOf nbLib.types.ipAddressOrRange;
           default = [ "127.0.0.1" ];
           description = ''
-            Allow JSON-RPC connections from specified sources.
+            Allow JSON-RPC connections from these IPv4 or IPv6 addresses or CIDR ranges.
           '';
         };
         users = mkOption {
@@ -273,7 +278,7 @@ let
         };
         localSources = mkOption {
           internal = true;
-          type = types.listOf types.str;
+          type = types.listOf nbLib.types.ipAddressOrRange;
           default = [];
           description = ''
             `rpc.allowip` entries that are considered local for `rest.allowNonLocal`,
@@ -303,10 +308,21 @@ let
         '';
       };
       addnodes = mkOption {
-        type = types.listOf types.str;
+        type = with nbLib.types; listOf (oneOf [ host hostWithPort
+          (nbLib.mkAddressType "i2pPeerWithZeroPort" {
+            description = "I2P destination with port 0";
+            # Core recognizes 256-bit base32 destinations. The final character
+            # encodes one bit, followed by four zero padding bits.
+            check = value: isString value
+              && builtins.match "[a-z2-7]{51}[aq][.]b32[.]i2p:0" (toLower value) != null;
+          })
+        ]);
         default = [];
         example = [ "ecoc5q34tmbq54wl.onion" ];
-        description = "Add nodes to connect to and attempt to keep the connections open";
+        description = ''
+          Add nodes to connect to and attempt to keep the connections open.
+          For I2P destinations, omit the port or use an explicit `:0`.
+        '';
       };
       discover = mkOption {
         type = types.nullOr types.bool;
@@ -467,11 +483,11 @@ let
     # Connection options
     listen=${if (cfg.listen || cfg.listenWhitelisted) then "1" else "0"}
     ${optionalString cfg.listen
-      "bind=${cfg.address}:${toString cfg.port}"}
+      "bind=${nbLib.bindAddressWithPort cfg.address cfg.port}"}
     ${optionalString (cfg.listen && cfg.onionPort != null)
-      "bind=${cfg.address}:${toString cfg.onionPort}=onion"}
+      "bind=${nbLib.bindAddressWithPort cfg.address cfg.onionPort}=onion"}
     ${optionalString cfg.listenWhitelisted
-      "whitebind=${cfg.address}:${toString cfg.whitelistedPort}"}
+      "whitebind=${nbLib.bindAddressWithPort cfg.address cfg.whitelistedPort}"}
     ${optionalString (cfg.proxy != null) "proxy=${cfg.proxy}"}
     ${optionalString (cfg.i2p != false) "i2psam=${nbLib.addressWithPort i2pSAM.address i2pSAM.port}"}
     ${optionalString (cfg.i2p == "only-outgoing") "i2pacceptincoming=0"}
@@ -531,6 +547,14 @@ in {
         builtins.match "[[:space:]]*([^[:space:].=#]+[.])?(no)?(rpcallowip|includeconf)[[:space:]]*=.*" line != null
       ) (splitString "\n" cfg.extraConfig);
     in [
+      { assertion = !(cfg.listen || cfg.listenWhitelisted) || nbLib.isIPAddress cfg.address
+          || config.systemd.services.bitcoind.serviceConfig.Type != "notify";
+        message = "services.bitcoind.address must be a numeric IP address when a local bitcoind listens for peers. Host names are supported with the bitcoind-remote.nix preset.";
+      }
+      { assertion = nbLib.isIPAddress cfg.rpc.address
+          || config.systemd.services.bitcoind.serviceConfig.Type != "notify";
+        message = "services.bitcoind.rpc.address must be a numeric IP address for a local bitcoind RPC listener. Host names are supported with the bitcoind-remote.nix preset.";
+      }
       { assertion = !cfg.rest.enable || cfg.rest.allowNonLocal || nonLocalSources == [];
         message = ''
           The bitcoind REST interface is unauthenticated and would be reachable from

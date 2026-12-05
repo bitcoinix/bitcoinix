@@ -189,6 +189,9 @@ exposes RPC to every network the host is on. The public RPC whitelist limits
 which methods a caller may use, not who can connect. Scope `rpc.allowip` and
 the firewall rule to your LAN.
 
+Give each RPC source its own list entry, using an IPv4 or IPv6 address or CIDR
+range (for example `192.0.2.0/24`).
+
 If the REST interface is enabled (`services.bitcoind.rest.enable`), it is served
 on the RPC port without authentication. bitcoinix refuses to evaluate such a
 config when `rpc.allowip` contains non-local sources,

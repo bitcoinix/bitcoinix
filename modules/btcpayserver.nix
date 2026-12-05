@@ -11,7 +11,7 @@ let
         description = "Address to listen on.";
       };
       port = mkOption {
-        type = types.port;
+        type = nbLib.types.nonZeroPort;
         default = 23000;
         description = "Port to listen on.";
       };
@@ -78,12 +78,12 @@ let
         description = "The package providing nbxplorer binaries.";
       };
       address = mkOption {
-        type = types.str;
+        type = nbLib.types.ipAddress;
         default = "127.0.0.1";
         description = "Address to listen on.";
       };
       port = mkOption {
-        type = types.port;
+        type = nbLib.types.nonZeroPort;
         default = 24444;
         description = "Port to listen on.";
       };

@@ -1,7 +1,7 @@
 { config, options, pkgs, lib, ... }:
 
 with lib;
-{
+let nbLib = config.nix-bitcoin.lib; in {
   options = {
     nix-bitcoin = {
       pkgs = mkOption {
@@ -73,10 +73,10 @@ with lib;
       };
 
       torClientAddressWithPort = mkOption {
+        type = nbLib.types.ipAddressWithPort;
         internal = true;
         readOnly = true;
-        default = with config.services.tor.client.socksListenAddress;
-          "${addr}:${toString port}";
+        default = with nbLib.torClient; nbLib.bindAddressWithPort addr port;
         defaultText = "(See source)";
       };
 
@@ -85,9 +85,14 @@ with lib;
       torify = mkOption {
         internal = true;
         readOnly = true;
-        default = pkgs.writers.writeBashBin "torify" ''
+        # torsocks reuses the application's socket when connecting to Tor, so
+        # an IPv4 socket cannot connect to an IPv6 SOCKS listener. This also
+        # affects its DNS requests, even with TORSOCKS_ENABLE_IPV6=1.
+        default = if !nbLib.isIPv4 nbLib.torClient.addr then
+          throw "nix-bitcoin.torify (used by CLBOSS with Tor) requires an IPv4 SOCKS listener: set services.tor.client.socksListenAddress.addr to an IPv4 address such as 127.0.0.1. Native SOCKS clients can still use IPv6. See docs/upgrading/0.2.2.md."
+        else pkgs.writers.writeBashBin "torify" ''
           exec ${pkgs.tor}/bin/torify \
-            --address ${config.services.tor.client.socksListenAddress.addr} \
+            --address ${nbLib.torClient.addr} --port ${toString nbLib.torClient.port} \
             "$@"
         '';
         defaultText = "(See source)";

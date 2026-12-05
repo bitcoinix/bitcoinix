@@ -38,7 +38,7 @@ let
             '';
           };
           externalPort = mkOption {
-            type = types.nullOr types.port;
+            type = types.nullOr nbLib.types.nonZeroPort;
             default = null;
             description = "Override the external port of the onion service.";
           };

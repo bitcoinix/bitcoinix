@@ -9,6 +9,9 @@ let
     nix-bitcoin.secretsSetupMethod = "manual";
   };
   evaluate = module: (base.extendModules { modules = [ module ]; }).config;
+  customTorClient = evaluate {
+    services.tor.client.socksListenAddress = lib.mkForce { addr = "127.0.0.2"; port = 19150; };
+  };
   failedAssertions = config:
     map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
   versioningErrors = config: builtins.filter (message:
@@ -74,10 +77,26 @@ let
     nix-bitcoin.onionServices.lnd.enable = true;
     services.btcpayserver = { enable = true; lightningBackend = "lnd"; };
   };
+  # Services listening on and connecting over IPv6 (both bare and bracketed input)
+  ipv6Listeners = evaluate {
+    services.bitcoind = { enable = true; address = "::1"; rpc.address = "[::1]"; listen = true; };
+    services.clightning = { enable = true; address = "::1"; };
+    services.electrs = { enable = true; address = "::"; };
+    services.fulcrum = { enable = true; address = "::1"; port = 50002; };
+    services.mempool = { enable = true; address = "[::1]"; frontend.address = "::1"; };
+    services.unbeholden-lnurl = {
+      enable = true;
+      address = "::1";
+      backend = "clightning";
+      settings.addresses.test = { description = "Test"; min_sendable = 1000; max_sendable = 10000; };
+    };
+    services.backups.enable = true;
+  };
   # The generated file that a unit's script or command names. It keeps only the
   # file's own string context, so reading or using the file builds nothing else.
   storePathIn = suffix: text: let
-    path = lib.removePrefix "--conf=" (lib.findFirst (lib.hasSuffix suffix)
+    strip = s: lib.removePrefix "--conf=" (lib.removePrefix "'" (lib.removeSuffix "'" s));
+    path = strip (lib.findFirst (s: lib.hasSuffix suffix (strip s))
       (throw "No file ending in ${suffix}")
       (lib.concatMap (lib.splitString " ") (lib.splitString "\n" (builtins.unsafeDiscardStringContext text))));
   in builtins.appendContext path
@@ -649,63 +668,65 @@ let
     echo "address: $publicAddress"
   '';
 
-  # Values for `testAddressTypes`
-  addressTypes = import ../pkgs/address-types.nix lib;
-  ipv4Addresses = [ "127.0.0.1" "0.0.0.0" "255.255.255.255" "169.254.1.29" ];
-  ipv6Addresses = [
-    "::1" "::" "::ffff:127.0.0.1" "fe80::1" "2001:DB8::8:800:200C:417A" "1:2:3:4:5:6:7:8"
-    "1:2:3:4:5:6:1.2.3.4" "1::" "1:2:3:4:5:6:7::" "::2:3:4:5:6:7:8"
-  ];
-  bracketedIPv6Addresses = [ "[::1]" "[::]" "[::ffff:127.0.0.1]" ];
-  # systemd would skip a host name or zone ID and take a path or @name as a
-  # unix socket. clnrest would listen on ::1 for localhost, but Tor forwards to
-  # 127.0.0.1.
-  notIPAddresses = [
-    "localhost" "cafe" "fe80::1%lo" "/run/rtl/frontend.sock" "@rtl-ui" "" " 127.0.0.1" "127.0.0.1\n"
-    "1.2.3" "1.2.3.4.5" "256.0.0.1" "010.0.0.1" "::ffff:01.2.3.4" "1:2:3:4:5:6:7:1.2.3.4"
-    ":::" "1::2::3" "12345::" "g::1" "1:2:3:4:5:6:7" "1:2:3:4:5:6:7:8:9" "1:2:3:4:5:6:7:8::"
-    "[127.0.0.1]" "[::1" "::1]" "[[::1]]" "[]" "[fe80::1%lo]"
-  ];
-  # Evaluating an address option fails for a host name and works for an IP
-  # address, also with netns-isolation, which sets the address
-  addressOptionTests = lib.mapAttrs' (name: { path, module, netnsAddress }: let
-    address = extraModule: lib.getAttrFromPath path (evaluate { imports = [ module extraModule ]; });
-    evaluates = value: (builtins.tryEval (address (lib.setAttrByPath path value))).success;
+  # Every numeric listen-address option uses the unified `ipAddress` type:
+  # refuses host names and zone IDs, accepts IPv4 / bare IPv6 / bracketed IPv6
+  # (normalizing `[::1]` to `::1`), and works with netns-isolation.
+  addressOptionTests = let
+    listeners = {
+      "btcpayserver.address" = 24;
+      "cdk-mintd.address" = 36;
+      "clightning.address" = 13;
+      "clightning.plugins.clnrest.address" = 13;
+      "electrs.address" = 16;
+      "fulcrum.address" = 31;
+      "lnd.address" = 14;
+      "lnd.restAddress" = 14;
+      "mempool.address" = 32;
+      "mempool.frontend.address" = 21;
+      "nbxplorer.address" = 23;
+      "orchard.address" = 37;
+      "rtl.address" = 29;
+      "unbeholden-lnurl.address" = 34;
+      "unbeholden-wallet.address" = 33;
+    };
+    # One module evaluation per probe, shared by every listener.
+    probe = value: evaluate {
+      imports = lib.mapAttrsToList (name: _: {
+        services = lib.setAttrByPath (lib.splitString "." name) value;
+      }) listeners;
+    };
+    probes = map probe [ "localhost" "fe80::1%lo" "10.0.0.2" "fd00::2" "[::1]" ];
+    bracketedProbe = lib.last probes;
+    isolated = evaluate {
+      nix-bitcoin.netns-isolation.enable = true;
+      services = {
+        btcpayserver.enable = true;
+        cdk-mintd.enable = true;
+        clightning = { enable = true; plugins.clnrest.enable = true; };
+        electrs.enable = true;
+        fulcrum = { enable = true; port = 50002; };
+        lnd = { enable = true; port = 9736; };
+        mempool.enable = true;
+        orchard.enable = true;
+        rtl = { enable = true; nodes.lnd.enable = true; };
+        unbeholden-lnurl.enable = true;
+        unbeholden-wallet.enable = true;
+      };
+    };
+  in lib.mapAttrs' (name: octet: let
+    address = cfg: lib.getAttrFromPath (lib.splitString "." name) cfg.services;
   in lib.nameValuePair "testAddressOption-${name}" {
     expr = {
-      localhost = evaluates "localhost";
-      ipv4 = evaluates "10.0.0.2";
-      ipv6 = evaluates "fd00::2";
-      bracketed = evaluates "[::1]";
-      netns = address { nix-bitcoin.netns-isolation.enable = true; };
+      accepts = map (cfg: (builtins.tryEval (address cfg)).success) probes;
+      normalized = address bracketedProbe;
+      netns = address isolated;
     };
     expected = {
-      localhost = false; ipv4 = true; ipv6 = true;
-      bracketed = name == "clnrest";
-      netns = netnsAddress;
+      accepts = [ false false true true true ];
+      normalized = "::1";
+      netns = "169.254.1.${toString octet}";
     };
-  }) {
-    rtl = {
-      path = [ "services" "rtl" "address" ];
-      module.services.rtl = { enable = true; nodes.lnd.enable = true; };
-      netnsAddress = "169.254.1.29";
-    };
-    btcpayserver = {
-      path = [ "services" "btcpayserver" "address" ];
-      module.services.btcpayserver.enable = true;
-      netnsAddress = "169.254.1.24";
-    };
-    orchard = {
-      path = [ "services" "orchard" "address" ];
-      module.services.orchard.enable = true;
-      netnsAddress = "169.254.1.37";
-    };
-    clnrest = {
-      path = [ "services" "clightning" "plugins" "clnrest" "address" ];
-      module.services.clightning = { enable = true; plugins.clnrest.enable = true; };
-      netnsAddress = "169.254.1.13";
-    };
-  };
+  }) listeners;
 
   lnurlConfig = backend: module: evaluate {
     imports = [ module ];
@@ -914,9 +935,6 @@ let
         ipv6AnyZero = { address = "::0"; allowed = [ "::1" ]; trusted = [ "::1" ]; };
         ipv6AnyFull = { address = "0:0:0:0:0:0:0:0"; allowed = [ "::1" ]; trusted = [ "::1" ]; };
         ipv4Any = { address = "0.0.0.0"; allowed = [ "127.0.0.1" ]; };
-        zoned = { address = "::1"; allowed = [ "::1%lo" ]; trusted = [ "::1%lo" ]; };
-        zonedMapped = { netns = true; allowed = [ "::ffff:169.254.1.10%nb-br" ]; };
-        unparsed = { allowed = [ "localhost" ]; trusted = [ "127.0.0.1/33" ]; };
         loopbackOther = { address = "127.0.0.2"; allowed = [ "127.0.0.1" ]; trusted = [ "127.0.0.1" ]; };
         loopbackOtherSelf = { address = "127.0.0.2"; allowed = [ "127.0.0.2" ]; trusted = [ "127.0.0.3" ]; };
       };
@@ -937,12 +955,27 @@ let
         ipv6AnyZero = [ "`trusted_proxies`" "the `allowed_ips`" ];
         ipv6AnyFull = [ "`trusted_proxies`" "the `allowed_ips`" ];
         ipv4Any = [ "the `allowed_ips`" ];
-        zoned = [ "`trusted_proxies`" "the `allowed_ips`" ];
-        zonedMapped = [ "the `allowed_ips`" ];
-        unparsed = [ "`trusted_proxies`" "the `allowed_ips`" ];
         loopbackOther = [ "`trusted_proxies`" "the `allowed_ips`" ];
         loopbackOtherSelf = [ "the `allowed_ips`" ];
       };
+    };
+    # Host names, zone IDs and out-of-range CIDRs fail option typing even without an onion service.
+    testLnurlRejectsInvalidAllowlistEntries = let
+      evaluates = settings: (builtins.tryEval (builtins.deepSeq
+        (lnurlConfig "lnd" { services.unbeholden-lnurl.settings = settings; })
+          .services.unbeholden-lnurl.settings true)).success;
+      client = allowed_ips: { payments.clients.shop = { token_file = "/run/shop"; inherit allowed_ips; }; };
+    in {
+      expr = map evaluates [
+        { trusted_proxies = [ "::1%lo" ]; }
+        { trusted_proxies = [ "127.0.0.1/33" ]; }
+        (client [ "::1%lo" ])
+        (client [ "::ffff:169.254.1.10%nb-br" ])
+        (client [ "localhost" ])
+        { trusted_proxies = [ "192.0.2.0/24" "2001:db8::/64" ]; }
+        (client [ "192.0.2.10" "2001:db8::/64" ])
+      ];
+      expected = [ false false false false false true true ];
     };
     testLnurlRejectsDuplicateVoucherIds = let
       voucher = attrs: { domain = "example.com"; description = "Tip"; amount = 1000; } // attrs;
@@ -1007,13 +1040,15 @@ let
     };
   };
 
+  addressTypeTests = import ./address-types.nix { inherit lib base; };
+  addressMigrationTests = import ./address-migrations.nix { inherit lib base; };
   orchardTests = import ./orchard-configuration.nix { inherit lib evaluate failedAssertions; };
   cdkMintdTests = import ./cdk-mintd-configuration.nix { inherit lib evaluate failedAssertions; };
 
   tests = lib.mapAttrs' (name: case: lib.nameValuePair "testREST-${name}" {
     expr = restAllowed case.args;
     inherit (case) expected;
-  }) restCases // cdkMintdTests // orchardTests // lnurlTests // extraConfigTests // pluginsConfigTests // pluginMigrationTests
+  }) restCases // addressTypeTests // addressMigrationTests // cdkMintdTests // orchardTests // lnurlTests // extraConfigTests // pluginsConfigTests // pluginMigrationTests
      // addressOptionTests // {
     testLockedPackagesDefault = {
       expr = bitcoin.nix-bitcoin.useVersionLockedPkgs;
@@ -1437,74 +1472,189 @@ let
         }).services.lnd;
       in {
         inherit (lnd) rpcEndpoint;
-        inherit (lnd.certificate) extraIPs;
+        inherit (lnd.certificate) extraIPs extraDomains;
       };
     in {
-      expr = map endpoint [ "127.0.0.1" "::" "[::1]" "0.0.0.0" ];
+      expr = map endpoint [ "127.0.0.1" "::" "[::1]" "0.0.0.0" "lnd.example.com" "lnd.example.com." "localhost" "localhost." ];
       expected = [
-        { rpcEndpoint = "127.0.0.1:10010"; extraIPs = []; }
-        { rpcEndpoint = "[::]:10010"; extraIPs = [ "::" ]; }
-        { rpcEndpoint = "[::1]:10010"; extraIPs = [ "::1" ]; }
-        { rpcEndpoint = "0.0.0.0:10010"; extraIPs = [ "0.0.0.0" ]; }
+        { rpcEndpoint = "127.0.0.1:10010"; extraIPs = []; extraDomains = []; }
+        { rpcEndpoint = "[::]:10010"; extraIPs = [ "::" ]; extraDomains = []; }
+        { rpcEndpoint = "[::1]:10010"; extraIPs = [ "::1" ]; extraDomains = []; }
+        { rpcEndpoint = "0.0.0.0:10010"; extraIPs = [ "0.0.0.0" ]; extraDomains = []; }
+        { rpcEndpoint = "lnd.example.com:10010"; extraIPs = []; extraDomains = [ "lnd.example.com" ]; }
+        { rpcEndpoint = "lnd.example.com.:10010"; extraIPs = []; extraDomains = [ "lnd.example.com" ]; }
+        { rpcEndpoint = "localhost:10010"; extraIPs = []; extraDomains = []; }
+        { rpcEndpoint = "localhost.:10010"; extraIPs = []; extraDomains = []; }
       ];
     };
-    # The address types take numeric IP addresses only. Lists the misjudged values.
-    testAddressTypes = let
-      inherit (addressTypes) isIPv4 isIPv6 types;
-      misjudged = check: accepted: refused:
-        builtins.filter (value: !check value) accepted ++ builtins.filter check refused;
-      ipAddresses = ipv4Addresses ++ ipv6Addresses;
+    # Every service TCP port option rejects 0 and accepts 1..65535.
+    testPortOptionsRejectZero = let
+      portPaths = [
+        [ "services" "bitcoind" "port" ]
+        [ "services" "bitcoind" "onionPort" ]
+        [ "services" "bitcoind" "whitelistedPort" ]
+        [ "services" "bitcoind" "rpc" "port" ]
+        [ "services" "btcpayserver" "port" ]
+        [ "services" "nbxplorer" "port" ]
+        [ "services" "cdk-mintd" "port" ]
+        [ "services" "clightning" "port" ]
+        [ "services" "clightning" "plugins" "clnrest" "port" ]
+        [ "services" "clightning" "replication" "sshfs" "port" ]
+        [ "services" "electrs" "port" ]
+        [ "services" "electrs" "monitoringPort" ]
+        [ "services" "fulcrum" "port" ]
+        [ "services" "lnd" "port" ]
+        [ "services" "lnd" "rpcPort" ]
+        [ "services" "lnd" "restPort" ]
+        [ "services" "mempool" "port" ]
+        [ "services" "mempool" "frontend" "port" ]
+        [ "services" "orchard" "port" ]
+        [ "services" "orchard" "mintRpcPort" ]
+        [ "services" "rtl" "port" ]
+        [ "services" "unbeholden-lnurl" "port" ]
+        [ "services" "unbeholden-wallet" "port" ]
+        [ "nix-bitcoin" "onionServices" "bitcoind" "externalPort" ]
+      ];
+      probe = value: evaluate {
+        imports = map (path: lib.setAttrByPath path value) portPaths;
+      };
+      zero = probe 0;
+      one = probe 1;
+      accepted = cfg: path: (builtins.tryEval (lib.getAttrFromPath path cfg)).success;
     in {
       expr = {
-        isIPv4 = misjudged isIPv4 ipv4Addresses (ipv6Addresses ++ bracketedIPv6Addresses ++ notIPAddresses);
-        isIPv6 = misjudged isIPv6 ipv6Addresses (ipv4Addresses ++ bracketedIPv6Addresses ++ notIPAddresses);
-        ipAddress = misjudged types.ipAddress.check ipAddresses (bracketedIPv6Addresses ++ notIPAddresses);
-        ipAddressOrBracketedIPv6 = misjudged types.ipAddressOrBracketedIPv6.check
-          (ipAddresses ++ bracketedIPv6Addresses) notIPAddresses;
-        nonString = map types.ipAddress.check [ 2130706433 null ];
+        rejectsZero = builtins.filter (accepted zero) portPaths;
+        acceptsOne = builtins.filter (path: !(accepted one path)) portPaths;
       };
-      expected = {
-        isIPv4 = []; isIPv6 = []; ipAddress = []; ipAddressOrBracketedIPv6 = [];
-        nonString = [ false false ];
-      };
+      expected = { rejectsZero = []; acceptsOne = []; };
     };
-    # `mergeTypes` merges address types of the same name, as for an option
-    # declared twice, and keeps every note in either order
-    testAddressTypesMerge = let
-      inherit (addressTypes.types) ipAddress ipAddressOrBracketedIPv6 withNote;
-      clnrest = base.options.services.clightning.plugins.clnrest.address.type;
-      merged = a: b: (lib.types.mergeTypes a b).description;
-      noteA = withNote "a" ipAddressOrBracketedIPv6;
-      noteB = withNote "b" ipAddressOrBracketedIPv6;
-      # Chained notes, out of order and repeated
-      chained = withNote "a" (withNote "b" (withNote "a" ipAddressOrBracketedIPv6));
-      twoNotes = "${ipAddressOrBracketedIPv6.description} (a) (b)";
+    testTorClient = let
+      evalTor = listen: let
+        cfg = evaluate {
+          services.tor.client.socksListenAddress = lib.mkForce listen;
+          services.mempool = { enable = true; tor.proxy = true; };
+        };
+        res = {
+          endpoint = cfg.nix-bitcoin.torClientAddressWithPort;
+          mempoolHost = cfg.services.mempool.settings.SOCKS5PROXY.HOST;
+          mempoolPort = cfg.services.mempool.settings.SOCKS5PROXY.PORT;
+          torify = (builtins.tryEval (builtins.deepSeq cfg.nix-bitcoin.torify.content true)).success;
+        };
+      in builtins.tryEval (builtins.deepSeq res res);
     in {
       expr = {
-        self = map (type: merged type type == type.description) [ ipAddress ipAddressOrBracketedIPv6 clnrest ];
-        clnrestNote = lib.hasSuffix "admin rune, see the 0.2.2 upgrade notes)" clnrest.description;
-        baseAndNoted = merged ipAddressOrBracketedIPv6 noteA;
-        notedAndBase = merged noteA ipAddressOrBracketedIPv6;
-        twoNotes = merged noteA noteB;
-        twoNotesSwapped = merged noteB noteA;
-        chained = [ chained.description (merged chained chained) ];
-        otherName = (lib.types.mergeTypes ipAddress ipAddressOrBracketedIPv6)._type;
+        ipv4 = (evalTor { addr = "127.0.0.2"; port = 9150; }).value;
+        intPort = (evalTor 9150).value;
+        ipv6 = (evalTor { addr = "[::1]"; port = 9150; }).value;
+        ipv6Any = (evalTor { addr = "[::]"; port = 9150; }).value;
+        rejected = map (listen: (evalTor listen).success) [
+          { addr = "::1"; port = 9050; }
+          { addr = "localhost"; port = 9050; }
+          { addr = "[127.0.0.1]"; port = 9050; }
+          { addr = "127.0.0.1"; port = 0; }
+          { unix = "/run/tor/socks"; }
+        ];
       };
       expected = {
-        self = [ true true true ];
-        clnrestNote = true;
-        baseAndNoted = noteA.description;
-        notedAndBase = noteA.description;
-        inherit twoNotes;
-        twoNotesSwapped = twoNotes;
-        chained = [ twoNotes twoNotes ];
-        otherName = "merge-error";
+        ipv4 = { endpoint = "127.0.0.2:9150"; mempoolHost = "127.0.0.2"; mempoolPort = 9150; torify = true; };
+        intPort = { endpoint = "127.0.0.1:9150"; mempoolHost = "127.0.0.1"; mempoolPort = 9150; torify = true; };
+        ipv6 = { endpoint = "[::1]:9150"; mempoolHost = "::1"; mempoolPort = 9150; torify = false; };
+        ipv6Any = { endpoint = "[::1]:9150"; mempoolHost = "::1"; mempoolPort = 9150; torify = false; };
+        rejected = [ false false false false false ];
       };
     };
-    # `nix-bitcoin.lib.types` extends `lib.types` for code under `with nbLib;`
-    testLibTypes = {
-      expr = with lib; with base.config.nix-bitcoin.lib; [ types.port.name types.ipAddress.name ];
-      expected = [ lib.types.port.name "ipAddress" ];
+    testBitcoindNetworkOptions = let
+      evalField = path: value: (builtins.tryEval (builtins.deepSeq
+        (lib.getAttrFromPath path (evaluate (lib.setAttrByPath path value))) true)).success;
+      allowip = evalField [ "services" "bitcoind" "rpc" "allowip" ];
+      addnodes = evalField [ "services" "bitcoind" "addnodes" ];
+      proxy = evalField [ "services" "bitcoind" "proxy" ];
+    in {
+      expr = {
+        allowip = map allowip [
+          [ "127.0.0.1" "192.0.2.0/24" "::1" "2001:db8::/64" ]
+          [ "localhost" ]
+          [ "192.0.2.0/255.255.255.0" ]
+          [ "192.0.2.1 192.0.2.2" ]
+        ];
+        addnodes = map addnodes [
+          [ "127.0.0.1" "127.0.0.1:8333" "::1" "[::1]" "[::1]:8333" "ecoc5q34tmbq54wl.onion" "node.example:8333" ]
+          [ "1:2:3:4:5:6:7:8:8333" ]
+          [ "bad host" ]
+          [ "node.example:0" ]
+        ];
+        # bitcoind.proxy keeps upstream syntax support (e.g. unix sockets and =network)
+        proxy = map proxy [ null "127.0.0.1:9050" "[::1]:9050" "unix:/run/tor/socks=onion" ];
+      };
+      expected = {
+        allowip = [ true false false false ];
+        addnodes = [ true false false false ];
+        proxy = [ true true true true ];
+      };
+    };
+    testBitcoindI2PPeers = let
+      hash = lib.concatStrings (lib.replicate 51 "a");
+      peer = "${hash}q.b32.i2p";
+      values = [ peer "${peer}:0" "${lib.toUpper peer}:0" "${peer}:8333"
+        "${hash}b.b32.i2p:0" "${hash}.b32.i2p:0" "${hash}qq.b32.i2p:0"
+        "${hash}0.b32.i2p:0" "node.i2p:0" "node.example:0" "127.0.0.1:0" "[::1]:0" ];
+      accepts = value: (builtins.tryEval (builtins.deepSeq
+        (evaluate { services.bitcoind.addnodes = [ value ]; }).services.bitcoind.addnodes true)).success;
+    in {
+      expr = map accepts values;
+      expected = [ true true true true false false false false false false false false ];
+    };
+    testUnbeholdenWalletNetworkOptions = let
+      evalField = field: value: (builtins.tryEval (builtins.deepSeq
+        (evaluate { services.unbeholden-wallet.${field} = value; }).services.unbeholden-wallet.${field}
+        true)).success;
+    in {
+      expr = {
+        allowedHosts = map (evalField "allowedHosts") [
+          [ "wallet.example.com" "localhost" ]
+          [ "wallet.example.com:8443" ]
+          [ "127.0.0.1" ]
+        ];
+        allowedClients = map (evalField "allowedClients") [
+          [ "192.0.2.10" "192.0.2.0/24" "2001:db8::/64" "any" "localhost" "link-local" "multicast" ]
+          [ "192.0.2.1 192.0.2.2" ]
+          [ "proxy.example.com" ]
+        ];
+      };
+      expected = {
+        allowedHosts = [ true false false ];
+        allowedClients = [ true false false ];
+      };
+    };
+    testIpv6Listeners = let
+      cfg = ipv6Listeners;
+      readStore = suffix: text: builtins.readFile (storePathIn suffix text);
+      electrsExec = cfg.systemd.services.electrs.serviceConfig.ExecStart.text;
+    in {
+      expr = {
+        bitcoind = lib.hasInfix "bind=[::1]:8333\n" (readStore "-bitcoin.conf" cfg.systemd.services.bitcoind.preStart)
+          && lib.hasInfix "rpcbind=::1\n" (readStore "-bitcoin.conf" cfg.systemd.services.bitcoind.preStart)
+          && lib.hasInfix "rpcconnect=::1\n" (readStore "-bitcoin.conf" cfg.systemd.services.bitcoind.preStart);
+        electrs = lib.hasInfix ''"--electrum-rpc-addr=[::]:50001"'' electrsExec
+          && lib.hasInfix ''"--monitoring-addr=[::]:4224"'' electrsExec
+          && lib.hasInfix ''"--daemon-rpc-addr=[::1]:8332"'' electrsExec;
+        fulcrum = lib.hasInfix "tcp = [::1]:50002\n" (readStore "-fulcrum.conf" cfg.systemd.services.fulcrum.preStart);
+        mempoolFrontend = (lib.head cfg.services.nginx.virtualHosts.mempool.listen).addr;
+        mempoolBackendHost = cfg.services.mempool.settings.CORE_RPC.HOST;
+        mempoolBackendElectrum = cfg.services.mempool.settings.ELECTRUM.HOST;
+        mempoolBackendListen = cfg.services.mempool.address;
+        backupsAllow = cfg.systemd.services.bitcoind-wallet-backup.serviceConfig.IPAddressAllow;
+      };
+      expected = {
+        bitcoind = true;
+        electrs = true;
+        fulcrum = true;
+        mempoolFrontend = "[::1]";
+        mempoolBackendHost = "::1";
+        mempoolBackendElectrum = "::1";
+        mempoolBackendListen = "::1";
+        backupsAllow = [ "localhost" "::1" ];
+      };
     };
     testIpv6Endpoints = let
       # clnrest needs the host in brackets, bash's /dev/tcp needs it without,
@@ -1543,9 +1693,9 @@ let
     };
     testAddressWithPort = {
       expr = map (address: base.config.nix-bitcoin.lib.addressWithPort address 3010)
-        [ "::1" "127.0.0.1" "::" "0.0.0.0" "[::1]" "[::]" "fe80::1%eth0" ];
+        [ "::1" "127.0.0.1" "::" "0.0.0.0" "[::1]" "[::]" "0:0::0.0.0.0" "fe80::1%eth0" ];
       expected = [
-        "[::1]:3010" "127.0.0.1:3010" "[::1]:3010" "127.0.0.1:3010" "[::1]:3010" "[::1]:3010" "[fe80::1%eth0]:3010"
+        "[::1]:3010" "127.0.0.1:3010" "[::1]:3010" "127.0.0.1:3010" "[::1]:3010" "[::1]:3010" "[::1]:3010" "[fe80::1%eth0]:3010"
       ];
     };
     testLndRejectsMalformedRpcAddress = {
@@ -1671,6 +1821,28 @@ let
           nix-bitcoin.netns-isolation.enable = true;
         }));
       expected = [ true ];
+    };
+    testBitcoindListenerHosts = let
+      check = remote: settings: failedAssertions (evaluate {
+        imports = lib.optional remote ../modules/presets/bitcoind-remote.nix;
+        services.bitcoind = { enable = true; } // settings;
+      });
+      peerError = "services.bitcoind.address must be a numeric IP address when a local bitcoind listens for peers. Host names are supported with the bitcoind-remote.nix preset.";
+      rpcError = "services.bitcoind.rpc.address must be a numeric IP address for a local bitcoind RPC listener. Host names are supported with the bitcoind-remote.nix preset.";
+    in {
+      expr = {
+        peer = check false { listen = true; address = "localhost"; };
+        whitebind = check false { listenWhitelisted = true; address = "localhost"; };
+        rpc = check false { rpc.address = "localhost"; };
+        unusedPeer = check false { address = "localhost"; };
+        numeric = map (address: check false { listen = true; inherit address; rpc.address = address; })
+          [ "127.0.0.1" "::1" "[::1]" ];
+        remote = check true { listen = true; address = "peer.example"; rpc.address = "rpc.example"; };
+      };
+      expected = {
+        peer = [ peerError ]; whitebind = [ peerError ]; rpc = [ rpcError ];
+        unusedPeer = []; numeric = [ [] [] [] ]; remote = [];
+      };
     };
     testBitcoindRemoteRejectsNetns = {
       expr = map (module: failedAssertions (evaluate {
@@ -2594,8 +2766,8 @@ let
       listen = module: lib.concatMap (socket: socket.listenStreams)
         (lib.attrValues (sockets module));
       unset = module: (rtl module).systemd.services.rtl.serviceConfig.UnsetEnvironment or null;
-      portRejected = port: module: lib.any (lib.hasInfix "`services.rtl.port` must not be 0")
-        (failedAssertions (rtl { imports = [ module ]; services.rtl.port = port; }));
+      portRejected = port: module:
+        !(builtins.tryEval (rtl { imports = [ module ]; services.rtl.port = port; }).services.rtl.port).success;
       notice = hasNotice "systemd holds `services.rtl.address`";
       rtlOnly = { services.rtl = { enable = true; nodes.lnd.enable = true; }; };
     in {
@@ -2611,7 +2783,7 @@ let
         # They would move RTL off its unix socket, also from an `EnvironmentFile`
         unset = unset {};
         unsetNetns = unset { nix-bitcoin.netns-isolation.enable = true; };
-        # systemd can't listen on port 0. In its namespace, RTL takes 0 as 3000.
+        # `nonZeroPort` rejects port 0 with or without netns-isolation.
         portZero = portRejected 0 {};
         portOne = portRejected 1 {};
         portZeroNetns = portRejected 0 { nix-bitcoin.netns-isolation.enable = true; };
@@ -2628,7 +2800,7 @@ let
         unsetNetns = null;
         portZero = true;
         portOne = false;
-        portZeroNetns = false;
+        portZeroNetns = true;
         notice = true;
         noticeNetns = false;
       };
@@ -3311,6 +3483,9 @@ else
   pkgs.runCommand "nix-bitcoin-configuration-tests" {
     passthru.testCount = builtins.length (builtins.attrNames tests);
   } ''
+    ${pkgs.python3}/bin/python ${./torify-test.py} \
+      ${customTorClient.nix-bitcoin.torify}/bin/torify ${pkgs.curl}/bin/curl
+
     mkdir secrets run
     echo secret > secrets/bitcoin-rpcpassword-privileged
     sed -e "s|@secretsDir@|$PWD/secrets|g; s|/run/bitcoind/|$PWD/run/|g" ${remotePresetPreStart} > prestart.sh
@@ -3404,6 +3579,13 @@ else
     grep -qxF 'bitcoind.rpchost=[::1]:8332' "$lndConf"
     grep -qxF 'listen=[::]:9735' "$lndConf"
     grep -qxF 'restlisten=[::]:8080' "$lndConf"
+
+    # Bare IPv6 listeners are bracketed in generated service configs
+    clnConf=${storePathIn "-config" ipv6Listeners.systemd.services.clightning.preStart}
+    grep -qxF 'bind-addr=[::1]:9735' "$clnConf"
+    grep -qxF 'bitcoin-rpcconnect=::1' "$clnConf"
+    lnurlConf=${storePathIn "-unbeholden-lnurl.yaml" ipv6Listeners.systemd.services.unbeholden-lnurl.serviceConfig.ExecStart}
+    grep -qE '^listen: .*\[::1\]:8081' "$lnurlConf"
 
     echo '${toString (builtins.length (builtins.attrNames tests))} configuration tests passed' > "$out"
   ''

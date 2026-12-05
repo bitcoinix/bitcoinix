@@ -26,7 +26,7 @@ for address in "" "[]"; do
         echo "Expected LND to reject the empty RPC host '$address'." >&2
         exit 1
     fi
-    for expected in "Invalid services.lnd.rpcAddress \"$address\"" '127.0.0.1' '::' '0.0.0.0' \
+    for expected in 'services.lnd.rpcAddress' "\"$address\"" '127.0.0.1' '::' '0.0.0.0' \
                     'IPv6-only' 'IPv4-only' 'subject alternative names' "$guide"; do
         if [[ $output != *"$expected"* ]]; then
             echo "Missing '$expected' in the LND evaluation error:" >&2

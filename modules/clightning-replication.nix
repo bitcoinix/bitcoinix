@@ -46,7 +46,7 @@ let
         '';
       };
       port = mkOption {
-        type = types.port;
+        type = config.nix-bitcoin.lib.types.nonZeroPort;
         default = 22;
         description = "SSH port of the remote server.";
       };

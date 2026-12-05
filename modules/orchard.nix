@@ -10,7 +10,7 @@ let
       description = "HTTP listen address. Use an SSH tunnel, onion service or HTTPS reverse proxy for remote access.";
     };
     port = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 3321;
       description = "HTTP listen port.";
     };
@@ -31,7 +31,7 @@ let
       '';
     };
     mintRpcPort = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 8086;
       description = ''
         CDK management RPC port. The module enables mutual TLS and binds it to
@@ -70,9 +70,7 @@ let
   socketPath = "/run/orchard/orchard.sock";
   rpcAddress = if netns.enable then netns.netns.cdk-mintd.address else "127.0.0.1";
   rpcTlsDir = "/run/orchard-rpc-tls";
-  mintHost = let
-    address = nbLib.address (removeSuffix "]" (removePrefix "[" mint.address));
-  in if hasInfix ":" address then "[${address}]" else address;
+  mintHost = nbLib.connectAddress mint.address;
   defaultSetupKey = cfg.setupKeyFile == "${secretsDir}/orchard-setup-key";
   extraMintLoopback = optional (mintHost != "127.0.0.1"
     && builtins.match "127\\.[0-9]+\\.[0-9]+\\.[0-9]+" mintHost != null) "${mintHost}/32";
@@ -121,9 +119,6 @@ in {
       { assertion = orchardPath != "/" && orchardPath != mintPath
           && !hasPrefix "${orchardPath}/" mintPath && !hasPrefix "${mintPath}/" orchardPath;
         message = "orchard and cdk-mintd data directories must not overlap.";
-      }
-      { assertion = cfg.port != 0 && cfg.mintRpcPort != 0;
-        message = "orchard ports must not be zero.";
       }
     ];
 

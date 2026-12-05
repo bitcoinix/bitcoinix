@@ -192,11 +192,10 @@ in {
     expr = map (module: failedAssertions (orchard module) != []) [
       { services.orchard.setupKeyFile = "relative"; }
       { services.orchard.user = "cdk-mintd"; }
-      { services.orchard.mintRpcPort = 0; }
       { services.orchard.group = "cdk-mintd"; }
       { services.orchard.dataDir = "/var/lib/cdk-mintd/web"; }
       { services.orchard.dataDir = "/var/lib"; }
     ];
-    expected = [ true true true true true true ];
+    expected = [ true true true true true ];
   };
 }

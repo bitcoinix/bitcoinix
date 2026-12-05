@@ -107,6 +107,7 @@
             inherit pkgs;
             nixBitcoinModule = self.nixosModules.default;
           };
+          address-parsers = import ./test/address-parsers.nix { inherit pkgs; };
           test-runner = pkgs.runCommand "nix-bitcoin-test-runner" {
             nativeBuildInputs = [ pkgs.python3 ];
           } ''
