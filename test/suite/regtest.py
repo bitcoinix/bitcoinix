@@ -37,6 +37,17 @@ def test_regtest():
         machine.wait_until_succeeds(current_run_log_has_string("fulcrum", "listening for connections"))
         assert_full_match(get_block_height(ip('fulcrum'), 50002), f"{num_blocks}\n")
 
+    if enabled("rbitcoin"):
+        # rbitcoin syncs bitcoind's chain (its only peer) and agrees on the tip
+        machine.wait_until_succeeds(
+            f"[[ $(runuser -u operator -- rbitcoin-cli getblockcount) == {num_blocks} ]]"
+        )
+        best = succeed("runuser -u operator -- rbitcoin-cli getbestblockhash").strip().strip('"')
+        assert best == succeed("bitcoin-cli getbestblockhash").strip(), best
+        if test_data["rbitcoin"]["electrum"]:
+            wait_for_open_port(ip("rbitcoin"), 50003)
+            assert_full_match(get_block_height(ip('rbitcoin'), 50003), f"{num_blocks}\n")
+
     if enabled("clightning"):
         machine.wait_until_succeeds(
             f"[[ $(runuser -u operator -- lightning-cli getinfo | jq -M .blockheight) == {num_blocks} ]]"
@@ -67,6 +78,85 @@ def test_regtest():
         assert_full_match(
             f"curl -fsS http://{ip('nginx')}:60845/api/block-height/0", genesis
         )
+
+
+# Impure: mines a block. Runs after `regtest`, which checks the block count.
+@test("rbitcoin-mempool")
+def test_rbitcoin_mempool():
+    api = f"http://{ip('nginx')}:60845/api/v1"
+    num_blocks = test_data["num_blocks"]
+
+    # mempool authenticates with rbitcoin's cookie, so it gets no bitcoind RPC user
+    succeed("! test -e /secrets/bitcoin-rpcpassword-mempool")
+
+    # Address data comes from rbitcoin's Electrum server, not its RPC.
+    # Query by scripthash: mempool decodes addresses as mainnet, so a regtest
+    # address would fail before reaching Electrum.
+    script = succeed(
+        "bitcoin-cli getblock $(bitcoin-cli getblockhash 1) 2"
+        " | jq -r '.tx[0].vout[0].scriptPubKey.hex'"
+    ).strip()
+    scripthash = succeed(
+        f"printf \"$(echo {script} | sed 's/../\\\\x&/g')\" | sha256sum | cut -d' ' -f1"
+    ).strip()
+    machine.wait_until_succeeds(
+        f"[[ $(curl -fsS {api}/scripthash/{scripthash} | jq .chain_stats.tx_count) -ge 1 ]]"
+    )
+
+    # mempool keeps the cookie it has read, so it must stop once the publisher
+    # withdraws it, or it would send it to whoever listens on the port next.
+    # Close rbitcoin's RPC listener while its process keeps running, as an
+    # accept error or a shutdown that is still flushing leaves it.
+    ns = "ip netns exec nb-rbitcoin " if "netns-isolation" in enabled_tests else ""
+    since = succeed("date +%s").strip()
+    succeed(f"{ns}ss -K -tl 'sport = :18453'")
+    machine.wait_until_succeeds(f"journalctl -u mempool --since=@{since} --grep '^Stopped mempool'")
+    succeed("test ! -e /run/rbitcoin-rpc/rpc.cookie", "systemctl is-active rbitcoin")
+
+    def mempool_waits():
+        # mempool runs its start script, which waits for the cookie, and not
+        # its backend, so it sends RPC nowhere
+        machine.wait_until_succeeds(
+            f"journalctl -u mempool --since=@{since} --grep \"Waiting for rbitcoin's RPC cookie\""
+        )
+        succeed(
+            "systemctl is-active mempool",
+            "readlink /proc/$(systemctl show -P MainPID mempool)/exe | grep -q '/bin/bash$'",
+            "test ! -e /run/rbitcoin-rpc/rpc.cookie",
+        )
+
+    # The publisher restarts and waits for the port. It wants mempool, which
+    # starts again and waits in its start script
+    mempool_waits()
+    # BindsTo stops mempool only when the publisher exits, not while it waits
+    waiting = succeed("date +%s").strip()
+    machine.sleep(15)
+    mempool_waits()
+    machine.fail(f"journalctl -u mempool --since=@{waiting} --grep '^Stopped mempool'")
+
+    # Nothing on the boot path waits for the cookie, which after a restart
+    # comes only once rbitcoin has caught up: multi-user.target and mempool
+    # start at once
+    succeed(
+        "systemctl stop mempool",
+        "timeout 30 systemctl start mempool",
+        "systemctl stop mempool",
+        "timeout 30 systemctl start multi-user.target",
+        "systemctl is-active multi-user.target",
+    )
+    mempool_waits()
+
+    # rbitcoin opens a closed listener again only when it restarts. It writes
+    # a new RPC cookie on every start, and mempool, started again by the
+    # publisher, must keep following the chain with it.
+    succeed("systemctl restart rbitcoin")
+    succeed(
+        "bitcoin-cli -rpcwallet=test generatetoaddress 1"
+        " $(bitcoin-cli -rpcwallet=test getnewaddress)"
+    )
+    machine.wait_until_succeeds(
+        f"[[ $(curl -fsS {api}/blocks/tip/height) == {num_blocks + 1} ]]"
+    )
 
 
 @test("trustedcoin")
