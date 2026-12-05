@@ -159,13 +159,26 @@ def test_rbitcoin_mempool():
     )
 
 
-# Impure: restarts and kills rbitcoin. Runs after `regtest` and
-# `rbitcoin-mempool`, which mine the blocks checked here.
+# Impure: mines blocks, and restarts and kills rbitcoin. Runs after
+# `regtest`, which checks the block count.
 @test("rbitcoin-space-follows-node")
 def test_rbitcoin_space_follows_node():
     base = f"http://{ip('rbitcoin-space')}:60847"
-    height = succeed("bitcoin-cli getblockcount").strip()
-    machine.wait_until_succeeds(f"[[ $(curl -fsS {base}/regtest/api/blocks/tip/height) == {height} ]]")
+
+    def mine_and_follow():
+        # The explorer's block table (`/api/v1/blocks`, written by its
+        # `follow` task from Esplora) must reach a block mined just now, not
+        # only the node (`/api/blocks/tip/height` passes the node's answer on)
+        succeed(
+            "bitcoin-cli -rpcwallet=test generatetoaddress 1"
+            " $(bitcoin-cli -rpcwallet=test getnewaddress)"
+        )
+        height = succeed("bitcoin-cli getblockcount").strip()
+        machine.wait_until_succeeds(
+            f"[[ $(curl -fsS {base}/regtest/api/v1/blocks | jq '.[0].height') == {height} ]]"
+        )
+
+    mine_and_follow()
 
     def main_pid():
         return succeed("systemctl show -p MainPID --value rbitcoin-space").strip()
@@ -183,14 +196,16 @@ def test_rbitcoin_space_follows_node():
     pid = main_pid()
     succeed("systemctl restart rbitcoin")
     expect_new_cookie_accepted(pid)
+    mine_and_follow()
 
     # A crash stops the explorer (BindsTo). rbitcoin's automatic restart
-    # starts it again (Upholds).
+    # starts it again (WantedBy rbitcoin).
     pid = main_pid()
     succeed("systemctl kill -s KILL rbitcoin")
     expect_new_cookie_accepted(pid)
     # Not `assert_running`: the kill above logged "Failed with result 'signal'"
     machine.wait_for_unit("rbitcoin")
+    mine_and_follow()
 
     # A manual stop sticks while rbitcoin keeps running
     succeed("systemctl stop rbitcoin-space")
