@@ -252,24 +252,46 @@ def test_rbitcoin_space_follows_node():
     mine_and_follow()
 
     # Back up and restore the store as docs/service/rbitcoin-space.md says,
-    # with the store replaced by a symlink to a file of root's, as a
-    # compromised explorer could leave it
+    # as the explorer's user, while a compromised explorer plants links in
+    # its dataDir
     store = "/var/lib/rbitcoin-space/regtest.sqlite"
     backup = "/var/backup/rbitcoin-space/regtest.sqlite"
+    as_user = 'runuser -u rbitcoin-space --'
     succeed(
         "install -d -m 700 -o rbitcoin-space -g rbitcoin-space /var/backup/rbitcoin-space",
-        f"runuser -u rbitcoin-space -- sqlite3 -readonly {store} '.backup {backup}'",
+        f"{as_user} sqlite3 -readonly {store} '.backup {backup}'",
     )
+
+    succeed("systemctl stop rbitcoin-space")
+    # The store, a link to a SQLite file that only root can read: the backup
+    # fails and copies nothing
+    secret = "/var/lib/rbitcoin-space-secret.sqlite"
+    leaked = "/var/backup/rbitcoin-space/leaked.sqlite"
+    succeed(
+        f"sqlite3 {secret} \"create table s(v); insert into s values('root-only')\"",
+        f"chmod 600 {secret}",
+        f"{as_user} ln -sfT {secret} {store}",
+    )
+    machine.fail(f"{as_user} sqlite3 -readonly {store} '.backup {leaked}'")
+    succeed(f"! grep -qs root-only {leaked}")
+
+    # A link planted after the restore removed the store: the copy fails and
+    # leaves the file it points to alone
     victim = "/etc/rbitcoin-space-victim"
     succeed(
         f"echo victim > {victim}",
-        "systemctl stop rbitcoin-space",
-        f"runuser -u rbitcoin-space -- ln -sfT {victim} {store}",
-        f"runuser -u rbitcoin-space -- rm -f {store} {store}-wal {store}-shm",
-        f"runuser -u rbitcoin-space -- cp {backup} {store}",
+        f"{as_user} rm -f {store} {store}-wal {store}-shm",
+        f"{as_user} ln -sT {victim} {store}",
+    )
+    machine.fail(f"{as_user} cp {backup} {store}")
+    assert_full_match(f"cat {victim}", "victim\n")
+
+    # Without a link, the restore puts the backup in place
+    succeed(
+        f"{as_user} rm -f {store} {store}-wal {store}-shm",
+        f"{as_user} cp {backup} {store}",
         "systemctl start rbitcoin-space",
     )
-    assert_full_match(f"cat {victim}", "victim\n")
     assert_full_match(f"stat -c '%F %U' {store}", "regular file rbitcoin-space\n")
     rbitcoin_space_wait_ready()
     mine_and_follow()
