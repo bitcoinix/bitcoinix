@@ -72,8 +72,9 @@ let
       };
 
       tests.i2pd = cfg.bitcoind.enable && cfg.bitcoind.i2p != false;
-      # Scenarios that set `tests = mkForce { ... }` have no `tests.i2pd`
-      test.data.i2pd = optionalAttrs (config.tests.i2pd or false) {
+      tests.i2pd-sam-socket = cfg.bitcoind.enable && cfg.bitcoind.i2p != false;
+      # Scenarios that set `tests = mkForce { ... }` may lack either test
+      test.data.i2pd = optionalAttrs ((config.tests.i2pd or false) || (config.tests.i2pd-sam-socket or false)) {
         inherit (cfg.i2pd.settings.sam) address port;
         netns = config.nix-bitcoin.netns-isolation.enable;
       };
@@ -197,6 +198,17 @@ let
           IPAddressDeny = "any";
           ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
         };
+      };
+
+      tests.tor-socks-proxy = cfg.tor.enable && cfg.tor.client.enable
+        && (cfg.tor.client.socksListenAddress.unix or null) == "/run/tor-socks/socks";
+      test.data.tor-socks-proxy = optionalAttrs (config.tests.tor-socks-proxy or false) {
+        # Like modules/tor-socks-proxy.nix, without the brackets that nc rejects
+        addr = let addr = cfg.tor.client.socksListenAddress.addr; in
+          removeSuffix "]" (removePrefix "[" (if addr != null then addr else "127.0.0.1"));
+        inherit (cfg.tor.client.socksListenAddress) port;
+        netns = config.nix-bitcoin.netns-isolation.enable;
+        inherit (config.nix-bitcoin) secretsDir;
       };
 
       tests.rtl = cfg.rtl.enable;

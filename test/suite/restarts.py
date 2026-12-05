@@ -380,6 +380,118 @@ def test_rtl_stops_with_backend():
         succeed(f"systemctl start {unit}")
 
 
+# Impure: stops and starts tor
+@test("tor-socks-proxy")
+def test_tor_socks_proxy():
+    # systemd holds Tor's SOCKS port from boot and tor-socks-proxy relays
+    # connections to Tor's Unix socket in /run/tor-socks (0700 tor:tor).
+    data = test_data["tor-socks-proxy"]
+    addr, port = data["addr"], data["port"]
+    netns_prefix = "ip netns exec nb-bitcoind " if data["netns"] else ""
+
+    def socks5_handshake(prefix=""):
+        return machine.execute(
+            f"printf '\\x05\\x01\\x00' | {prefix}nc -w 3 {shlex.quote(addr)} {port} | od -An -tx1"
+        )
+
+    assert_running("tor")
+    assert_file_metadata("/run/tor-socks", owner="tor", group="tor", mode="700", file_type="directory")
+    assert_file_metadata("/run/tor-socks/socks", owner="tor", group="tor", mode="600", file_type="socket")
+    machine.fail("runuser -u nobody -- test -r /run/tor-socks/socks")
+    machine.fail("runuser -u operator -- test -r /run/tor-socks/socks")
+
+    # Tor itself listens on no TCP port
+    machine.fail('ss -Htlnp | grep -F "pid=$(systemctl show -P MainPID tor),"')
+    # SOCKS5 handshake works through the proxy (and from a service namespace with netns)
+    status, out = socks5_handshake(netns_prefix)
+    assert status == 0 and "05 00" in out, f"SOCKS5 handshake failed: status={status} out={out!r}"
+    assert_running("tor-socks-proxy")
+
+    # Stop Tor: systemd keeps holding the TCP port so no local user can bind it
+    succeed("systemctl stop tor")
+    machine.wait_until_succeeds("[[ $(systemctl show -P ActiveState tor) == inactive ]]")
+    status, out = machine.execute(
+        f"runuser -u nobody -- timeout 3 nc -l {shlex.quote(addr)} {port} 2>&1"
+    )
+    assert status != 0 and "Address already in use" in out, (
+        f"An unprivileged user took Tor's SOCKS port (status={status}): {out!r}"
+    )
+    assert_matches(f"ss -Htlnp 'sport = :{port}'", r'\("systemd",pid=1,')
+    # While Tor is down, a SOCKS5 greeting does not get a Tor reply
+    _, out = socks5_handshake(netns_prefix)
+    assert "05 00" not in out, f"Unexpected SOCKS5 reply while Tor is stopped: {out!r}"
+
+    # Start Tor again and verify the proxy relays connections cleanly
+    succeed("systemctl start tor")
+    assert_running("tor")
+    machine.wait_until_succeeds("test -S /run/tor-socks/socks")
+    machine.wait_until_succeeds(
+        f"printf '\\x05\\x01\\x00' | {netns_prefix}nc -w 3 {shlex.quote(addr)} {port}"
+        " | od -An -tx1 | grep -q '05 00'"
+    )
+
+    # A connection can start the proxy before setup-secrets created the secrets
+    # dir. The proxy creates the dir first, so its mask still applies.
+    secrets = data["secretsDir"]
+    succeed("systemctl stop tor-socks-proxy")
+    succeed(f"mv {shlex.quote(secrets)} {shlex.quote(secrets + '.away')}")
+    try:
+        socks5_handshake(netns_prefix)
+        machine.wait_until_succeeds("systemctl is-active tor-socks-proxy")
+        pid = succeed("systemctl show -P MainPID tor-socks-proxy").strip()
+        succeed(f"test -d {shlex.quote(secrets)}")
+        succeed(f"grep -qF {shlex.quote(' ' + secrets + ' ')} /proc/{pid}/mountinfo")
+    finally:
+        succeed("systemctl stop tor-socks-proxy")
+        # One rename over the empty dir. A connection can start the proxy again
+        # right after the stop, and its mkdir must not land between an rmdir
+        # and a mv, which would move the secrets into the new dir. mv -T fails
+        # if the dir isn't empty.
+        succeed(f"mv -T {shlex.quote(secrets + '.away')} {shlex.quote(secrets)}")
+
+    if machine.execute("systemctl is-enabled --quiet onion-addresses 2>/dev/null")[0] == 0:
+        machine.wait_for_unit("onion-addresses")
+
+
+# Impure: crashes i2pd
+@test("i2pd-sam-socket")
+def test_i2pd_sam_socket():
+    # systemd holds the SAM port from boot. It stays held while i2pd crashes
+    # and restarts, also past systemd's default start limit of 5 starts in 10 s.
+    sam = test_data["i2pd"]
+    addr, port = shlex.quote(sam["address"]), sam["port"]
+    socket = succeed(
+        "systemctl list-units --all --plain --no-legend 'i2pd-sam-*.socket' | cut -d' ' -f1"
+    ).strip()
+
+    def next_i2pd(previous):
+        # Print the PID from the same check, so it can't be 0
+        return succeed(
+            "for _ in $(seq 300); do pid=$(systemctl show -P MainPID i2pd);"
+            f" if [[ $pid != 0 && $pid != {previous} ]]; then echo $pid; exit; fi; sleep 0.1; done;"
+            " echo 'i2pd did not start again' >&2; exit 1"
+        ).strip()
+
+    # Six crashes in a row. Without the fix, systemd refuses the sixth restart.
+    pid = next_i2pd(0)
+    for _ in range(6):
+        succeed(f"kill -SEGV {pid}")
+        pid = next_i2pd(pid)
+    assert_full_match(f"systemctl is-active {socket}", "active\n")
+    assert_matches(f"ss -Htlnp 'sport = :{port}'", r'\("systemd",pid=1,')
+    status, out = machine.execute(f"runuser -u nobody -- timeout 3 nc -l {addr} {port} 2>&1")
+    assert status != 0 and "Address already in use" in out, (
+        f"An unprivileged user took i2pd's SAM port (status={status}): {out!r}"
+    )
+    # The crashes logged failures, so wait for i2pd instead of `assert_running`
+    machine.wait_for_unit("i2pd")
+    namespace = "ip netns exec nb-bitcoind " if sam["netns"] else ""
+    machine.wait_until_succeeds(
+        "printf 'HELLO VERSION MIN=3.1 MAX=3.1\\n' | "
+        f"{namespace}nc -w 3 {addr} {port} | grep -F 'HELLO REPLY RESULT=OK VERSION=3.1'"
+    )
+
+
 # Impure: restarts lnd. Runs after `regtest`, so lnd is synced.
 @test("lnd-restart-on-clean-exit")
 def test_lnd_restart_on_clean_exit():

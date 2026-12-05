@@ -31,6 +31,8 @@
     # Support features
     ./versioning.nix
     ./security.nix
+    ./tor-socks-proxy.nix
+    ./i2pd-sam-socket.nix
     ./onion-addresses.nix
     ./onion-services.nix
     ./netns-isolation.nix

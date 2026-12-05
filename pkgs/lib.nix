@@ -192,6 +192,10 @@ let
   connectAddress = addr: self.bracketIPv6 (self.address addr);
   addressWithPort = addr: port: self.bindAddressWithPort (self.address addr) port;
 
+  # Tor binds this Unix socket while systemd holds the TCP SOCKS address and
+  # port and relays them to it (modules/tor-socks-proxy.nix)
+  torSocksRelaySocket = "/run/tor-socks/socks";
+
   # NixOS renders the SOCKSPort address verbatim, so IPv6 needs brackets on
   # input. A port on its own tells Tor to listen on IPv4 loopback.
   torClient = let
@@ -199,7 +203,9 @@ let
     addr = if (listen.addr or null) == null then "127.0.0.1" else listen.addr;
     port = if isInt listen then listen else listen.port or null;
     bareAddr = removePrefix "[" (removeSuffix "]" addr);
-  in if (listen.unix or null) == null
+  in if elem (listen.unix or null) ([ null ]
+      # The relay holds the TCP port only while Tor's client runs
+      ++ optional (config.services.tor.enable && config.services.tor.client.enable) self.torSocksRelaySocket)
     && (self.isIPv4 addr || (isString addr && hasPrefix "[" addr && hasSuffix "]" addr && self.isIPv6 bareAddr))
     && self.types.nonZeroPort.check port
   then { addr = self.address bareAddr; inherit port; }
