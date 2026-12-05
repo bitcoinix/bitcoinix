@@ -33,9 +33,9 @@ Things to know:
   blocks, transactions and address histories from Esplora and stores the blocks, and
   until rbitcoin listens there, any other local user could, and serve forged data on the
   public site. So `rbitcoin-space` waits until rbitcoin's own process holds its RPC,
-  Esplora and Electrum ports before it starts (`systemctl status rbitcoin-rpc-cookie
-  rbitcoin-space-servers` shows the two units that watch them waiting, and
-  `systemctl start rbitcoin-space` waits for them), and stops when rbitcoin no longer holds
+  Esplora and Electrum ports before it starts the explorer (`systemctl status
+  rbitcoin-space` shows it waiting, and `rbitcoin-rpc-cookie` and
+  `rbitcoin-space-servers` watch the ports), and stops when rbitcoin no longer holds
   them, even while its process keeps running. On a fresh mainnet node,
   the site is down for rbitcoin's whole sync plus the index build, and after every
   restart until rbitcoin has caught up and opened Esplora again. The explorer reports

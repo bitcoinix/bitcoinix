@@ -156,8 +156,6 @@ let
     fi
     touch '${serversOwned}'
     echo "rbitcoin holds its ${servers} ports"
-    # The explorer binds to this unit and starts only once it is ready
-    ${config.systemd.package}/bin/systemd-notify --ready
     # Exiting removes the runtime directory, stops the explorer, and the unit
     # restarts and waits again
     while owned; do sleep 5; done
@@ -170,14 +168,20 @@ let
   # replaces on every start. They are read here, at every start of this
   # service, and passed in the environment (readable only by this user),
   # never on the command line or in the Nix store.
-  # The start job waits for `watchers`: the cookie is published only once
-  # rbitcoin holds its RPC port (see `services.rbitcoin.rpc.cookieFile`), and
-  # Esplora and Electrum open later still.
+  # The cookie is published only once rbitcoin holds its RPC port (see
+  # `services.rbitcoin.rpc.cookieFile`), and Esplora and Electrum open later
+  # still. Wait for them here, not in a start job, which would block for
+  # hours or days during the sync, and with it multi-user.target and
+  # nixos-rebuild switch.
   start = pkgs.writers.writeBash "rbitcoin-space-start" ''
     set -euo pipefail
+    if [[ ! -e '${rbitcoin.rpc.cookieFile}' ]]; then
+      echo "Waiting for rbitcoin's RPC cookie at ${rbitcoin.rpc.cookieFile}"
+      until [[ -e '${rbitcoin.rpc.cookieFile}' ]]; do sleep 5; done
+    fi
     if [[ ! -e '${serversOwned}' ]]; then
-      echo "rbitcoin does not hold its ${servers} ports"
-      exit 1
+      echo "Waiting for rbitcoin's ${servers} servers"
+      until [[ -e '${serversOwned}' ]]; do sleep 5; done
     fi
     # The cookie is `user:password` with no trailing newline, so `read`
     # returns 1 at the end of the file even though it read the line.
@@ -237,16 +241,18 @@ in {
       # keeps its connections and its cookie: rbitcoin can close its
       # listeners while its process runs on (a shutdown that is still
       # flushing, an accept error), and another user could take a port then.
-      # So it binds to the units that watch them, starts once both are ready
-      # and stops when either exits. WantedBy starts it again with them, and
-      # BindsTo also starts them when only the explorer starts, as in a
-      # switch that adds it to a running rbitcoin.
+      # So it binds to the units that watch them and stops when either
+      # exits. WantedBy starts it again with them, and BindsTo also starts
+      # them when only the explorer starts, as in a switch that adds it to a
+      # running rbitcoin. Not After: the start script waits for the ports
+      # instead of a start job, which would hold up multi-user.target and
+      # nixos-rebuild switch until rbitcoin holds them.
       # Not Upholds: it would restart a stopped explorer at once, undoing
       # `systemctl stop` and the stop half of a nixos-rebuild switch.
       wantedBy = [ "multi-user.target" "rbitcoin.service" ] ++ watchers;
       bindsTo = [ "rbitcoin.service" ] ++ watchers;
       partOf = [ "rbitcoin.service" ];
-      after = [ "rbitcoin.service" ] ++ watchers;
+      after = [ "rbitcoin.service" ];
       environment = mapAttrs (_: toEnv) env;
       serviceConfig = nbLib.defaultHardening // {
         ExecStart = start;
@@ -269,12 +275,9 @@ in {
       partOf = [ "rbitcoin.service" ];
       after = [ "rbitcoin.service" ];
       serviceConfig = {
-        # Ready once rbitcoin holds the ports, and runs for as long as it does
-        Type = "notify";
-        NotifyAccess = "all";
-        # rbitcoin opens them once its address index reaches the tip, which
-        # can take hours
-        TimeoutStartSec = "infinity";
+        # Waits without blocking a start job, and runs for as long as
+        # rbitcoin holds the ports
+        Type = "exec";
         ExecStart = watchServers;
         # root, to see which process holds the ports
         User = "root";

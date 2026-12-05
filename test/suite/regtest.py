@@ -214,14 +214,30 @@ def test_rbitcoin_space_follows_node():
     succeed("systemctl start rbitcoin-space")
     rbitcoin_space_wait_ready()
 
+    def explorer_waits(since):
+        # The explorer runs its start script, which waits for rbitcoin's
+        # ports, and not the explorer, so it connects nowhere
+        machine.wait_until_succeeds(
+            f"journalctl -u rbitcoin-space --since=@{since} --grep \"Waiting for rbitcoin's\""
+        )
+        succeed(
+            "systemctl is-active rbitcoin-space",
+            "readlink /proc/$(systemctl show -P MainPID rbitcoin-space)/exe | grep -q '/bin/bash$'",
+        )
+        machine.fail(f"curl -sS {base}/readyz")
+
     # Starting only the explorer, as a switch that adds it to a running
     # rbitcoin does, starts the units that watch rbitcoin's ports (BindsTo),
-    # and the explorer once they are ready
+    # and the explorer once they have seen them
     rbitcoin_pid = succeed("systemctl show -P MainPID rbitcoin").strip()
     succeed("systemctl stop rbitcoin-space rbitcoin-space-servers")
     succeed("test ! -e /run/rbitcoin-space-servers/owned")
-    succeed("systemctl start rbitcoin-space")
-    succeed("systemctl is-active rbitcoin-space-servers", "test -e /run/rbitcoin-space-servers/owned")
+    succeed("timeout 30 systemctl start rbitcoin-space")
+    # The explorer starts while the watcher is still activating, and BindsTo
+    # leaves it running
+    machine.wait_until_succeeds("systemctl is-active rbitcoin-space-servers")
+    machine.wait_until_succeeds("test -e /run/rbitcoin-space-servers/owned")
+    succeed("systemctl is-active rbitcoin-space")
     rbitcoin_space_wait_ready()
     assert_full_match("systemctl show -P MainPID rbitcoin", f"{rbitcoin_pid}\n")
 
@@ -230,21 +246,50 @@ def test_rbitcoin_space_follows_node():
     # first and then flushes for minutes, or an accept error. Close the
     # listener, and without netns isolation take the port as another user.
     ns = "ip netns exec nb-rbitcoin " if "netns-isolation" in enabled_tests else ""
+    since = succeed("date +%s").strip()
+    squatter_log = "/tmp/rbitcoin-esplora-squatter.log"
     succeed(f"{ns}ss -K -tl 'sport = :3003'")
     if not ns:
         succeed(
+            f"install -o nobody -m 600 /dev/null {squatter_log}",
             "systemd-run --uid=nobody --unit=rbitcoin-esplora-squatter"
             " \"$(readlink -f \"$(command -v socat)\")\""
-            " TCP-LISTEN:3003,bind=127.0.0.1,reuseaddr,fork SYSTEM:'echo squatter'"
+            f" TCP-LISTEN:3003,bind=127.0.0.1,reuseaddr,fork SYSTEM:'echo connected >> {squatter_log}'"
         )
         wait_for_open_port("127.0.0.1", 3003)
-    machine.wait_until_fails("systemctl is-active rbitcoin-space")
+    machine.wait_until_succeeds(
+        f"journalctl -u rbitcoin-space --since=@{since} --grep '^Stopped rbitcoin.space block explorer'"
+    )
+    # Until the watcher sees the port change hands (it checks every 5 s), the
+    # running explorer can still connect to the squatter, which netns
+    # isolation prevents. From here on, it must not.
+    if not ns:
+        connections = succeed(f"wc -l < {squatter_log}")
     succeed("test ! -e /run/rbitcoin-space-servers/owned", "systemctl is-active rbitcoin")
     assert_full_match("systemctl show -P MainPID rbitcoin", f"{rbitcoin_pid}\n")
-    # The watcher restarts and waits, and so does the explorer
-    machine.sleep(10)
-    machine.fail("systemctl is-active rbitcoin-space")
+    # The watcher restarts and waits for the ports. It wants the explorer,
+    # which starts again and waits in its start script
+    explorer_waits(since)
+    # BindsTo stops the explorer only when a watcher exits, not while it waits
+    waiting = succeed("date +%s").strip()
+    machine.sleep(15)
+    explorer_waits(since)
+    machine.fail(f"journalctl -u rbitcoin-space --since=@{waiting} --grep '^Stopped rbitcoin.space block explorer'")
+
+    # Nothing on the boot path waits for the ports, which after a restart
+    # rbitcoin opens only once it has caught up: multi-user.target and the
+    # explorer start at once
+    since = succeed("date +%s").strip()
+    succeed(
+        "systemctl stop rbitcoin-space",
+        "timeout 30 systemctl start rbitcoin-space",
+        "systemctl stop rbitcoin-space",
+        "timeout 30 systemctl start multi-user.target",
+        "systemctl is-active multi-user.target",
+    )
+    explorer_waits(since)
     if not ns:
+        assert_full_match(f"wc -l < {squatter_log}", connections)
         succeed("systemctl stop rbitcoin-esplora-squatter")
     # rbitcoin opens a closed listener again only when it restarts
     succeed("systemctl restart rbitcoin")
