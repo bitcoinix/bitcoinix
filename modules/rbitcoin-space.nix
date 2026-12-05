@@ -126,6 +126,10 @@ let
 
   toEnv = v: if isBool v then boolToString v else toString v;
 
+  # Units that run while rbitcoin holds the RPC port and the Esplora and
+  # Electrum ports
+  watchers = [ "rbitcoin-rpc-cookie.service" "rbitcoin-space-servers.service" ];
+
   # rbitcoin opens Esplora and Electrum only once its address index reaches
   # the tip, on a fresh node days after RPC. Until then any local user can
   # listen on those ports, and the explorer would serve that listener's
@@ -152,8 +156,10 @@ let
     fi
     touch '${serversOwned}'
     echo "rbitcoin holds its ${servers} ports"
-    # Exiting removes the runtime directory, and the unit restarts and waits
-    # again
+    # The explorer binds to this unit and starts only once it is ready
+    ${config.systemd.package}/bin/systemd-notify --ready
+    # Exiting removes the runtime directory, stops the explorer, and the unit
+    # restarts and waits again
     while owned; do sleep 5; done
     echo "rbitcoin no longer holds its ${servers} ports"
     rm -f '${serversOwned}'
@@ -164,19 +170,14 @@ let
   # replaces on every start. They are read here, at every start of this
   # service, and passed in the environment (readable only by this user),
   # never on the command line or in the Nix store.
-  # The cookie is published only once rbitcoin holds its RPC port (see
-  # `services.rbitcoin.rpc.cookieFile`), and Esplora and Electrum open later
-  # still. Wait for them here, not in a start job, which would block for
-  # hours or days during the sync.
+  # The start job waits for `watchers`: the cookie is published only once
+  # rbitcoin holds its RPC port (see `services.rbitcoin.rpc.cookieFile`), and
+  # Esplora and Electrum open later still.
   start = pkgs.writers.writeBash "rbitcoin-space-start" ''
     set -euo pipefail
-    if [[ ! -e '${rbitcoin.rpc.cookieFile}' ]]; then
-      echo "Waiting for rbitcoin's RPC cookie at ${rbitcoin.rpc.cookieFile}"
-      until [[ -e '${rbitcoin.rpc.cookieFile}' ]]; do sleep 5; done
-    fi
     if [[ ! -e '${serversOwned}' ]]; then
-      echo "Waiting for rbitcoin's ${servers} servers"
-      until [[ -e '${serversOwned}' ]]; do sleep 5; done
+      echo "rbitcoin does not hold its ${servers} ports"
+      exit 1
     fi
     # The cookie is `user:password` with no trailing newline, so `read`
     # returns 1 at the end of the file even though it read the line.
@@ -232,12 +233,20 @@ in {
       # stops it whenever rbitcoin stops (also on a crash), PartOf repeats an
       # explicit restart, and WantedBy rbitcoin starts it with every start of
       # rbitcoin, including an automatic restart after a crash.
+      # It also runs only while rbitcoin holds its ports, as the explorer
+      # keeps its connections and its cookie: rbitcoin can close its
+      # listeners while its process runs on (a shutdown that is still
+      # flushing, an accept error), and another user could take a port then.
+      # So it binds to the units that watch them, starts once both are ready
+      # and stops when either exits. WantedBy starts it again with them, and
+      # BindsTo also starts them when only the explorer starts, as in a
+      # switch that adds it to a running rbitcoin.
       # Not Upholds: it would restart a stopped explorer at once, undoing
       # `systemctl stop` and the stop half of a nixos-rebuild switch.
-      wantedBy = [ "multi-user.target" "rbitcoin.service" ];
-      bindsTo = [ "rbitcoin.service" ];
+      wantedBy = [ "multi-user.target" "rbitcoin.service" ] ++ watchers;
+      bindsTo = [ "rbitcoin.service" ] ++ watchers;
       partOf = [ "rbitcoin.service" ];
-      after = [ "rbitcoin.service" ];
+      after = [ "rbitcoin.service" ] ++ watchers;
       environment = mapAttrs (_: toEnv) env;
       serviceConfig = nbLib.defaultHardening // {
         ExecStart = start;
@@ -260,8 +269,12 @@ in {
       partOf = [ "rbitcoin.service" ];
       after = [ "rbitcoin.service" ];
       serviceConfig = {
-        # Waits without blocking a start job
-        Type = "exec";
+        # Ready once rbitcoin holds the ports, and runs for as long as it does
+        Type = "notify";
+        NotifyAccess = "all";
+        # rbitcoin opens them once its address index reaches the tip, which
+        # can take hours
+        TimeoutStartSec = "infinity";
         ExecStart = watchServers;
         # root, to see which process holds the ports
         User = "root";

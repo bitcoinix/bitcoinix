@@ -33,18 +33,20 @@ Things to know:
   blocks, transactions and address histories from Esplora and stores the blocks, and
   until rbitcoin listens there, any other local user could, and serve forged data on the
   public site. So `rbitcoin-space` waits until rbitcoin's own process holds its RPC,
-  Esplora and Electrum ports before it starts (`systemctl status rbitcoin-space` shows it
-  waiting, and `rbitcoin-space-servers` watches the two servers). On a fresh mainnet node,
+  Esplora and Electrum ports before it starts (`systemctl status rbitcoin-rpc-cookie
+  rbitcoin-space-servers` shows the two units that watch them waiting, and
+  `systemctl start rbitcoin-space` waits for them), and stops when rbitcoin no longer holds
+  them, even while its process keeps running. On a fresh mainnet node,
   the site is down for rbitcoin's whole sync plus the index build, and after every
   restart until rbitcoin has caught up and opened Esplora again. The explorer reports
   ready (`curl http://localhost:60847/readyz`) once rbitcoin's RPC answers and its
   Electrum server is up (with `netns-isolation`, use the `local_address` from
   `nodeinfo`).
-- **Network isolation.** The wait above covers the explorer's start. Enable
+- **Network isolation.** The watch above checks every 5 seconds. Enable
   [network namespace isolation](../configuration.md#network-namespace-isolation) when
-  other users have accounts on the host, as for [rbitcoin](rbitcoin.md): it also covers a
-  crash, where another user could take a port before systemd stops the explorer, and
-  rbitcoin's other clients.
+  other users have accounts on the host, as for [rbitcoin](rbitcoin.md): it also covers the
+  seconds after rbitcoin loses a port, where another user could take it before systemd
+  stops the explorer, and rbitcoin's other clients.
 - **The RPC cookie.** The explorer reads rbitcoin's RPC cookie at every start, so it joins
   group `rbitcoinrpc`, and the cookie is an admin credential (see [rbitcoin](rbitcoin.md)).
   rbitcoin writes a new cookie on every start, so the explorer stops and starts with it:

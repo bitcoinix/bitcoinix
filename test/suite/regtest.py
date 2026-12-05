@@ -214,19 +214,40 @@ def test_rbitcoin_space_follows_node():
     succeed("systemctl start rbitcoin-space")
     rbitcoin_space_wait_ready()
 
-    # The explorer starts only once `rbitcoin-space-servers` has seen
-    # rbitcoin's own process hold its Esplora and Electrum ports
+    # Starting only the explorer, as a switch that adds it to a running
+    # rbitcoin does, starts the units that watch rbitcoin's ports (BindsTo),
+    # and the explorer once they are ready
+    rbitcoin_pid = succeed("systemctl show -P MainPID rbitcoin").strip()
     succeed("systemctl stop rbitcoin-space rbitcoin-space-servers")
     succeed("test ! -e /run/rbitcoin-space-servers/owned")
-    since = succeed("date +%s").strip()
     succeed("systemctl start rbitcoin-space")
-    machine.wait_until_succeeds(
-        f"journalctl -u rbitcoin-space --since=@{since} --grep \"Waiting for rbitcoin's Esplora\""
-    )
-    machine.sleep(5)
-    machine.fail(f"curl -sS {base}/readyz")
-    succeed("systemctl start rbitcoin-space-servers")
-    machine.wait_until_succeeds("test -e /run/rbitcoin-space-servers/owned")
+    succeed("systemctl is-active rbitcoin-space-servers", "test -e /run/rbitcoin-space-servers/owned")
+    rbitcoin_space_wait_ready()
+    assert_full_match("systemctl show -P MainPID rbitcoin", f"{rbitcoin_pid}\n")
+
+    # The explorer stops when rbitcoin loses its Esplora port while its process
+    # keeps running, as after a `stop` over RPC, which closes the listeners
+    # first and then flushes for minutes, or an accept error. Close the
+    # listener, and without netns isolation take the port as another user.
+    ns = "ip netns exec nb-rbitcoin " if "netns-isolation" in enabled_tests else ""
+    succeed(f"{ns}ss -K -tl 'sport = :3003'")
+    if not ns:
+        succeed(
+            "systemd-run --uid=nobody --unit=rbitcoin-esplora-squatter"
+            " \"$(readlink -f \"$(command -v socat)\")\""
+            " TCP-LISTEN:3003,bind=127.0.0.1,reuseaddr,fork SYSTEM:'echo squatter'"
+        )
+        wait_for_open_port("127.0.0.1", 3003)
+    machine.wait_until_fails("systemctl is-active rbitcoin-space")
+    succeed("test ! -e /run/rbitcoin-space-servers/owned", "systemctl is-active rbitcoin")
+    assert_full_match("systemctl show -P MainPID rbitcoin", f"{rbitcoin_pid}\n")
+    # The watcher restarts and waits, and so does the explorer
+    machine.sleep(10)
+    machine.fail("systemctl is-active rbitcoin-space")
+    if not ns:
+        succeed("systemctl stop rbitcoin-esplora-squatter")
+    # rbitcoin opens a closed listener again only when it restarts
+    succeed("systemctl restart rbitcoin")
     rbitcoin_space_wait_ready()
     mine_and_follow()
 
