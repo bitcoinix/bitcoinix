@@ -475,6 +475,7 @@ let
           btcpayserver = cfg.btcpayserver.package;
           mempool = cfg.mempool.package;
           rbitcoin = cfg.rbitcoin.package;
+          rbitcoin-space = cfg.rbitcoin-space.package;
         });
 
       tests.backups = cfg.backups.enable;
@@ -668,6 +669,8 @@ let
     rbitcoinSpace = {
       imports = [ scenarios.regtestBase ];
       services.rbitcoin-space.enable = true;
+      # Shows the explorer's and rbitcoin's versions
+      nix-bitcoin.nodeinfo.enable = true;
     };
     rbitcoinSpaceNetns = {
       imports = with scenarios; [ rbitcoinSpace netnsBase ];
