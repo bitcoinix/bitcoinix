@@ -1,0 +1,69 @@
+--- a/libi2pd_client/SAM.cpp
++++ b/libi2pd_client/SAM.cpp
+@@ -11,6 +11,11 @@
+ #ifdef _MSC_VER
+ #include <stdlib.h>
+ #endif
++#ifndef _WIN32
++#include <cstdlib>
++#include <sys/socket.h>
++#include <unistd.h>
++#endif
+ #include <charconv>
+ #include <vector>
+ #include "Base.h"
+@@ -1470,7 +1475,7 @@
+ 
+ 	SAMBridge::SAMBridge (const std::string& address, uint16_t portTCP, uint16_t portUDP, bool singleThread):
+ 		RunnableService ("SAM"), m_IsSingleThread (singleThread),
+-		m_Acceptor (GetIOService (), boost::asio::ip::tcp::endpoint(boost::asio::ip::make_address(address), portTCP)),
++		m_Acceptor (GetIOService ()),
+ 		m_DatagramEndpoint (boost::asio::ip::make_address(address), (!portUDP) ? portTCP-1 : portUDP), m_DatagramSocket (GetIOService (), m_DatagramEndpoint),
+ 		m_SignatureTypes
+ 		{
+@@ -1484,6 +1489,45 @@
+ 			{"RedDSA_SHA512_Ed25519", i2p::data::SIGNING_KEY_TYPE_REDDSA_SHA512_ED25519},
+ 		}
+ 	{
++#ifndef _WIN32
++		// Adopt the listening socket that systemd holds, only once. Other
++		// threads already run, so unsetenv would be unsafe.
++		static bool listenFdsUsed = false;
++		const char *listenPid = std::getenv ("LISTEN_PID");
++		const char *listenFds = std::getenv ("LISTEN_FDS");
++		if (listenPid && listenFds && !listenFdsUsed)
++		{
++			char *pidEnd = nullptr;
++			char *fdsEnd = nullptr;
++			long pid = std::strtol (listenPid, &pidEnd, 10);
++			long nFds = std::strtol (listenFds, &fdsEnd, 10);
++			if (*listenPid && *pidEnd == '\0' && *listenFds && *fdsEnd == '\0'
++				&& pid == static_cast<long>(getpid ()) && nFds > 0 && nFds <= 16)
++			{
++				for (long i = 0; i < nFds && !m_Acceptor.is_open (); ++i)
++				{
++					int fd = 3 + static_cast<int>(i);
++					int sockType = 0;
++					socklen_t typeLen = sizeof (sockType);
++					struct sockaddr_storage ss;
++					socklen_t ssLen = sizeof (ss);
++					if (getsockopt (fd, SOL_SOCKET, SO_TYPE, &sockType, &typeLen) == 0 && sockType == SOCK_STREAM
++						&& getsockname (fd, reinterpret_cast<struct sockaddr *>(&ss), &ssLen) == 0
++						&& (ss.ss_family == AF_INET || ss.ss_family == AF_INET6))
++						m_Acceptor.assign (ss.ss_family == AF_INET6 ? boost::asio::ip::tcp::v6 () : boost::asio::ip::tcp::v4 (), fd);
++				}
++				listenFdsUsed = true;
++			}
++		}
++#endif
++		if (!m_Acceptor.is_open ())
++		{
++			boost::asio::ip::tcp::endpoint ep (boost::asio::ip::make_address (address), portTCP);
++			m_Acceptor.open (ep.protocol ());
++			m_Acceptor.set_option (boost::asio::socket_base::reuse_address (true));
++			m_Acceptor.bind (ep);
++			m_Acceptor.listen ();
++		}
+ 	}
+ 
+ 	SAMBridge::~SAMBridge ()
