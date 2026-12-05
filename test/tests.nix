@@ -60,6 +60,8 @@ let
         # Take rbitcoin's RPC port before rbitcoin does, one of them while
         # churning fds
         (mkIfTest "rbitcoin" [ socat python3 ])
+        # Backs up and restores the explorer's store
+        (mkIfTest "rbitcoin-space-follows-node" [ sqlite ])
       ]);
 
       tests.bitcoind = cfg.bitcoind.enable;

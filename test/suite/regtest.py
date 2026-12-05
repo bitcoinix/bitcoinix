@@ -159,8 +159,8 @@ def test_rbitcoin_mempool():
     )
 
 
-# Impure: mines blocks, and restarts and kills rbitcoin. Runs after
-# `regtest`, which checks the block count.
+# Impure: mines blocks, restarts and kills rbitcoin, and restores the
+# explorer's store. Runs after `regtest`, which checks the block count.
 @test("rbitcoin-space-follows-node")
 def test_rbitcoin_space_follows_node():
     base = f"http://{ip('rbitcoin-space')}:60847"
@@ -227,6 +227,29 @@ def test_rbitcoin_space_follows_node():
     machine.fail(f"curl -sS {base}/readyz")
     succeed("systemctl start rbitcoin-space-servers")
     machine.wait_until_succeeds("test -e /run/rbitcoin-space-servers/owned")
+    rbitcoin_space_wait_ready()
+    mine_and_follow()
+
+    # Back up and restore the store as docs/service/rbitcoin-space.md says,
+    # with the store replaced by a symlink to a file of root's, as a
+    # compromised explorer could leave it
+    store = "/var/lib/rbitcoin-space/regtest.sqlite"
+    backup = "/var/backup/rbitcoin-space/regtest.sqlite"
+    succeed(
+        "install -d -m 700 -o rbitcoin-space -g rbitcoin-space /var/backup/rbitcoin-space",
+        f"runuser -u rbitcoin-space -- sqlite3 -readonly {store} '.backup {backup}'",
+    )
+    victim = "/etc/rbitcoin-space-victim"
+    succeed(
+        f"echo victim > {victim}",
+        "systemctl stop rbitcoin-space",
+        f"runuser -u rbitcoin-space -- ln -sfT {victim} {store}",
+        f"runuser -u rbitcoin-space -- rm -f {store} {store}-wal {store}-shm",
+        f"runuser -u rbitcoin-space -- cp {backup} {store}",
+        "systemctl start rbitcoin-space",
+    )
+    assert_full_match(f"cat {victim}", "victim\n")
+    assert_full_match(f"stat -c '%F %U' {store}", "regular file rbitcoin-space\n")
     rbitcoin_space_wait_ready()
     mine_and_follow()
 

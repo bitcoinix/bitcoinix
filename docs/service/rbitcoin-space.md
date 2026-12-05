@@ -64,15 +64,31 @@ Things to know:
   [backups](backups.md) do not include `dataDir`. To keep that history, back the store
   up with `sqlite3` (package `sqlite`). Its own backup command gives a consistent copy
   while the explorer runs, unlike copying the file, whose recent writes are still in
-  `mainnet.sqlite-wal`:
+  `mainnet.sqlite-wal`. Run it, and the restore, as the service user, not as root: the
+  explorer owns `dataDir`, and if it is compromised it can replace `mainnet.sqlite` with a
+  symlink to a system file, which root would read from or write to. The backup goes to a
+  directory that user can write, here `/var/backup/rbitcoin-space`. The explorer can
+  change files there as well, so copy the backup elsewhere as that user too:
 
   ```
-  sqlite3 -readonly /var/lib/rbitcoin-space/mainnet.sqlite '.backup /root/rbitcoin-space-mainnet.sqlite'
+  install -d -m 700 -o rbitcoin-space -g rbitcoin-space /var/backup/rbitcoin-space
+  runuser -u rbitcoin-space -- sqlite3 -readonly /var/lib/rbitcoin-space/mainnet.sqlite \
+    '.backup /var/backup/rbitcoin-space/mainnet.sqlite'
   ```
 
-  To restore, stop `rbitcoin-space`, delete `mainnet.sqlite-wal` and `mainnet.sqlite-shm`
-  in `dataDir`, copy the backup to `mainnet.sqlite`, `chown rbitcoin-space:rbitcoin-space`
-  it and start the service. See upstream's
+  To restore, stop `rbitcoin-space`, delete the store with its `-wal` and `-shm` files,
+  copy the backup in its place and start the service:
+
+  ```
+  systemctl stop rbitcoin-space
+  runuser -u rbitcoin-space -- rm -f /var/lib/rbitcoin-space/mainnet.sqlite \
+    /var/lib/rbitcoin-space/mainnet.sqlite-wal /var/lib/rbitcoin-space/mainnet.sqlite-shm
+  runuser -u rbitcoin-space -- cp /var/backup/rbitcoin-space/mainnet.sqlite \
+    /var/lib/rbitcoin-space/mainnet.sqlite
+  systemctl start rbitcoin-space
+  ```
+
+  See upstream's
   [DEPLOY.md](https://github.com/smolcars/rbitcoin-space/blob/v0.6.0/docs/DEPLOY.md#the-data-directory).
   The store's migrations are one-way: an older rbitcoin.space refuses a store that a
   newer one migrated (`store_open_failed`). So back the store up before an upgrade, and

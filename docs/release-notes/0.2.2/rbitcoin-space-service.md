@@ -16,4 +16,5 @@ API.
   Esplora and Electrum only once the index has reached the tip.
 - Its store in `services.rbitcoin-space.dataDir` keeps block audits, mempool history and
   replacements that no backfill rebuilds, and the backups leave it out. See the
-  [service notes](../../service/rbitcoin-space.md) to back it up.
+  [service notes](../../service/rbitcoin-space.md) to back it up and restore it as the
+  service user.
