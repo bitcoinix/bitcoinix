@@ -10,7 +10,8 @@ services.rbitcoin-space.enable = true;
 ```
 
 This enables rbitcoin with its JSON-RPC, Electrum and Esplora servers and its address
-index, on the network set by `services.rbitcoin.network` (mainnet, signet or regtest).
+index, on the network set by `services.rbitcoin.network` (mainnet, signet, testnet4 or
+regtest), which defaults to the deployment's `services.bitcoind.network`.
 It needs rbitcoin 0.10.0 or later, and evaluation fails if `services.rbitcoin.package` is
 older. The explorer listens on localhost. Connect through an SSH tunnel, then open
 `http://localhost:60847`:

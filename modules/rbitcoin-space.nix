@@ -93,6 +93,7 @@ let
   prefixes = {
     mainnet = "MAINNET";
     signet = "SIGNET";
+    testnet4 = "TESTNET4";
     regtest = "REGTEST";
   };
   supported = prefixes ? ${rbitcoin.network};
@@ -193,8 +194,8 @@ in {
     assertions = [
       { assertion = supported;
         message = ''
-          services.rbitcoin-space supports services.rbitcoin.network mainnet, signet
-          and regtest, not ${rbitcoin.network}.
+          services.rbitcoin-space supports services.rbitcoin.network mainnet, signet,
+          testnet4 and regtest, not ${rbitcoin.network}.
         '';
       }
       { assertion = all (name: !(cfg.settings ? ${name})) managed;

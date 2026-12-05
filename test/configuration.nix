@@ -1665,6 +1665,39 @@ let
         }
       ];
     };
+    # The explorer serves the network rbitcoin syncs, the deployment's by
+    # default. It has no testnet3, which only an explicit rbitcoin network sets.
+    testRbitcoinSpaceFollowsDeploymentNetwork = let
+      explorer = module: let
+        config = evaluate {
+          imports = [ module ];
+          services.rbitcoin-space.enable = true;
+        };
+        env = config.systemd.services.rbitcoin-space.environment;
+      in {
+        inherit (config.services.rbitcoin) network;
+        rpcPorts = lib.filterAttrs (name: _: lib.hasSuffix "_RPC_PORT" name) env;
+        failedAssertions = failedAssertions config;
+      };
+    in {
+      expr = map explorer [
+        { services.bitcoind.network = "signet"; }
+        { services.bitcoind.network = "testnet4"; }
+        { services.rbitcoin.network = "testnet"; }
+      ];
+      expected = [
+        { network = "signet"; rpcPorts.SIGNET_RPC_PORT = "38332"; failedAssertions = []; }
+        { network = "testnet4"; rpcPorts.TESTNET4_RPC_PORT = "48332"; failedAssertions = []; }
+        {
+          network = "testnet";
+          rpcPorts.UNSUPPORTED_RPC_PORT = "18332";
+          failedAssertions = [ ''
+            services.rbitcoin-space supports services.rbitcoin.network mainnet, signet,
+            testnet4 and regtest, not testnet.
+          '' ];
+        }
+      ];
+    };
     testRbitcoinSpaceRequiresRbitcoin0_10 = let
       withRbitcoin = version: failedAssertions (evaluate {
         services.rbitcoin-space.enable = true;
