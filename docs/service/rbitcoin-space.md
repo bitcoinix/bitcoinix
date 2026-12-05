@@ -80,13 +80,16 @@ Things to know:
   while the explorer runs, unlike copying the file, whose recent writes are still in
   `mainnet.sqlite-wal`. Run it, and the restore, as the service user, not as root: the
   explorer owns `dataDir`, and if it is compromised it can replace `mainnet.sqlite` with a
-  symlink to a system file, which root would read from or write to. The backup goes to a
-  directory that user can write, here `/var/backup/rbitcoin-space`. The explorer can
-  change files there as well, so copy the backup elsewhere as that user too:
+  symlink to a system file, which root would read from or write to. `runuser` passes on
+  root's environment, which the explorer could read in `/proc` while the command runs, so
+  `env -i` clears it first. The backup goes to a directory that user can write, here
+  `/var/backup/rbitcoin-space`. The explorer can change files there as well, so copy the
+  backup elsewhere as that user too:
 
   ```
   install -d -m 700 -o rbitcoin-space -g rbitcoin-space /var/backup/rbitcoin-space
-  runuser -u rbitcoin-space -- sqlite3 -readonly /var/lib/rbitcoin-space/mainnet.sqlite \
+  env -i PATH="$PATH" runuser -u rbitcoin-space -- \
+    sqlite3 -readonly /var/lib/rbitcoin-space/mainnet.sqlite \
     '.backup /var/backup/rbitcoin-space/mainnet.sqlite'
   ```
 
@@ -95,9 +98,9 @@ Things to know:
 
   ```
   systemctl stop rbitcoin-space
-  runuser -u rbitcoin-space -- rm -f /var/lib/rbitcoin-space/mainnet.sqlite \
+  env -i PATH="$PATH" runuser -u rbitcoin-space -- rm -f /var/lib/rbitcoin-space/mainnet.sqlite \
     /var/lib/rbitcoin-space/mainnet.sqlite-wal /var/lib/rbitcoin-space/mainnet.sqlite-shm
-  runuser -u rbitcoin-space -- cp /var/backup/rbitcoin-space/mainnet.sqlite \
+  env -i PATH="$PATH" runuser -u rbitcoin-space -- cp /var/backup/rbitcoin-space/mainnet.sqlite \
     /var/lib/rbitcoin-space/mainnet.sqlite
   systemctl start rbitcoin-space
   ```

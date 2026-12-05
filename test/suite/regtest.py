@@ -256,11 +256,13 @@ def test_rbitcoin_space_follows_node():
     # its dataDir
     store = "/var/lib/rbitcoin-space/regtest.sqlite"
     backup = "/var/backup/rbitcoin-space/regtest.sqlite"
-    as_user = 'runuser -u rbitcoin-space --'
+    as_user = 'env -i PATH="$PATH" runuser -u rbitcoin-space --'
     succeed(
         "install -d -m 700 -o rbitcoin-space -g rbitcoin-space /var/backup/rbitcoin-space",
         f"{as_user} sqlite3 -readonly {store} '.backup {backup}'",
     )
+    # The explorer could read root's environment in /proc
+    assert_full_match(f"ROOT_ONLY=1 {as_user} env | grep -c ROOT_ONLY || true", "0\n")
 
     succeed("systemctl stop rbitcoin-space")
     # The store, a link to a SQLite file that only root can read: the backup
