@@ -193,12 +193,12 @@ let
         '';
       };
       address = mkOption {
-        type = types.str;
+        type = nbLib.types.ipAddress;
         default = "127.0.0.1";
         description = "Address to listen for Esplora connections.";
       };
       port = mkOption {
-        type = types.port;
+        type = nbLib.types.nonZeroPort;
         # rbitcoin's default, 3000, is RTL's default port
         default = 3002;
         description = "Port to listen for Esplora connections.";

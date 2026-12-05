@@ -9,12 +9,12 @@ let
       It enables {option}`services.rbitcoin` with its JSON-RPC, Electrum and
       Esplora servers and the address index'';
     address = mkOption {
-      type = types.str;
+      type = nbLib.types.ipAddress;
       default = "127.0.0.1";
       description = "HTTP server address.";
     };
     port = mkOption {
-      type = types.port;
+      type = nbLib.types.nonZeroPort;
       default = 60847; # A random private port
       description = "HTTP server port.";
     };
@@ -119,13 +119,11 @@ let
     "${net}_MEMPOOL_ENABLED" = cfg.mempool;
   } // cfg.settings;
 
-  # `nbLib.addressWithPort` does not bracket IPv6 addresses.
   # `bracketed` is for the explorer's own listener and keeps a wildcard
   # address. `hostPort` is for connecting to rbitcoin, so it maps a wildcard
   # listen address to loopback.
-  bracketed = host: port:
-    "${if hasInfix ":" host then "[${host}]" else host}:${toString port}";
-  hostPort = addr: bracketed (nbLib.address addr);
+  bracketed = nbLib.bindAddressWithPort;
+  hostPort = nbLib.addressWithPort;
 
   toEnv = v: if isBool v then boolToString v else toString v;
 
