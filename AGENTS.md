@@ -15,7 +15,30 @@ Option namespaces and internal names stay `nix-bitcoin.*`; don't rename them to
 Commits made with assistance from LLM-based AI tooling **must** include an
 `Assisted-by:` Git commit trailer naming at least the tool and the primary model
 name and version used for the contribution. A `Co-authored-by:` trailer does not
-satisfy this policy.
+satisfy this policy. PR descriptions, comments and reviews written with such tooling
+end with the same `Assisted-by:` line, so readers know which model produced the text
+or code.
+
+## Pull requests
+
+PRs land on `master` as merge commits. GitHub takes the merge commit title from the
+PR title (`<title> (#N)`) and the message from the PR description, so both are part
+of the history and must describe exactly what the PR merges.
+
+- One logical change per PR, so one title can describe it. Put unrelated changes in
+  their own PR.
+- Title: like a commit subject, `<area>: <what changes>` (e.g. `clnrest: require a
+  numeric IP address`), covering the whole PR.
+- Description: written as the merge commit message. Start with prose on what was
+  wrong or missing and what the PR changes; add bullets for notable details;
+  end with `Fixes #N` / `Part of #N` where it applies, then the `Assisted-by:`
+  line for AI-assisted PRs. Don't hard-wrap lines, so the text stays readable on
+  GitHub. No headings, tables, checklists or HTML comments.
+  Put test logs, screenshots and open questions in PR comments.
+- Keep both in sync: whenever you push to a PR (new commits, fixups, rebases,
+  dropped or split-off changes), update the title and description in the same step,
+  before asking for review. Describe the PR's current state, not its history
+  (no "addressed review" or "v2"), and drop anything the PR no longer contains.
 
 ## Commands
 
