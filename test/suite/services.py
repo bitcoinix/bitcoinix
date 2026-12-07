@@ -908,9 +908,9 @@ def test_unbeholden_lnurl():
     invalid = succeed_json(f"curl -fsS '{address}/invoice?amount=999'")
     assert invalid["status"] == "ERROR", invalid
     command = f"curl -fsS '{address}/invoice?amount=1000'"
-    machine.wait_until_succeeds(command + " | jq -e '.pr | startswith(\"lnbcrt\")'")
-    invoice = succeed_json(command)
-    assert invoice["pr"].startswith("lnbcrt"), invoice
+    invoice = json.loads(machine.wait_until_succeeds(
+        command + " | jq -e 'select(.pr | startswith(\"lnbcrt\"))'"
+    ))
     assert invoice["routes"] == [], invoice
     verify_path = urlparse(invoice["verify"]).path
     verified = succeed_json(f"curl -fsS {url}{shlex.quote(verify_path)}")

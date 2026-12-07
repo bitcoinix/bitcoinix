@@ -108,6 +108,11 @@
             nixBitcoinModule = self.nixosModules.default;
           };
           address-parsers = import ./test/address-parsers.nix { inherit pkgs; };
+          shellcheck-services-missing-command = pkgs.testers.testBuildFailure' {
+            drv = (pkgs.nixos ./test/shellcheck-services-missing-command.nix).config.test.shellcheckServices.runShellcheck;
+            expectedBuilderExitCode = 2;
+            expectedBuilderLogEntries = [ "/bin/missing-post-start: No such file or directory" ];
+          };
           test-runner = pkgs.runCommand "nix-bitcoin-test-runner" {
             nativeBuildInputs = [ pkgs.python3 ];
           } ''

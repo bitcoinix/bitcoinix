@@ -136,7 +136,7 @@ let
   '' + optionalString (cfg.btcpayserver.rootpath != null) ''
     rootpath=${cfg.btcpayserver.rootpath}
   '' + optionalString (cfg.btcpayserver.lightningBackend == "clightning") ''
-    btclightning=type=clightning;server=unix:///${cfg.clightning.dataDir}/${nbLib.networkName { mainnet = "bitcoin"; }}/lightning-rpc
+    btclightning=type=clightning;server=unix:///${cfg.clightning.networkDir}/lightning-rpc
   '' + optionalString (cfg.btcpayserver.lightningBackend == "lnd")
     (
       "btclightning=type=lnd-rest;" +

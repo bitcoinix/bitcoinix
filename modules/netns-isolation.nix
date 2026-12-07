@@ -103,27 +103,18 @@ let
 
   # Symmetric netns connection matrix
   # if clightning.connections = [ "bitcoind" ]; then
-  #   availableNetns.bitcoind = [ "clighting" ];
+  #   availableNetns.bitcoind = [ "clightning" ];
   #   and
-  #   availableNetns.clighting = [ "bitcoind" ];
-  #
-  # TODO-EXTERNAL:
-  # Although negligible for our purposes, this calculation's runtime
-  # is in the order of (number of connections * number of services),
-  # because attrsets and lists are fully copied on each update with '//' or '++'.
-  # This can only be improved with an update in the nix language.
-  #
+  #   availableNetns.clightning = [ "bitcoind" ];
   availableNetns = let
-    # base = { clightning = [ "bitcoind" ]; ... }
-    base = builtins.mapAttrs (_: v:
-      builtins.filter isEnabled v.connections
-    ) enabledServices;
+    outgoing = mapAttrs (_: service: filter isEnabled service.connections) enabledServices;
+    incoming = builtins.groupBy (edge: edge.to) (concatLists (mapAttrsToList (from: peers:
+      map (to: { inherit from to; }) peers
+    ) outgoing));
   in
-    foldl (xs: s1:
-      foldl (xs: s2:
-        xs // { "${s2}" = xs.${s2} ++ [ s1 ]; }
-      ) xs cfg.services.${s1}.connections
-    ) base (builtins.attrNames base);
+    # The firewall script is a restart trigger. Preserve duplicates and list
+    # configured peers first, then reverse connections in service name order.
+    mapAttrs (name: peers: peers ++ map (edge: edge.from) (incoming.${name} or [])) outgoing;
 
   enabledServices = filterAttrs (n: _: isEnabled n) cfg.services;
   isEnabled = x: config.services.${x}.enable;
@@ -430,9 +421,7 @@ in {
         };
       };
     in
-      foldl (services: n:
-        services // (makeNetnsServices n netns.${n})
-      ) {} (builtins.attrNames netns)
+      concatMapAttrs makeNetnsServices netns
     );
   }
 

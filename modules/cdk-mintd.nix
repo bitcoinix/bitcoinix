@@ -142,7 +142,7 @@ let
       };
       database.engine = "sqlite";
       signatory.enabled = false;
-      payment_backend = (cfg.settings.payment_backend or {}) // {
+      payment_backend = {
         backend = if isLnd then "lnd" else "cln";
         unit = "sat";
       };

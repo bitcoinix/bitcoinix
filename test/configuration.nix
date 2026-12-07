@@ -2124,6 +2124,20 @@ let
       expr = getRestAddresses netns;
       expected = with netns.nix-bitcoin.netns-isolation.netns; [ lnd.address clightning.address ];
     };
+    testNetnsConnectionOrder = let
+      config = evaluate {
+        services.charge-lnd.enable = true;
+        services.electrs.enable = true;
+        nix-bitcoin.netns-isolation = {
+          enable = true;
+          services.electrs.connections = lib.mkForce [ "lnd" "nginx" "bitcoind" "lnd" ];
+          services.lnd.connections = [ "electrs" ];
+        };
+      };
+    in {
+      expr = config.nix-bitcoin.netns-isolation.netns.electrs.availableNetns;
+      expected = [ "lnd" "bitcoind" "lnd" "charge-lnd" "lnd" ];
+    };
     testMempoolWaitsForSecrets = {
       expr = with mempool.systemd.services.mempool;
         map (lib.elem "nix-bitcoin-secrets.target") [ wants after ];

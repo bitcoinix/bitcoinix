@@ -375,8 +375,8 @@ in {
         }
 
         # Make all other files accessible to root only, including dotfiles.
-        while IFS= read -r -d "" file; do
-          file=''${file#./}
+        shopt -s dotglob nullglob
+        for file in *; do
           isProcessed "$file" && continue
           if [[ -L $file ]]; then
             # chmod would follow the link and change its target
@@ -385,7 +385,7 @@ in {
             chown root: -- "$file"
             chmod 0440 -- "$file"
           fi
-        done < <(find . -mindepth 1 -maxdepth 1 -print0)
+        done
 
         # Now make the secrets dir accessible to other users
         chmod 0751 "$dir"
