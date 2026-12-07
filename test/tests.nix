@@ -65,6 +65,9 @@ let
         # Take rbitcoin's RPC port before rbitcoin does, one of them while
         # churning fds
         (mkIfTest "rbitcoin" [ socat python3 ])
+        # Backs up and restores the explorer's store, and takes rbitcoin's
+        # Esplora port
+        (mkIfTest "rbitcoin-space-follows-node" [ sqlite socat ])
       ]);
 
       tests.bitcoind = cfg.bitcoind.enable;
@@ -194,7 +197,7 @@ let
           ++ optional cfg.unbeholden-wallet.enable "unbeholden-wallet"
           ++ optional (cfg.btcpayserver.enable && cfg.nbxplorer.tor.enforce) "nbxplorer"
           ++ filter (service: cfg.${service}.enable && cfg.${service}.tor.enforce) [
-            "bitcoind" "btcpayserver" "clightning" "electrs" "fulcrum" "lnd" "mempool" "rtl" "unbeholden-lnurl" "cdk-mintd" "orchard" "barkd" "rbitcoin"
+            "bitcoind" "btcpayserver" "clightning" "electrs" "fulcrum" "lnd" "mempool" "rtl" "unbeholden-lnurl" "cdk-mintd" "orchard" "barkd" "rbitcoin" "rbitcoin-space"
           ];
         # The complete allow list of each restricted unit
         allow = [ "127.0.0.1/32" "::1/128" ]
@@ -499,6 +502,7 @@ let
         port = 18454;
         rpc.port = 18453;
         electrum.port = 50003;
+        esplora.port = 3003;
         # Sync from bitcoind only, so the test needs no internet access
         connect = [
           (config.nix-bitcoin.lib.addressWithPort cfg.bitcoind.address cfg.bitcoind.port)
@@ -511,8 +515,9 @@ let
         rpc = cfg.rbitcoin.rpc.enable;
         rpcPortOwnedBy = "${cfg.rbitcoin.rpc.portOwnedBy}";
         electrum = cfg.rbitcoin.electrum.enable;
-        inherit (cfg.rbitcoin) coldDataDir;
+        inherit (cfg.rbitcoin) dataDir coldDataDir;
       };
+      tests.rbitcoin-space = cfg.rbitcoin-space.enable;
       nix-bitcoin.netns-isolation.services.rbitcoin.connections =
         mkIf cfg.rbitcoin.enable [ "bitcoind" ];
 
@@ -536,6 +541,7 @@ let
           mempool = cfg.mempool.package;
           barkd = cfg.barkd.package;
           rbitcoin = cfg.rbitcoin.package;
+          rbitcoin-space = cfg.rbitcoin-space.package;
         });
 
       tests.backups = cfg.backups.enable;
@@ -768,6 +774,22 @@ let
       tests.rbitcoin = mkForce false;
     };
 
+    # rbitcoin.space, the block explorer, on rbitcoin
+    rbitcoinSpace = {
+      imports = [ scenarios.regtestBase ];
+      services.rbitcoin-space.enable = true;
+      # The explorer uses the unix socket. The TCP RPC is for other clients:
+      # test that the explorer sends nothing to its port.
+      services.rbitcoin.rpc.enable = true;
+      # Shows the explorer's and rbitcoin's versions
+      nix-bitcoin.nodeinfo.enable = true;
+    };
+    # With the Tor settings of secure-node.nix, as in `rbitcoinMempoolNetns`
+    rbitcoinSpaceNetns = {
+      imports = with scenarios; [ rbitcoinSpace netnsBase ../modules/presets/enable-tor.nix ];
+      services.rbitcoin.tor.proxy = false;
+    };
+
     # netns and regtest, without secure-node.nix
     netnsRegtest = let
       # Unlike `regtest`, give clnrest's certs a dir of their own.
@@ -823,6 +845,8 @@ let
       # Mines blocks and follows them in mempool, so it needs this fixture's
       # wallet and `num_blocks`
       tests.rbitcoin-mempool = config.services.mempool.enable && config.services.mempool.electrumServer == "rbitcoin";
+      # Mines blocks with this fixture's wallet
+      tests.rbitcoin-space-follows-node = config.services.rbitcoin-space.enable;
 
       services.bitcoind.network = "regtest";
       systemd.services.bitcoind.postStart = mkAfter ''
