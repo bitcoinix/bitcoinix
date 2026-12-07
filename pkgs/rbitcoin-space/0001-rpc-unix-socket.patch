@@ -1,0 +1,99 @@
+diff --git a/crates/node/src/rpc.rs b/crates/node/src/rpc.rs
+index 1cbb08a..10e36c8 100644
+--- a/crates/node/src/rpc.rs
++++ b/crates/node/src/rpc.rs
+@@ -145,7 +145,9 @@ impl fmt::Debug for Rpc {
+ 
+ impl Rpc {
+     /// `host`, `port`, `user` and `password` are `{NET}_RPC_*`. Authenticates with HTTP Basic,
+-    /// which rbitcoin accepts when it runs with `--rpc-cookie-file`.
++    /// which rbitcoin accepts when it runs with `--rpc-cookie-file`. A `host` that is an absolute
++    /// path is rbitcoin's unix socket (`--rpc-socket`): `port` is ignored, and the credentials
++    /// are not sent there.
+     pub fn new(host: &str, port: u16, user: &str, password: &str) -> Result<Self, Error> {
+         Self::with_limits(host, port, user, password, Limits::default())
+     }
+@@ -158,11 +160,14 @@ impl Rpc {
+         limits: Limits,
+     ) -> Result<Self, Error> {
+         let host = host.trim();
+-        if host.is_empty() || host.contains(['/', '@', '?', '#']) {
++        let socket = host.starts_with('/');
++        if host.is_empty() || (!socket && host.contains(['/', '@', '?', '#'])) {
+             return Err(Error::Config("bad host"));
+         }
+         // A bare IPv6 address needs brackets in a URL.
+-        let authority = if host.contains(':') && !host.starts_with('[') {
++        let authority = if socket {
++            host.to_owned()
++        } else if host.contains(':') && !host.starts_with('[') {
+             format!("[{host}]:{port}")
+         } else {
+             format!("{host}:{port}")
+@@ -177,13 +182,23 @@ impl Rpc {
+         base64(format!("{user}:{password}").as_bytes(), &mut basic);
+         let header = HeaderValue::try_from(basic)
+             .map_err(|_| Error::Config("credentials do not fit in a header"))?;
+-        let endpoint = Endpoint::Tcp {
+-            origin: format!("http://{authority}"),
+-            base_path: String::new(),
++        let endpoint = if socket {
++            Endpoint::Unix(host.into())
++        } else {
++            Endpoint::Tcp {
++                origin: format!("http://{authority}"),
++                base_path: String::new(),
++            }
++        };
++        let transport = Transport::new(&endpoint, limits.timeout, limits.max_response_bytes);
++        // The socket's file permissions authenticate: send no credentials there
++        let transport = if socket {
++            transport
++        } else {
++            transport.with_authorization(header)
+         };
+         Ok(Self {
+-            transport: Transport::new(&endpoint, limits.timeout, limits.max_response_bytes)
+-                .with_authorization(header),
++            transport,
+             slots: Arc::new(Semaphore::new(limits.max_concurrent)),
+             timeout: limits.timeout,
+             authority: authority.into(),
+@@ -668,6 +683,7 @@ mod tests {
+         assert!(Rpc::new("::1", 8332, "u", "p").is_ok());
+         assert!(Rpc::new("", 8332, "u", "p").is_err());
+         assert!(Rpc::new("host/path", 8332, "u", "p").is_err());
++        assert!(Rpc::new("/run/rbitcoin/rpc.sock", 8332, "u", "p").is_ok());
+         assert!(Rpc::new("user@host", 8332, "u", "p").is_err());
+         assert!(Rpc::new("host", 8332, "a:b", "p").is_err());
+         assert!(Rpc::new("host", 8332, "u", "line\nbreak").is_ok());
+diff --git a/crates/server/src/config.rs b/crates/server/src/config.rs
+index 246c5e2..69f443e 100644
+--- a/crates/server/src/config.rs
++++ b/crates/server/src/config.rs
+@@ -896,8 +896,10 @@ fn network_config(
+         return Err(format!("{} is partly configured", network.name()));
+     };
+ 
+-    if !is_host(&host) {
+-        return Err(format!("{p}_RPC_HOST is not a host name or IP address"));
++    if !(is_host(&host) || host.starts_with('/')) {
++        return Err(format!(
++            "{p}_RPC_HOST is not a host name, an IP address or an absolute unix socket path"
++        ));
+     }
+     if user.contains(':') {
+         return Err(format!("{p}_RPC_USER cannot contain ':'"));
+diff --git a/docs/CONFIG.md b/docs/CONFIG.md
+index a27f294..8b3d84c 100644
+--- a/docs/CONFIG.md
++++ b/docs/CONFIG.md
+@@ -18,7 +18,7 @@ A network is enabled when all six of its variables are set, and disabled when no
+ 
+ | Variable | Format |
+ |---|---|
+-| `{NET}_RPC_HOST` | Host name or IP address of rbitcoin's JSON-RPC (`--rpc-listen`) |
++| `{NET}_RPC_HOST` | Host name or IP address of rbitcoin's JSON-RPC (`--rpc-listen`), or the absolute path of its unix socket (`--rpc-socket`). The socket ignores `{NET}_RPC_PORT`, and the credentials are not sent there |
+ | `{NET}_RPC_PORT` | Port, 1 to 65535 |
+ | `{NET}_RPC_USER` | HTTP Basic user |
+ | `{NET}_RPC_PASSWORD` | HTTP Basic password. Held in a type that prints as `<redacted>` and never leaves the server |
