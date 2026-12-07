@@ -3,8 +3,7 @@ def test_cdk_mintd():
     data = test_data["cdk-mintd"]
     assert_running("cdk-mintd")
     url = f"http://{ip('cdk-mintd')}:{data['port']}/v1"
-    wait_until(f"curl -fsS {url}/info", timeout=60, debug_units=("cdk-mintd",))
-    info = succeed_json(f"curl -fsS {url}/info")
+    info = json.loads(wait_until(f"curl -fsS {url}/info", timeout=60, debug_units=("cdk-mintd",)))
     assert info["name"] == "Bitcoinix test mint", info
     methods = {m["method"] for m in info["nuts"]["4"]["methods"]}
     assert "bolt11" in methods, info
@@ -26,12 +25,11 @@ def test_cdk_mintd():
 
     # A real invoice from the selected backend, not the fake-wallet backend.
     command = post("mint/quote/bolt11", {"amount": 1000, "unit": "sat"})
-    wait_until(
-        command + " | jq -e '.request | startswith(\"lnbcrt\")'",
+    quote = json.loads(wait_until(
+        command + " | jq -e 'select(.request | startswith(\"lnbcrt\"))'",
         timeout=60,
         debug_units=("cdk-mintd", data["backend"]),
-    )
-    quote = succeed_json(command)
+    ))
     assert quote["state"] == "UNPAID", quote
     if data["backend"] == "lnd":
         invoice = succeed_json(f"lncli decodepayreq {quote['request']}")

@@ -23,20 +23,13 @@ let
     shellcheck = {
       runtimeInputs = with pkgs; [ shellcheck findutils gnugrep ];
       text = ''
-        failed=0
-        while IFS= read -r -d "" path; do
-          # Run from the file's directory so that shellcheck can follow sourced
-          # files (`--external-sources`)
-          if ! (cd "''${path%/*}" && shellcheck --external-sources --shell bash "''${path##*/}"); then
-            echo "shellcheck failed: $path"
-            failed=1
-          fi
-        done < <(
-          find . -type f ! -path './.git/*' -name '*.sh' -print0
-          find . -type f ! -path './.git/*' ! -name '*.*' \
-            -exec grep -lZP '\A^#! */usr/bin/env (?:nix-shell|bash)' {} +
+        mapfile -d "" -t files < <(
+          find . -path ./.git -prune -o -type f \( \
+            -name '*.sh' -print0 -o \
+            ! -name '*.*' -exec grep -lZP '\A^#! */usr/bin/env (?:nix-shell|bash)' {} + \
+          \)
         )
-        exit "$failed"
+        shellcheck --external-sources --source-path=SCRIPTDIR --shell bash "''${files[@]}"
       '';
     };
     # Nix antipatterns, configured in ../statix.toml
