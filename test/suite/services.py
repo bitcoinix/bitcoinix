@@ -493,6 +493,85 @@ def test_rbitcoin():
     succeed(f"cmp /run/rbitcoin-rpc.pending {cookie}")
     assert_full_match(f"{rpc} --user \"$(cat {cookie})\"", "200")
 
+def rbitcoin_space_wait_ready():
+    # `ready` needs an accepted RPC call and a connected Electrum client.
+    # The RPC check repeats every 30 s, so a failing RPC shows within that time.
+    machine.wait_until_succeeds(
+        f"[[ $(curl -sS http://{ip('rbitcoin-space')}:60847/readyz | jq -r .networks.regtest.rpc) == ok ]]"
+    )
+    machine.wait_until_succeeds(
+        f"curl -fsS -o /dev/null http://{ip('rbitcoin-space')}:60847/readyz"
+    )
+
+
+@test("rbitcoin-space")
+def test_rbitcoin_space():
+    assert_running("rbitcoin-space")
+    rbitcoin_space_wait_ready()
+    # Both are probed after Electrum connects, so they can trail `ready`
+    readyz = f"curl -sS http://{ip('rbitcoin-space')}:60847/readyz | jq -r .networks.regtest"
+    machine.wait_until_succeeds(f"[[ $({readyz}.address_index) == on ]]")
+    machine.wait_until_succeeds(f"[[ $({readyz}.store) == ok ]]")
+
+    base = f"http://{ip('rbitcoin-space')}:60847"
+    # The frontend, from the package's web directory
+    succeed(f"curl -fsS {base}/ | grep -qi '<!doctype html>'")
+    # The Esplora-compatible API, answered through rbitcoin's Esplora server
+    node_height = succeed("runuser -u operator -- rbitcoin-cli getblockcount").strip()
+    machine.wait_until_succeeds(
+        f"[[ $(curl -fsS {base}/regtest/api/blocks/tip/height) == {node_height} ]]"
+    )
+
+    # The explorer calls rbitcoin's RPC through its unix socket, and holds no
+    # RPC credential
+    pid = succeed("systemctl show -p MainPID --value rbitcoin-space").strip()
+    succeed(
+        f"tr '\\0' '\\n' < /proc/{pid}/environ"
+        " | grep -qxF REGTEST_RPC_HOST=/run/rbitcoin-rpc-socket/rpc.sock"
+    )
+    if test_data["rbitcoin"]["rpc"]:
+        cookie = succeed("cut -d: -f2 /run/rbitcoin/rpc.cookie").strip()
+        machine.fail(f"grep -qaF {cookie} /proc/{pid}/environ")
+
+    # Without netns isolation, any local user can listen on rbitcoin's TCP
+    # RPC port while rbitcoin doesn't hold it. Close rbitcoin's RPC listener
+    # while its process keeps running, and listen on the port as another
+    # user, who records every connection: the explorer, whose mempool tracker
+    # calls RPC about once a second, makes none, and its RPC keeps working.
+    if not test_data["rbitcoin"]["rpc"] or "netns-isolation" in enabled_tests:
+        return
+    connections = "/tmp/rbitcoin-space-squatter.log"
+    succeed(
+        f"install -o nobody -m 600 /dev/null {connections}",
+        "printf '%s\\n' '#!/bin/sh'"
+        f" 'echo connection >> {connections}'"
+        f" 'timeout 1 cat >> {connections}'"
+        " 'printf \"HTTP/1.1 401 Unauthorized\\r\\nContent-Length: 0\\r\\n\\r\\n\"'"
+        " > /tmp/rbitcoin-space-squatter",
+        "chmod 755 /tmp/rbitcoin-space-squatter",
+        "ss -K -tl 'sport = :18453' >/dev/null"
+        " && systemd-run --uid=nobody --unit=rbitcoin-space-squatter"
+        " --setenv=PATH=/run/current-system/sw/bin"
+        " \"$(readlink -f \"$(command -v socat)\")\""
+        " TCP-LISTEN:18453,bind=127.0.0.1,reuseaddr,fork EXEC:/tmp/rbitcoin-space-squatter",
+    )
+    count = f"grep -c '^connection$' {connections} || true"
+    # The squatter records the test driver's check of the port
+    wait_for_open_port("127.0.0.1", 18453)
+    seen = succeed(count)
+    # The explorer's RPC check repeats every 30 s
+    since = succeed("date +%s").strip()
+    machine.sleep(35)
+    succeed(f"[[ $(curl -sS {base}/readyz | jq -r .networks.regtest.rpc) == ok ]]")
+    assert_full_match(count, seen)
+    machine.fail(f"journalctl -u rbitcoin-space --since=@{since} --grep '^Stopped rbitcoin.space'")
+    succeed("systemctl stop rbitcoin-space-squatter")
+    # rbitcoin opens its closed TCP listener again when it restarts, and the
+    # explorer restarts with it
+    succeed("systemctl restart rbitcoin")
+    rbitcoin_space_wait_ready()
+
+
 @test("clightning")
 def test_clightning():
     assert_running("clightning")

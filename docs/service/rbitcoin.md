@@ -26,11 +26,11 @@ Things to know before enabling it:
   `boot.kernel.sysctl."net.ipv6.bindv6only"` is set (on the host only: a
   network namespace starts with 0).
 - **RPC access is admin access.** rbitcoin has no restricted or read-only
-  credential: anyone in group `rbitcoinrpc` (the operator and the mempool
-  user), who can connect to the RPC unix socket and read the RPC cookie, can
-  call every method, including `stop` and `invalidateblock`. With bitcoind,
-  mempool only holds a whitelisted `public` user, so a compromised mempool
-  backend is a bigger risk here.
+  credential: anyone in group `rbitcoinrpc` (the operator, mempool and
+  rbitcoin.space), who can connect to the RPC unix socket and read the RPC
+  cookie, can call every method, including `stop` and `invalidateblock`.
+  With bitcoind, mempool only holds a whitelisted `public` user, so a
+  compromised mempool backend is a bigger risk here.
 - **Own data directory.** rbitcoin keeps its own archive format
   (`services.rbitcoin.dataDir`, default `/var/lib/rbitcoin`) and cannot reuse
   bitcoind's blocks. A mainnet sync downloads and stores the whole chain again.
@@ -52,12 +52,19 @@ Things to know before enabling it:
   rbitcoin restarts, sees the addresses looked up in the explorer and can
   answer with forged data. Enable it when other users have accounts on the
   host.
+- **Esplora.** `services.rbitcoin.esplora.enable` serves the Esplora REST API
+  on port 3002 (rbitcoin's own default, 3000, is RTL's). Like Electrum, it has
+  no authentication. It opens once rbitcoin has caught up, and with
+  `services.rbitcoin.shIndex` only once the address index has reached the
+  tip. Its address and scripthash routes need that index, and unlike
+  `electrum.enable`, `esplora.enable` does not turn `shIndex` on: without it,
+  Esplora opens right after catch-up and those routes fail.
 - **RPC.** rbitcoin always serves its Bitcoin Core compatible JSON-RPC subset
   on the unix socket `/run/rbitcoin-rpc-socket/rpc.sock`
   (`services.rbitcoin.rpcSocket`), for group `rbitcoinrpc`, without a
-  credential. The operator's `rbitcoin-cli` and mempool use it. Only rbitcoin
-  can create the socket in its directory, so its clients can't reach another
-  local user's listener instead. When rbitcoin opens RPC depends on its
+  credential. The operator's `rbitcoin-cli`, mempool and rbitcoin.space use
+  it. Only rbitcoin can create the socket in its directory, so its clients
+  can't reach another local user's listener instead. When rbitcoin opens RPC depends on its
   address index. On a fresh node, until the index is built (and always
   without `services.rbitcoin.shIndex`), it opens RPC as it starts, before the
   sync. Once the index exists, a restarted rbitcoin opens RPC only after it
@@ -74,8 +81,8 @@ Things to know before enabling it:
   process holds the port, and removes it when rbitcoin stops, and within
   about 5 seconds when rbitcoin closes the port while it keeps running. A
   client that keeps the cookie can still send it to the port in those
-  seconds, so local clients should use the socket: mempool doesn't use the
-  TCP port, and doesn't enable it.
+  seconds, so local clients should use the socket: mempool and rbitcoin.space
+  don't use the TCP port, and don't enable it.
 - **Network.** rbitcoin syncs the deployment's network,
   `services.bitcoind.network`, unless `services.rbitcoin.network` is set.
   mempool on rbitcoin labels blocks with the deployment's network, so

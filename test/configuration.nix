@@ -219,7 +219,7 @@ let
   disabledEntryIds = [
     # electrs's and fulcrum's
     { bitcoind = 16; custom = 31; }
-    # rbitcoin's
+    # rbitcoin's and rbitcoin-space's
     { bitcoind = 35; custom = 38; }
   ];
   # Enabled entries that share an id, and the shared ids in the error
@@ -237,6 +237,13 @@ let
         nix-bitcoin.netns-isolation.services.bitcoind.id = lib.mkForce 35;
       };
       shared = "35 (bitcoind, rbitcoin)";
+    }
+    {
+      module = {
+        services.rbitcoin-space.enable = true;
+        nix-bitcoin.netns-isolation.services.bitcoind.id = lib.mkForce 38;
+      };
+      shared = "38 (bitcoind, rbitcoin-space)";
     }
   ];
   # Whether netns-isolation rejects a node that forwards for other networks
@@ -681,6 +688,10 @@ let
       enable = true;
       dataDir = "/srv/Node's archive";
       coldDataDir = "/srv/Bitcoin Archive %m \\ \"x\"";
+    };
+    services.rbitcoin-space = {
+      enable = true;
+      dataDir = "/srv/Explorer's store %m";
     };
   };
   rbitcoinTmpfiles = pkgs.writeText "rbitcoin-tmpfiles.conf"
@@ -1651,6 +1662,37 @@ let
         [ ]
       ];
     };
+    # rbitcoin's Esplora listener, which RTL's default port would take
+    testRbitcoinEsploraCollides = let
+      collisions = module: builtins.filter (lib.hasInfix "collides")
+        (failedAssertions (evaluate module));
+    in {
+      expr = map collisions [
+        {
+          services.rtl.enable = true;
+          services.rbitcoin = { enable = true; esplora = { enable = true; port = 3000; }; };
+        }
+        { services.rbitcoin = { enable = true; rpc.enable = true; esplora = { enable = true; port = 8332; }; }; }
+        {
+          nix-bitcoin.netns-isolation.enable = true;
+          services.rtl.enable = true;
+          services.rbitcoin = { enable = true; esplora = { enable = true; port = 3000; }; };
+        }
+        { services.rtl.enable = true; services.rbitcoin = { enable = true; esplora.enable = true; }; }
+      ];
+      expected = [
+        [ ''
+          services.rbitcoin.esplora.port (127.0.0.1:3000) collides
+          with services.rtl.port (127.0.0.1:3000). Set a different port.
+        '' ]
+        [ ''
+          services.rbitcoin.rpc.port (127.0.0.1:8332) collides
+          with services.rbitcoin.esplora.port (127.0.0.1:8332). Set a different port.
+        '' ]
+        [ ]
+        [ ]
+      ];
+    };
     # Listeners in different network namespaces don't collide, and the
     # bitcoind-remote preset's addresses are the remote node's
     testRbitcoinCollisionsOnlyBetweenLocalListeners = let
@@ -1744,6 +1786,7 @@ let
     testRbitcoinQuotesTmpfilesPaths = {
       expr = lib.filter (lib.hasPrefix "d \"/srv/") rbitcoinOddPaths.systemd.tmpfiles.rules;
       expected = [
+        ''d "/srv/Explorer's store %%m" 0700 rbitcoin-space rbitcoin-space - -''
         ''d "/srv/Node's archive" 0750 rbitcoin rbitcoin - -''
         ''d "/srv/Bitcoin Archive %%m \\ \"x\"" 0750 rbitcoin rbitcoin - -''
       ];
@@ -1765,6 +1808,11 @@ let
         "ReadWritePaths=/run/rbitcoin-rpc-socket"
       ];
     };
+    # The explorer's data directory, like rbitcoin's
+    testRbitcoinSpaceQuotesUnitPaths = {
+      expr = rbitcoinOddPaths.systemd.services.rbitcoin-space.serviceConfig.ReadWritePaths;
+      expected = [ ''"/srv/Explorer's store %%m"'' ];
+    };
     # Tor refuses local and private peers, see `torRefuses` in the module
     testRbitcoinRejectsLocalPeersThroughTor = let
       refused = proxy: peer: lib.any (lib.hasInfix "services.rbitcoin.connect has local or private peers")
@@ -1781,6 +1829,94 @@ let
     in {
       expr = map (refused true) peers ++ map (refused false) peers;
       expected = lib.genList (_: true) 14 ++ lib.genList (_: false) 6 ++ lib.genList (_: false) 20;
+    };
+    # The explorer's listener keeps a wildcard address, while its connections
+    # to rbitcoin's wildcard listeners go to loopback. RPC goes to rbitcoin's
+    # unix socket, whatever its TCP address.
+    testRbitcoinSpaceListenAddress = let
+      env = address: (evaluate {
+        services.rbitcoin-space = { enable = true; inherit address; };
+        services.rbitcoin = {
+          rpc.address = address;
+          electrum.address = address;
+          esplora.address = address;
+        };
+      }).systemd.services.rbitcoin-space.environment;
+      addresses = address: with env address; {
+        inherit LISTEN_ADDR MAINNET_RPC_HOST MAINNET_ELECTRUM_ADDR MAINNET_ESPLORA_URL;
+      };
+    in {
+      expr = map addresses [ "0.0.0.0" "::" "10.0.0.2" ];
+      expected = [
+        {
+          LISTEN_ADDR = "0.0.0.0:60847";
+          MAINNET_RPC_HOST = "/run/rbitcoin-rpc-socket/rpc.sock";
+          MAINNET_ELECTRUM_ADDR = "127.0.0.1:50001";
+          MAINNET_ESPLORA_URL = "http://127.0.0.1:3002";
+        }
+        {
+          LISTEN_ADDR = "[::]:60847";
+          MAINNET_RPC_HOST = "/run/rbitcoin-rpc-socket/rpc.sock";
+          MAINNET_ELECTRUM_ADDR = "[::1]:50001";
+          MAINNET_ESPLORA_URL = "http://[::1]:3002";
+        }
+        {
+          LISTEN_ADDR = "10.0.0.2:60847";
+          MAINNET_RPC_HOST = "/run/rbitcoin-rpc-socket/rpc.sock";
+          MAINNET_ELECTRUM_ADDR = "10.0.0.2:50001";
+          MAINNET_ESPLORA_URL = "http://10.0.0.2:3002";
+        }
+      ];
+    };
+    # The explorer serves the network rbitcoin syncs, the deployment's by
+    # default. It has no testnet3, which only an explicit rbitcoin network sets.
+    testRbitcoinSpaceFollowsDeploymentNetwork = let
+      explorer = module: let
+        config = evaluate {
+          imports = [ module ];
+          services.rbitcoin-space.enable = true;
+        };
+        env = config.systemd.services.rbitcoin-space.environment;
+      in {
+        inherit (config.services.rbitcoin) network;
+        rpcPorts = lib.filterAttrs (name: _: lib.hasSuffix "_RPC_PORT" name) env;
+        failedAssertions = failedAssertions config;
+      };
+    in {
+      expr = map explorer [
+        { services.bitcoind.network = "signet"; }
+        { services.bitcoind.network = "testnet4"; }
+        { services.rbitcoin.network = "testnet"; }
+      ];
+      expected = [
+        { network = "signet"; rpcPorts.SIGNET_RPC_PORT = "38332"; failedAssertions = []; }
+        { network = "testnet4"; rpcPorts.TESTNET4_RPC_PORT = "48332"; failedAssertions = []; }
+        {
+          network = "testnet";
+          rpcPorts.UNSUPPORTED_RPC_PORT = "18332";
+          failedAssertions = [ ''
+            services.rbitcoin-space supports services.rbitcoin.network mainnet, signet,
+            testnet4 and regtest, not testnet.
+          '' ];
+        }
+      ];
+    };
+    testRbitcoinSpaceRequiresRbitcoin0_10 = let
+      withRbitcoin = version: failedAssertions (evaluate {
+        services.rbitcoin-space.enable = true;
+        services.rbitcoin.package = lib.mkIf (version != null)
+          (pkgs.rbitcoin.overrideAttrs {
+            inherit version;
+            __intentionallyOverridingVersion = true;
+          });
+      });
+    in {
+      expr = map withRbitcoin [ null "0.10.0" "0.10.1" "0.9.2" ];
+      expected = [ [] [] [] [ ''
+        services.rbitcoin-space requires rbitcoin 0.10.0 or later, but
+        services.rbitcoin.package is 0.9.2.
+        Use nixpkgs' rbitcoin 0.10.0 or later (the default).
+      '' ] ];
     };
     testLightningRejectsPortCollision = {
       expr = map (lib.hasInfix "LND and clightning can't both bind")
@@ -3880,13 +4016,15 @@ else
     # literal names (no unescaping, no `%m` for the machine id)
     (
       fail() { echo "rbitcoin tmpfiles: $*" >&2; exit 1; }
-      sed 's/ rbitcoin rbitcoin / - - /' ${rbitcoinTmpfiles} > rbitcoin-tmpfiles.conf
+      sed 's/ rbitcoin rbitcoin / - - /; s/ rbitcoin-space rbitcoin-space / - - /' ${rbitcoinTmpfiles} \
+        > rbitcoin-tmpfiles.conf
       mkdir tmpfiles-root
       ${pkgs.systemd}/bin/systemd-tmpfiles --create --root="$PWD/tmpfiles-root" "$PWD/rbitcoin-tmpfiles.conf" \
         || fail "systemd-tmpfiles rejected the rules"
       [[ -d "tmpfiles-root/srv/Node's archive" ]] || fail "no dataDir"
       [[ -d 'tmpfiles-root/srv/Bitcoin Archive %m \ "x"' ]] || fail "no coldDataDir"
-      [[ $(find tmpfiles-root -mindepth 2 | wc -l) == 2 ]] || fail "other paths: $(find tmpfiles-root)"
+      [[ -d "tmpfiles-root/srv/Explorer's store %m" ]] || fail "no rbitcoin-space dataDir"
+      [[ $(find tmpfiles-root -mindepth 2 | wc -l) == 3 ]] || fail "other paths: $(find tmpfiles-root)"
     )
 
     # The port check's awk program on `ss` lines

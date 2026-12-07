@@ -143,6 +143,12 @@ let
     exec "$@"
   '';
 
+  # A path as one literal field of a unit's dependency and sandboxing
+  # settings (`RequiresMountsFor`, `ReadWritePaths`), or of a tmpfiles.d line.
+  # Both split unquoted values at whitespace, unescape backslashes in double
+  # quotes, and expand `%` specifiers.
+  quotedPath = path: ''"${replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] (toString path)}"'';
+
   # Used for ExecStart*
   # systemd sets HOME to the home of `User=` also for `+` commands. The service
   # user can write there, so tools like curl or jq would load config files from it
