@@ -193,6 +193,48 @@ let
         default = 50001;
         description = "Port to listen for Electrum connections.";
       };
+      portOwnedBy = mkOption {
+        internal = true;
+        readOnly = true;
+        default = portOwnedBy "electrum" cfg.electrum.address cfg.electrum.port;
+        description = ''
+          Script that exits 0 if the process with the given pid owns the
+          Electrum port. Used by `rbitcoin-space-servers`.
+        '';
+      };
+    };
+    esplora = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether to serve the Esplora REST API over TCP (unauthenticated, like
+          Electrum). Address and scripthash routes need
+          {option}`services.rbitcoin.shIndex`. The listener opens only after
+          rbitcoin has caught up, and with `shIndex` only once the scripthash
+          index has reached the tip.
+        '';
+      };
+      address = mkOption {
+        type = nbLib.types.ipAddress;
+        default = "127.0.0.1";
+        description = "Address to listen for Esplora connections.";
+      };
+      port = mkOption {
+        type = nbLib.types.nonZeroPort;
+        # rbitcoin's default, 3000, is RTL's default port
+        default = 3002;
+        description = "Port to listen for Esplora connections.";
+      };
+      portOwnedBy = mkOption {
+        internal = true;
+        readOnly = true;
+        default = portOwnedBy "esplora" cfg.esplora.address cfg.esplora.port;
+        description = ''
+          Script that exits 0 if the process with the given pid owns the
+          Esplora port. Used by `rbitcoin-space-servers`.
+        '';
+      };
     };
     logLevel = mkOption {
       type = types.enum [ "trace" "debug" "info" "warn" "error" ];
@@ -279,7 +321,7 @@ let
     inherit ipv4 value;
     wildcard = !hasInfix "1" value;
   };
-  inherit (config.services) bitcoind electrs fulcrum;
+  inherit (config.services) bitcoind electrs fulcrum rtl;
 
   # The TCP listeners of rbitcoin and of the services whose default ports are
   # rbitcoin's (Core's), or whose default address is, like rbitcoin's,
@@ -300,7 +342,8 @@ let
   rbitcoinListeners = map (l: listener "rbitcoin" "services.rbitcoin.${l.name}" l.address l.port) (
     optional cfg.listen { name = "port"; inherit (cfg) address port; }
     ++ optional cfg.rpc.enable { name = "rpc.port"; inherit (cfg.rpc) address port; }
-    ++ optional cfg.electrum.enable { name = "electrum.port"; inherit (cfg.electrum) address port; });
+    ++ optional cfg.electrum.enable { name = "electrum.port"; inherit (cfg.electrum) address port; }
+    ++ optional cfg.esplora.enable { name = "esplora.port"; inherit (cfg.esplora) address port; });
   # The bitcoind-remote preset keeps bitcoind enabled with the remote node's
   # addresses, and replaces the daemon with a oneshot unit. Those addresses
   # are no local listeners.
@@ -324,7 +367,8 @@ let
       (listener "electrs" "services.electrs.port" electrs.address electrs.port)
       (listener "electrs" "services.electrs.monitoringPort" electrs.address electrs.monitoringPort)
     ]
-    ++ optional fulcrum.enable (listener "fulcrum" "services.fulcrum.port" fulcrum.address fulcrum.port);
+    ++ optional fulcrum.enable (listener "fulcrum" "services.fulcrum.port" fulcrum.address fulcrum.port)
+    ++ optional rtl.enable (listener "rtl" "services.rtl.port" rtl.address rtl.port);
 
   # The addresses of each family that a listener takes: null, "any", "one"
   # or `bindTarget`'s value.
@@ -511,6 +555,7 @@ let
     "--rpc-cookie-perms" "owner"
   ]
   ++ optional cfg.electrum.enable "--electrum-listen=${listenAddress cfg.electrum.address cfg.electrum.port}"
+  ++ optional cfg.esplora.enable "--esplora-listen=${listenAddress cfg.esplora.address cfg.esplora.port}"
   # Seed hostnames go to the proxy too; rbitcoin never resolves them locally
   # while a proxy is set.
   ++ optionals cfg.tor.proxy [

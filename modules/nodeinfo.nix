@@ -50,6 +50,7 @@ let
     mempool = config.services.mempool.package;
     barkd = config.services.barkd.package;
     rbitcoin = config.services.rbitcoin.package;
+    rbitcoin-space = config.services.rbitcoin-space.package;
   };
 
   # A JSON string is also a valid Python string literal
@@ -217,6 +218,7 @@ in {
       electrs = mkInfo "";
       fulcrum = mkInfo "";
       rbitcoin = mkInfo "";
+      rbitcoin-space = mkInfo "";
       btcpayserver = mkInfo "";
       barkd = mkInfo "";
       rtl = mkInfo "";
