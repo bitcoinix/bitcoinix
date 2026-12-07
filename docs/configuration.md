@@ -260,8 +260,8 @@ You can use the same approach to allow connections to other services.
 
 ## Network namespace isolation
 
-`nix-bitcoin.netns-isolation` is experimental and disabled by default; the secure-node
-preset doesn't enable it. It runs each service listed in
+`nix-bitcoin.netns-isolation` is disabled by default, and the secure-node preset doesn't
+enable it. It runs each service listed in
 [netns-isolation.nix](https://github.com/bitcoinix/bitcoinix/blob/master/modules/netns-isolation.nix)
 in its own network namespace. This separates the services from each other and from the
 outside network. It doesn't separate them from processes in the host network namespace,

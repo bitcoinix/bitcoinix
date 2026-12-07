@@ -263,11 +263,13 @@
   # and electrs data directory, enable
   # services.backups.with-bulk-data = true;
 
-  ### netns-isolation (EXPERIMENTAL)
+  ### netns-isolation
   # Enable this module to use Network Namespace Isolation. This feature places
   # every service in its own network namespace and only allows truly necessary
   # connections between network namespaces, making sure services are isolated on
-  # a network-level as much as possible.
+  # a network-level as much as possible. It also keeps other local users off the
+  # service ports. It drops connections from your LAN and doesn't work with every
+  # setup; see "Network namespace isolation" in docs/configuration.md.
   # nix-bitcoin.netns-isolation.enable = true;
 
   # FIXME: Define your hostname.
