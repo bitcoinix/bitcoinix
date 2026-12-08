@@ -61,8 +61,11 @@ let
 
       tests.bitcoind = cfg.bitcoind.enable;
       test.data.bitcoinNetwork = cfg.bitcoind.network;
-      # lnd requires bitcoind and stops with it, also when test `lnd` is off
-      test.data.restart-bitcoind.lnd = cfg.lnd.enable;
+      test.data.restart-bitcoind = {
+        # lnd requires bitcoind and stops with it, also when test `lnd` is off
+        lnd = cfg.lnd.enable;
+        inherit (cfg.bitcoind) networkDir user;
+      };
       # These stop and start with the bridge, also when their tests are off
       test.data.netns-bridge-restart = {
         bitcoind = cfg.bitcoind.enable;
