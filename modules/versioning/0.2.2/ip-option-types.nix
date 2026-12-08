@@ -32,7 +32,7 @@ let
       && services.clightning.replication.sshfs.destination != null)
       [ "services.clightning.replication.sshfs.port" ]
     ++ optionals (services.clightning.enable && services.clightning.plugins.clboss.enable
-      && services.clightning.tor.proxy) [ "nix-bitcoin.torify" ]
+      && services.clightning.tor.proxy) [ "services.clightning.plugins.clboss.torify" ]
     ++ optionals (services.mempool.enable && services.mempool.frontend.enable)
       [ "services.mempool.frontend.address" "services.mempool.frontend.port" ]
     ++ optional (services.mempool.enable && services.mempool.tor.proxy)
@@ -40,7 +40,8 @@ let
     ++ optional (options.nix-bitcoin ? wireguard) "nix-bitcoin.wireguard.subnet";
   values = map (path: {
     name = path;
-    value = if path == "nix-bitcoin.torify" then config.nix-bitcoin.torify.drvPath
+    value = if path == "services.clightning.plugins.clboss.torify"
+      then services.clightning.plugins.clboss.torify.drvPath
       else getAttrFromPath (splitString "." path) config;
   }) paths
     ++ mapAttrsToList (name: client: {
@@ -75,7 +76,8 @@ in {
     Bitcoin Core's local peer and RPC listeners require numeric IP addresses;
     host names remain supported with the bitcoind-remote.nix preset.
     LNURL SOCKS URLs may include credentials. I2P addnodes may use port 0.
-    CLBOSS with Tor requires an IPv4 Tor SOCKS listener for the torify wrapper.
+    CLBOSS with Tor requires an IPv4 SOCKS proxy (services.clightning.proxy)
+    for its torify wrapper.
     Replace the rejected values as described in the IP option upgrade notes.
   '';
 }

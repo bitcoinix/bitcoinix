@@ -52,10 +52,10 @@ in {
       { imports = [ ../modules/presets/wireguard.nix ]; nix-bitcoin.wireguard.subnet = "10.256.0"; }
       { services.bitcoind.enable = true; nix-bitcoin.onionServices.bitcoind = { enable = true; externalPort = 0; }; }
       { services.mempool = { enable = true; tor.proxy = true; };
-        services.tor.client.socksListenAddress = lib.mkForce { unix = "/run/tor/socks"; };
+        services.tor = { enable = true; client.enable = true; client.socksListenAddress = lib.mkForce { unix = "/run/tor/socks"; }; };
       }
       { services.clightning = { enable = true; tor.proxy = true; plugins.clboss.enable = true; };
-        services.tor.client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9050; };
+        services.tor = { enable = true; client.enable = true; client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9050; }; };
       }
     ];
     expected = lib.replicate 16 true;
@@ -75,7 +75,7 @@ in {
       { imports = [ mask ]; services.bitcoind.rpc.allowip = lib.mkForce [ "192.0.2.0/24" ]; }
       { services.bitcoind = { enable = true; rpc.allowip = lib.mkIf false [ "invalid" ]; }; }
       { services.mempool = { enable = true; tor.proxy = true; };
-        services.tor.client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9150; };
+        services.tor = { enable = true; client.enable = true; client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9150; }; };
       }
     ];
     expected = lib.replicate 9 false;

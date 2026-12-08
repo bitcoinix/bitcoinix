@@ -174,6 +174,7 @@ in {
   testOrchardCustomTorProxy = {
     expr = let config = orchard {
       services.orchard.tor.proxy = true;
+      services.tor = { enable = true; client.enable = true; };
       services.tor.client.socksListenAddress = { addr = "127.0.0.2"; port = 9150; };
     }; in {
       enforce = config.services.orchard.tor.enforce;

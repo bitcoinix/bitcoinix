@@ -10,7 +10,11 @@ let
   };
   evaluate = module: (base.extendModules { modules = [ module ]; }).config;
   customTorClient = evaluate {
-    services.tor.client.socksListenAddress = lib.mkForce { addr = "127.0.0.2"; port = 19150; };
+    services.tor = {
+      enable = true;
+      client.enable = true;
+      client.socksListenAddress = lib.mkForce { addr = "127.0.0.2"; port = 19150; };
+    };
   };
   failedAssertions = config:
     map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
@@ -1340,6 +1344,42 @@ let
       ];
       expected = [ true false false ];
     };
+    # Before 0.2.2, BTCPay Server used `services.tor.client.socksListenAddress`
+    # without the Tor client
+    testVersioningBtcpaySocksEndpoint = let
+      phrase = "BTCPay Server's `socksendpoint` is now the closed port";
+      btcpay = { services.btcpayserver.enable = true; };
+      # Pin the release, so these cases hold after version.nix advances
+      notices = release: version: let
+        cfg = evaluate {
+          imports = [ btcpay ];
+          nix-bitcoin = { configVersion = version; versioning.releasedVersion = release; };
+        };
+      in {
+        warning = lib.any (lib.hasInfix phrase) cfg.warnings;
+        error = lib.any (lib.hasInfix phrase) (versioningErrors cfg);
+      };
+    in {
+      expr = {
+        conditions = map (hasNoticeAt "0.2.1" phrase) [
+          btcpay
+          { imports = [ btcpay ]; services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; }; }
+          { imports = [ btcpay ]; nix-bitcoin.netns-isolation.enable = true; }
+          { imports = [ btcpay ]; services.tor.enable = true; }
+          { imports = [ btcpay ../modules/presets/enable-tor.nix ]; }
+          { services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; }; }
+        ];
+        unreleased = notices "0.2.1" "0.2.1";
+        released = notices "0.2.2" "0.2.1";
+        acknowledged = notices "0.2.2" "0.2.2";
+      };
+      expected = {
+        conditions = [ true true true true false false ];
+        unreleased = { warning = true; error = false; };
+        released = { warning = false; error = true; };
+        acknowledged = { warning = false; error = false; };
+      };
+    };
     # Before 0.2.1, group bitcoin could write the bitcoind data dir
     testVersioningBitcoindDataDir = {
       expr = map (hasNotice "bitcoind data dir (`services.bitcoind.dataDir`) is no longer") [
@@ -1531,7 +1571,7 @@ let
     testTorClient = let
       evalTor = listen: let
         cfg = evaluate {
-          services.tor.client.socksListenAddress = lib.mkForce listen;
+          services.tor = { enable = true; client.enable = true; client.socksListenAddress = lib.mkForce listen; };
           services.mempool = { enable = true; tor.proxy = true; };
         };
         res = {
@@ -1561,6 +1601,114 @@ let
         ipv6 = { endpoint = "[::1]:9150"; mempoolHost = "::1"; mempoolPort = 9150; torify = false; };
         ipv6Any = { endpoint = "[::1]:9150"; mempoolHost = "::1"; mempoolPort = 9150; torify = false; };
         rejected = [ false false false false false ];
+      };
+    };
+    # Services only use Tor's SOCKS port while the Tor client is enabled
+    testTorClientRequired = let
+      tor = { imports = [ ../modules/presets/enable-tor.nix ]; };
+      btcpaySocks = module: let
+        cfg = evaluate { imports = [ module ]; services.btcpayserver.enable = true; };
+        lines = lib.splitString "\n" (builtins.readFile
+          (storePathIn "btcpayserver-config" cfg.systemd.services.btcpayserver.serviceConfig.ExecStart));
+      in builtins.filter (lib.hasPrefix "socksendpoint=") lines;
+      succeeds = module: path: (builtins.tryEval (builtins.deepSeq
+        (lib.getAttrFromPath path (evaluate module)) true)).success;
+      proxies = [
+        [ { services.bitcoind = { enable = true; tor.proxy = true; }; } [ "services" "bitcoind" "proxy" ] ]
+        [ { services.clightning = { enable = true; tor.proxy = true; }; } [ "services" "clightning" "proxy" ] ]
+        [ { services.lnd = { enable = true; tor.proxy = true; }; } [ "services" "lnd" "tor-socks" ] ]
+        [ { services.mempool = { enable = true; tor.proxy = true; }; } [ "services" "mempool" "settings" ] ]
+        [ { services.orchard = { enable = true; tor.proxy = true; }; } [ "systemd" "services" "orchard" "environment" ] ]
+        [ { services.unbeholden-lnurl = { enable = true; tor.proxy = true; }; } [ "services" "unbeholden-lnurl" "settings" "outbound_proxy" ] ]
+      ];
+      withProxies = extra: map (entry: succeeds { imports = [ (lib.head entry) extra ]; } (lib.last entry)) proxies;
+    in {
+      expr = {
+        btcpayWithoutClient = btcpaySocks {};
+        btcpayTorServiceOnly = btcpaySocks { services.tor.enable = true; };
+        btcpay = btcpaySocks tor;
+        btcpayNetns = btcpaySocks { imports = [ tor ]; nix-bitcoin.netns-isolation.enable = true; };
+        btcpayNetnsWithoutClient = btcpaySocks { nix-bitcoin.netns-isolation.enable = true; };
+        withoutClient = withProxies {};
+        torServiceOnly = withProxies { services.tor.enable = true; };
+        clientOnly = withProxies { services.tor.client.enable = true; };
+        withClient = withProxies tor;
+        # A proxy set explicitly doesn't need the Tor client
+        explicit = [
+          (succeeds { services.bitcoind = { enable = true; tor.proxy = true; proxy = "127.0.0.1:9150"; }; }
+            [ "services" "bitcoind" "proxy" ])
+          (succeeds { services.clightning = { enable = true; tor.proxy = true; proxy = "127.0.0.1:9150"; }; }
+            [ "services" "clightning" "proxy" ])
+          (succeeds { services.lnd = { enable = true; tor.proxy = true; tor-socks = "127.0.0.1:9150"; }; }
+            [ "services" "lnd" "tor-socks" ])
+          (succeeds {
+            services.unbeholden-lnurl = { enable = true; tor.proxy = true; settings.outbound_proxy = "socks5://127.0.0.1:9150"; };
+          } [ "services" "unbeholden-lnurl" "settings" "outbound_proxy" ])
+          # Without `tor.proxy`, as the upgrade notes describe for Mempool and Orchard
+          (succeeds {
+            services.mempool = { enable = true; settings.SOCKS5PROXY = { ENABLED = true; HOST = "127.0.0.1"; PORT = 9150; }; };
+          } [ "services" "mempool" "settings" ])
+          (succeeds {
+            services.orchard.enable = true;
+            systemd.services.orchard.environment.TOR_PROXY_SERVER = "socks5h://127.0.0.1:9150";
+          } [ "systemd" "services" "orchard" "environment" ])
+        ];
+        # CLBOSS's torify uses Core Lightning's proxy, with or without the Tor client
+        clbossTorify = map (extra: let
+          cfg = evaluate {
+            imports = [ extra ];
+            services.clightning = { enable = true; tor.proxy = true; proxy = "127.0.0.2:9150"; plugins.clboss.enable = true; };
+          };
+        in lib.hasInfix "--address 127.0.0.2 --port 9150" cfg.services.clightning.plugins.clboss.torify.content)
+          [ {} tor ];
+        clbossIPv6Proxy = succeeds {
+          services.clightning = { enable = true; tor.proxy = true; proxy = "[::1]:9150"; plugins.clboss.enable = true; };
+        } [ "services" "clightning" "plugins" "clboss" "torify" "drvPath" ];
+        # Tor must listen on `socksListenAddress`
+        listeners = map (module: succeeds { imports = [ tor module ]; services.bitcoind.enable = true; }
+          [ "services" "bitcoind" "proxy" ]) [
+          { services.tor.settings.SOCKSPort = lib.mkForce [ { addr = "127.0.0.1"; port = 9150; } ]; }
+          { services.tor.settings.SOCKSPort = lib.mkForce [ 0 ]; }
+          { services.tor.settings.SOCKSPort = [ 9150 { unix = "/run/tor/socks"; } ]; }
+          { services.tor.settings.SOCKSPort = lib.mkForce [ 9050 ]; }
+          { services.tor.client.socksListenAddress = lib.mkForce 9150; }
+          { services.tor.client.socksListenAddress = lib.mkForce { addr = "0.0.0.0"; port = 9150; }; }
+          # Another spelling of the same address
+          { services.tor.client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 19150; };
+            services.tor.settings.SOCKSPort = lib.mkForce [ { addr = "[0:0:0:0:0:0:0:1]"; port = 19150; } ]; }
+          # The wildcard address of the client's family
+          { services.tor.client.socksListenAddress = lib.mkForce { addr = "127.0.0.2"; port = 19150; };
+            services.tor.settings.SOCKSPort = lib.mkForce [ { addr = "0.0.0.0"; port = 19150; } ]; }
+          { services.tor.client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 19150; };
+            services.tor.settings.SOCKSPort = lib.mkForce [ { addr = "[::]"; port = 19150; } ]; }
+          # A wildcard on another port, IPv6 wildcard for an IPv4 client, another address
+          { services.tor.client.socksListenAddress = lib.mkForce { addr = "127.0.0.2"; port = 19150; };
+            services.tor.settings.SOCKSPort = lib.mkForce [ { addr = "0.0.0.0"; port = 19151; } ]; }
+          { services.tor.client.socksListenAddress = lib.mkForce { addr = "127.0.0.1"; port = 19150; };
+            services.tor.settings.SOCKSPort = lib.mkForce [ { addr = "[::]"; port = 19150; } ]; }
+          { services.tor.client.socksListenAddress = lib.mkForce { addr = "127.0.0.2"; port = 19150; };
+            services.tor.settings.SOCKSPort = lib.mkForce [ { addr = "127.0.0.1"; port = 19150; } ]; }
+        ];
+        btcpayWrongListener = (builtins.tryEval (builtins.deepSeq (btcpaySocks {
+          imports = [ tor ];
+          services.tor.settings.SOCKSPort = lib.mkForce [ 9150 ];
+        }) true)).success;
+      };
+      expected = {
+        btcpayWithoutClient = [ "socksendpoint=127.0.0.1:1" ];
+        btcpayTorServiceOnly = [ "socksendpoint=127.0.0.1:1" ];
+        btcpay = [ "socksendpoint=127.0.0.1:9050" ];
+        btcpayNetns = [ "socksendpoint=169.254.1.10:9050" ];
+        btcpayNetnsWithoutClient = [ "socksendpoint=127.0.0.1:1" ];
+        withoutClient = lib.replicate 6 false;
+        torServiceOnly = lib.replicate 6 false;
+        clientOnly = lib.replicate 6 false;
+        withClient = lib.replicate 6 true;
+        explicit = lib.replicate 6 true;
+        clbossTorify = [ true true ];
+        clbossIPv6Proxy = false;
+        listeners = [ false false true true true true true true true false false false ];
+        btcpayWrongListener = false;
       };
     };
     testBitcoindNetworkOptions = let

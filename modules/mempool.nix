@@ -328,8 +328,8 @@ in {
       SOCKS5PROXY = {
         ENABLED = true;
         USE_ONION = true;
-        HOST = nbLib.torClient.addr;
-        PORT = nbLib.torClient.port;
+        HOST = (nbLib.requireTorClient nbLib.torClient).addr;
+        PORT = (nbLib.requireTorClient nbLib.torClient).port;
       };
     };
 
