@@ -48,6 +48,7 @@ let
     orchard = config.services.orchard.package;
     btcpayserver = config.services.btcpayserver.package;
     mempool = config.services.mempool.package;
+    barkd = config.services.barkd.package;
   };
 
   # A JSON string is also a valid Python string literal
@@ -215,6 +216,7 @@ in {
       electrs = mkInfo "";
       fulcrum = mkInfo "";
       btcpayserver = mkInfo "";
+      barkd = mkInfo "";
       rtl = mkInfo "";
       mempool = mkInfo "";
       mempool-frontend = name: cfg: mkInfoLong {

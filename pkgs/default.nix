@@ -33,6 +33,7 @@ let self = {
 
   pinned = {
     inherit (pkgs)
+      bark-wallet
       bitcoind
       cashu-cdk
       charge-lnd

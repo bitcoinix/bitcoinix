@@ -9,9 +9,10 @@ and the [module](https://github.com/bitcoinix/bitcoinix/blob/master/modules/back
 for the options.
 
 The backup includes the data directories of bitcoind, lnd, Core Lightning, NBXplorer,
-BTCPay Server and RTL, dumps of the BTCPay Server databases, `/var/lib/tor`,
+BTCPay Server, RTL and barkd, dumps of the BTCPay Server databases, `/var/lib/tor`,
 `/var/lib/nixos` and, with `nix-bitcoin.generateSecrets`, the secrets directory.
-RTL's data directory holds its 2FA secret.
+RTL's data directory holds its 2FA secret. Instead of barkd's live wallet database, the
+backup has a consistent copy of it; see [Bark](barkd.md#wallet-and-backups).
 It leaves out the mainnet, signet and testnet4 blockchains and their indexes
 unless `with-bulk-data` is set. This also covers networks previously used on the node.
 With a narrower `services.duplicity.root`, the backup has only the parts of these paths

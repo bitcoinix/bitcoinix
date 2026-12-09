@@ -25,6 +25,7 @@ jq -r '
   def clnPlugin($dir): "https://github.com/ElementsProject/lightning/tree/v@CLN@/plugins/\($dir)";
 
   {
+    "bark-wallet": "https://gitlab.com/ark-bitcoin/bark/-/releases/bark-@VERSION@",
     "bitcoind": "https://bitcoincore.org/en/releases/@VERSION@/",
     "btcpayserver": gh("btcpayserver/btcpayserver"; "v"),
     "cashu-cdk": gh("cashubtc/cdk"; "v"),

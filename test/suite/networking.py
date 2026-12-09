@@ -321,6 +321,12 @@ def test_netns_isolation():
     assert_reachable("bitcoind", ["clightning", "lnd"])
     assert_unreachable("bitcoind", ["btcpayserver", "rtl"])
     assert_unreachable("btcpayserver", ["bitcoind"])
+    if "barkd" in enabled_tests:
+        if test_data["barkd"]["chainSource"] == "bitcoind":
+            assert_reachable("barkd", ["bitcoind"])
+        else:
+            assert_unreachable("barkd", ["bitcoind"])
+        assert_unreachable("barkd", ["clightning", "lnd", "btcpayserver"])
 
     # With br_netfilter loaded (e.g. by Docker), traffic between namespaces
     # passes the host's nat table and FORWARD chain. It must keep its source

@@ -57,6 +57,10 @@ let
         # Check that initialization guards reject ACL write access.
         (mkIfTest "cdk-mintd" [ acl ])
         (mkIfTest "orchard" [ grpcurl acl ])
+        # Calls the barkd REST API
+        (mkIfTest "barkd" [ curl ])
+        # Plants and reads the barkd database
+        (mkIfTest "backups" [ sqlite ])
       ]);
 
       tests.bitcoind = cfg.bitcoind.enable;
@@ -92,6 +96,7 @@ let
         clightning = cfg.clightning.enable;
         clightning-bcli = cfg.clightning.enable && cfg.clightning.useBcliPlugin;
         mempool = cfg.mempool.enable;
+        barkd = cfg.barkd.enable && cfg.barkd.chainSource == "bitcoind";
       };
 
       tests.bitcoind-rest = cfg.bitcoind.enable;
@@ -177,7 +182,7 @@ let
           ++ optional cfg.unbeholden-wallet.enable "unbeholden-wallet"
           ++ optional (cfg.btcpayserver.enable && cfg.nbxplorer.tor.enforce) "nbxplorer"
           ++ filter (service: cfg.${service}.enable && cfg.${service}.tor.enforce) [
-            "bitcoind" "btcpayserver" "clightning" "electrs" "fulcrum" "lnd" "mempool" "rtl" "unbeholden-lnurl" "cdk-mintd" "orchard"
+            "bitcoind" "btcpayserver" "clightning" "electrs" "fulcrum" "lnd" "mempool" "rtl" "unbeholden-lnurl" "cdk-mintd" "orchard" "barkd"
           ];
         # The complete allow list of each restricted unit
         allow = [ "127.0.0.1/32" "::1/128" ]
@@ -411,6 +416,13 @@ let
           inherit (cfg.electrs) user;
           planter = cfg.electrs.user;
         }
+        ++ optional cfg.barkd.enable {
+          unit = "barkd";
+          file = "${cfg.barkd.dataDir}/config.toml";
+          mode = "600";
+          inherit (cfg.barkd) user;
+          planter = cfg.barkd.user;
+        }
         ++ optional cfg.mempool.enable {
           unit = "mempool";
           file = config.systemd.services.mempool.environment.MEMPOOL_CONFIG_FILE;
@@ -420,6 +432,15 @@ let
         };
 
       tests.charge-lnd = cfg.charge-lnd.enable;
+
+      tests.barkd = cfg.barkd.enable;
+      test.data.barkd = {
+        inherit (cfg.barkd) dataDir user port network chainSource;
+        torProxy = cfg.barkd.tor.proxy;
+      };
+      # There is no Ark server in the test VMs, so wallet creation would fail.
+      # The barkd test creates a wallet via the REST API instead.
+      services.barkd.createWallet = mkDefault false;
 
       tests.electrs = cfg.electrs.enable;
 
@@ -441,6 +462,7 @@ let
           orchard = cfg.orchard.package;
           btcpayserver = cfg.btcpayserver.package;
           mempool = cfg.mempool.package;
+          barkd = cfg.barkd.package;
         });
 
       tests.backups = cfg.backups.enable;
@@ -567,6 +589,8 @@ let
       services.electrs.enable = true;
       services.fulcrum.enable = true;
       services.btcpayserver.enable = true;
+      # Uses the default signet Ark server and Esplora instance (unreachable in tests)
+      services.barkd.enable = true;
       services.backups.enable = true;
 
       nix-bitcoin.nodeinfo.enable = true;
@@ -617,6 +641,17 @@ let
       services.electrs.enable = true;
       services.fulcrum.enable = true;
       services.btcpayserver.enable = true;
+      services.barkd = {
+        enable = true;
+        network = "regtest";
+        chainSource = "bitcoind";
+        # Not running. The barkd test checks that wallet creation gets past
+        # the chain source checks and then fails to reach this server.
+        arkServer = "http://127.0.0.1:3535";
+        # Bark never proxies bitcoind RPC, so this works with netns-isolation.
+        # The Ark server is on localhost, which Bark doesn't proxy either.
+        tor.proxy = true;
+      };
     };
 
     # netns and regtest, without secure-node.nix

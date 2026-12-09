@@ -30,6 +30,7 @@ TEST_PHASES = (
         "mempool",
         "unbeholden-wallet",
         "unbeholden-lnurl",
+        "barkd",
         "cdk-mintd",
         "orchard",
         "nodeinfo",

@@ -2,6 +2,7 @@
 
 | Package | Version | Channel |
 |---|---|---|
+| `bark-wallet` | [0.8.1](https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.8.1) | unstable |
 | `bitcoind` | [32.1](https://bitcoincore.org/en/releases/32.1/) | unstable |
 | `btcpayserver` | [2.4.7](https://github.com/btcpayserver/btcpayserver/releases/tag/v2.4.7) | unstable |
 | `cashu-cdk` | [0.18.3](https://github.com/cashubtc/cdk/releases/tag/v0.18.3) | unstable |
