@@ -587,6 +587,18 @@ in {
           `services.bitcoind.rest.allowUncheckedConfig = true`.
         '';
       }
+      # bitcoinix can hold the SAM port only for the i2pd that it runs. Without
+      # it, bitcoind uses `services.i2pd.settings.sam`, like a bridge on another host.
+      { assertion = cfg.i2p == false || !config.services.i2pd.enable || config.nix-bitcoin.i2pdSamUnits != [];
+        message = ''
+          bitcoind's I2P uses i2pd's SAM port. When i2pd runs on this host,
+          bitcoinix holds that port with a socket, so that no other local user can
+          take it. Enable SAM in the host network namespace, or set
+          `services.bitcoind.i2p = false;`. For a SAM bridge on another host, set
+          `services.i2pd.enable = lib.mkForce false;` and
+          `services.i2pd.settings.sam.address`.
+        '';
+      }
     ];
 
     environment.systemPackages = [ bitcoind (hiPrio cfg.cli) ];
@@ -642,7 +654,13 @@ in {
         # that propagates initial start failures but no restarts
         "nix-bitcoin-secrets.target"
       ] ++ optional cfg.dataDirReadableByGroup "bitcoind-group-read.service";
-      after = wants;
+      # Connect to the Tor SOCKS and I2P SAM ports only while systemd holds them.
+      # Some keys in extraConfig, or in a file that it loads, can point bitcoind
+      # at either port.
+      bindsTo = if nbLib.bitcoindConfigSetsPorts cfg.extraConfig
+        then config.nix-bitcoin.torSocksUnits ++ config.nix-bitcoin.i2pdSamUnits
+        else nbLib.torSocksUnitsFor cfg.proxy ++ optionals (cfg.i2p != false) config.nix-bitcoin.i2pdSamUnits;
+      after = wants ++ bindsTo;
       wantedBy = [ "multi-user.target" ];
 
       preStart = let

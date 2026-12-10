@@ -290,7 +290,10 @@ in {
       requires = [ "postgresql.target" ];
       wants = [ "nbxplorer.service" ]
               ++ optional (cfg.btcpayserver.lightningBackend != null) "${cfg.btcpayserver.lightningBackend}.service";
-      after = requires ++ wants;
+      # Its config always sets `socksendpoint`. Connect to the Tor SOCKS port
+      # only while systemd holds it.
+      bindsTo = config.nix-bitcoin.torSocksUnits;
+      after = requires ++ wants ++ bindsTo;
       serviceConfig = btcpayserverServiceConfig // {
         ExecStart = btcpayserverCmd cfg.btcpayserver.address;
         # Also restart after the program has exited successfully.

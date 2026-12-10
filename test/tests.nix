@@ -75,8 +75,9 @@ let
       };
 
       tests.i2pd = cfg.bitcoind.enable && cfg.bitcoind.i2p != false;
-      # Scenarios that set `tests = mkForce { ... }` have no `tests.i2pd`
-      test.data.i2pd = optionalAttrs (config.tests.i2pd or false) {
+      tests.i2pd-sam-socket = cfg.bitcoind.enable && cfg.bitcoind.i2p != false;
+      # Scenarios that set `tests = mkForce { ... }` may lack either test
+      test.data.i2pd = optionalAttrs ((config.tests.i2pd or false) || (config.tests.i2pd-sam-socket or false)) {
         inherit (cfg.i2pd.settings.sam) address port;
         netns = config.nix-bitcoin.netns-isolation.enable;
       };
@@ -151,15 +152,18 @@ let
         };
       in map (plugin: pluginPkgs.${plugin}.path) enabled;
 
-      # Services that use `nix-bitcoin.lib.defaultHardening`, with their `ReadOnlyPaths`
+      # Services that use `nix-bitcoin.lib.defaultHardening`, with their
+      # `ReadOnlyPaths` and `TemporaryFileSystem`
       tests.hardening-ro-paths = true;
       test.data.hardening-ro-paths = let
         # This syscall blocklist entry is specific to `defaultHardening`
         marker = builtins.elemAt config.nix-bitcoin.lib.defaultHardening.SystemCallFilter 1;
         usesDefaultHardening = service:
           builtins.elem marker (toList (service.serviceConfig.SystemCallFilter or []));
-      in mapAttrs (_: service: toList (service.serviceConfig.ReadOnlyPaths or []))
-        (filterAttrs (_: usesDefaultHardening) config.systemd.services);
+      in mapAttrs (_: service: {
+        readOnly = toList (service.serviceConfig.ReadOnlyPaths or []);
+        tmpfs = toList (service.serviceConfig.TemporaryFileSystem or []);
+      }) (filterAttrs (_: usesDefaultHardening) config.systemd.services);
 
       # Services restricted to local addresses (`nix-bitcoin.lib.allowLocalIPAddresses`)
       tests.tor-enforce = true;
@@ -201,6 +205,37 @@ let
           ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
         };
       };
+
+      tests.tor-socks-proxy = cfg.tor.enable && cfg.tor.client.enable
+        && (cfg.tor.client.socksListenAddress.unix or null) == "/run/tor-socks/socks";
+      test.data.tor-socks-proxy = optionalAttrs (config.tests.tor-socks-proxy or false) (let
+        socket = head config.nix-bitcoin.torSocksUnits;
+        clients = attrNames (filterAttrs (_: service: elem socket service.bindsTo) config.systemd.services);
+        # Empty without netns-isolation
+        namespaces = optionalAttrs config.nix-bitcoin.netns-isolation.enable config.nix-bitcoin.netns-isolation.netns;
+      in {
+        # Like modules/tor-socks-proxy.nix, without the brackets that nc rejects
+        addr = let addr = cfg.tor.client.socksListenAddress.addr; in
+          removeSuffix "]" (removePrefix "[" (if addr != null then addr else "127.0.0.1"));
+        inherit (cfg.tor.client.socksListenAddress) port;
+        # The namespace to connect from, a client's if there is one, or null for
+        # the host. netns-isolation creates a namespace only for an enabled
+        # service, and every namespace reaches Tor on nb-br.
+        netns = mapNullable (name: namespaces.${name}.netnsName)
+          (findFirst (name: namespaces ? ${name}) null (clients ++ attrNames namespaces));
+        inherit (config.nix-bitcoin) secretsDir;
+        # Whether the relay creates and masks the secrets dir. Its own /run
+        # hides a secrets dir under /run instead.
+        masksSecrets = config.systemd.services.tor-socks-proxy.serviceConfig.ExecStartPre != [];
+        # The socket unit, and the services that bind to it
+        inherit socket clients;
+        # Only a scenario with specialisation `torSlice` switches to it and back
+        specialisation = mapNullable (spec: let c = spec.configuration; in {
+          toplevel = "${c.system.build.toplevel}";
+          socket = head c.nix-bitcoin.torSocksUnits;
+          slice = c.systemd.services.tor.serviceConfig.Slice;
+        }) (config.specialisation.torSlice or null);
+      });
 
       tests.rtl = cfg.rtl.enable;
       tests.rtl-credentials = cfg.rtl.enable;
@@ -970,6 +1005,12 @@ let
     unbeholden-lnurl-lnd-tor = {
       imports = [ scenarios.unbeholden-lnurl-lnd ../modules/presets/enable-tor.nix ];
       nix-bitcoin.onionServices.unbeholden-lnurl.enable = true;
+      # Test `tor-socks-proxy` switches to this and back. The new slice renames
+      # Tor's socket unit, so the switch replaces it.
+      specialisation.torSlice.configuration = {
+        systemd.services.tor.serviceConfig.Slice = "nbtor.slice";
+        systemd.slices.nbtor = {};
+      };
     };
 
     unbeholden-lnurl-cln-tor = {

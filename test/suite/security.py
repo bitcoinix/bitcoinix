@@ -962,15 +962,26 @@ def test_hardening_ro_paths():
     assert "bitcoind" in units, f"defaultHardening services not detected: {units}"
 
     # Every service keeps /run and /dev read-only, also when it overrides
-    # `defaultHardening` attrs
-    missing = {unit: ro for unit, ro in units.items() if not {"/run", "/dev"} <= set(ro)}
+    # `defaultHardening` attrs. A read-only tmpfs of its own also covers /run.
+    def ro_run_tmpfs(entries):
+        # An entry is `path:options`, and a setting can list several
+        mounts = [word.partition(":") for entry in entries for word in entry.split()]
+        return any(path == "/run" and "ro" in options.split(",") for path, _, options in mounts)
+
+    missing = {unit: paths for unit, paths in units.items()
+               if not ("/dev" in paths["readOnly"] and ("/run" in paths["readOnly"] or ro_run_tmpfs(paths["tmpfs"])))}
     if missing:
-        raise Exception(f"ReadOnlyPaths lacks /run or /dev: {missing}")
+        raise Exception(f"ReadOnlyPaths lacks /dev, or /run without a read-only TemporaryFileSystem: {missing}")
 
     # Check the mounts inside each running service. Root ignores file
     # permissions, so a failed write can only come from a read-only mount.
     probe = "/run/nb-ro-probe.sh"
+    # tor-socks-proxy has a /run of its own, without /run/current-system/sw/bin,
+    # so the probe uses store paths
+    path = succeed("dirname $(readlink -f $(command -v touch rm grep)) | sort -u | paste -sd:").strip()
+    shell = succeed("readlink -f $(command -v sh)").strip()
     succeed(f"""cat > {probe} <<'EOF'
+PATH={path}
 for p in /run /run/keys /dev/shm /dev/mqueue /dev/hugepages; do
   [ -d $p ] || continue
   f=$p/.nb-ro-probe
@@ -988,10 +999,11 @@ EOF""")
     def main_pid(unit):
         return succeed(f"systemctl show -P MainPID {unit}.service").strip()
 
-    # Daemons: run the probe in the service's mount namespace
+    # Daemons: run the probe in the service's mount namespace. Pass it on stdin,
+    # because the probe isn't in tor-socks-proxy's /run.
     def probe_daemon(unit, pid):
         try:
-            return probe_results(succeed(f"nsenter -t {pid} -m -- sh {probe}"))
+            return probe_results(succeed(f"nsenter -t {pid} -m -- {shell} < {probe}"))
         except Exception:
             # The service may have restarted in between
             if main_pid(unit) == pid:
@@ -1019,6 +1031,9 @@ EOF""")
 
     if "onion-addresses" in units:
         machine.wait_for_unit("onion-addresses")
+    # The SOCKS relay starts on the first connection. Start it to probe it too.
+    if "tor-socks-proxy" in units:
+        succeed("systemctl start tor-socks-proxy")
     checked = []
     for unit in units:
         pid = main_pid(unit)
@@ -1039,6 +1054,8 @@ EOF""")
     assert "bitcoind" in checked
     if "onion-addresses" in units:
         assert "onion-addresses" in checked
+    if "tor-socks-proxy" in units:
+        assert "tor-socks-proxy" in checked
 
 
 # Runs after service tests: every setup-secrets run makes the secrets dir 0700
