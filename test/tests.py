@@ -51,6 +51,8 @@ TEST_PHASES = (
         "lndconnect-onion-lnd-restart",
         "lnd-wallet-init",
         "rtl-stops-with-backend",
+        "tor-socks-proxy",
+        "i2pd-sam-socket",
     )),
     ("post-restart", (
         "regtest",

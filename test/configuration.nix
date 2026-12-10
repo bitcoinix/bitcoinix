@@ -364,6 +364,10 @@ let
     services.charge-lnd.enable = true;
     nix-bitcoin.netns-isolation = { enable = true; addressblock = 7; };
   };
+  torCustomSocks = evaluate {
+    imports = [ ../modules/presets/enable-tor.nix ];
+    services.tor.client.socksListenAddress = { addr = "127.0.0.2"; port = 9150; };
+  };
   torEnforcedAvahi = evaluate {
     imports = [ ../modules/presets/enable-tor.nix ];
     services.electrs.enable = true;
@@ -734,6 +738,143 @@ let
       netns = "169.254.1.${toString octet}";
     };
   }) listeners;
+
+  # Tor with bitcoinix's SOCKS relay, from the preset
+  withTor = module: evaluate { imports = [ ../modules/presets/enable-tor.nix module ]; };
+  # The socket units that hold Tor's SOCKS port, the first of them, and their listeners
+  torSocketsOf = cfg: lib.filterAttrs (n: _: lib.hasPrefix "tor-socks-proxy-" n) cfg.systemd.sockets;
+  torSocketOf = cfg: lib.head (lib.attrValues (torSocketsOf cfg));
+  torSocketStreams = cfg: lib.concatMap (s: s.listenStreams) (lib.attrValues (torSocketsOf cfg));
+  # The services that bind to Tor's socket and start after it
+  torClientsOf = cfg: let unit = "${lib.head (lib.attrNames (torSocketsOf cfg))}.socket"; in
+    builtins.attrNames (lib.filterAttrs (_: service: builtins.elem unit service.bindsTo && builtins.elem unit service.after)
+      cfg.systemd.services);
+  failsWith = phrase: cfg: builtins.any (lib.hasInfix phrase) (failedAssertions cfg);
+  # Unit settings as merged by NixOS, from services of one evaluation, for cases
+  # that test only how bitcoinix reads a setting and need no evaluation of their
+  # own. Takes and returns lists of `serviceConfig` by group.
+  unitSettings = groups: let
+    name = group: i: "nb-${group}-${toString i}";
+    services = (evaluate {
+      systemd.services = lib.listToAttrs (lib.concatLists (lib.mapAttrsToList (group: cases:
+        lib.imap0 (i: serviceConfig: lib.nameValuePair (name group i) { inherit serviceConfig; }) cases) groups));
+    }).systemd.services;
+  in lib.mapAttrs (group: cases: lib.genList (i: services.${name group i}.serviceConfig) (lib.length cases)) groups;
+
+  # The build check of the torrc that Tor reads, run by the check below
+  torrcCheck = config: lib.head (builtins.filter (check: check.name == "check-tor-socks-torrc")
+    config.system.checks);
+  # The check reports every line that it refuses, so each case below is one
+  # torrc with the lines that it must report
+  torrcRefused = map ({ module, errors, reason }: pkgs.testers.testBuildFailure' {
+    drv = torrcCheck (withTor module);
+    expectedBuilderLogEntries = map (error: "Error: ${error}") errors ++ [ reason ];
+  }) [
+    # Tor reads each of these lines as SocksPolicy or %include. A newline in a
+    # setting, an onion service's path, a SOCKS flag or a log adds a line. Each
+    # line has a reject address of its own, so that each refusal shows.
+    { module = {
+        services.tor.settings = {
+          SocksPolicy = [ "reject 192.0.2.1/32" ];
+          SocksP = "reject 192.0.2.2/32";
+          "+SocksPolicy" = "reject 192.0.2.3/32";
+          sockspo = "reject 192.0.2.4/32";
+          "\tSocksPolicy" = "reject 192.0.2.5/32";
+          "SocksPolicy\treject" = "192.0.2.6/32";
+          ContactInfo = "operator\nSocksPolicy reject 192.0.2.7/32";
+          "%include" = "/etc/tor/extra1.conf";
+          Log = [
+            "notice stdout\n+%include /etc/tor/extra2.conf"
+            # Tor drops every CR. So the comments run to the newline, and a CRLF
+            # ends a line like a newline.
+            "notice stdout\n#\r\\\nSocksPolicy reject 192.0.2.8/32"
+            "notice stdout\n#\r\\\n%include /etc/tor/extra3.conf"
+            "notice stdout\r\nSocksPolicy reject 192.0.2.9/32"
+          ];
+          # Tor binds a bare port on 127.0.0.1, reads "SocksPor" as SocksPort, and
+          # __SocksPort is SocksPort too. 0.0.0.0 takes 127.0.0.1's port.
+          SocksPor = "9050";
+          "__SocksPort" = "0.0.0.0:9050 IsolateDestAddr";
+        };
+        services.tor.relay.onionServices.test.path = "/var/lib/tor/onion/test\nSocksPolicy reject 192.0.2.10/32";
+        services.tor.client.socksListenAddress.flags = [ "IsolateSOCKSAuth\nSocksPolicy reject 192.0.2.11/32" ];
+      };
+      errors = map (line: "torrc line ${line}") [
+        "'SocksPolicy reject 192.0.2.1/32' is a SocksPolicy"
+        "'SocksP reject 192.0.2.2/32' is a SocksPolicy"
+        "'+SocksPolicy reject 192.0.2.3/32' is a SocksPolicy"
+        "'sockspo reject 192.0.2.4/32' is a SocksPolicy"
+        "'SocksPolicy reject 192.0.2.5/32' is a SocksPolicy"
+        "'SocksPolicy\\treject 192.0.2.6/32' is a SocksPolicy"
+        "'SocksPolicy reject 192.0.2.7/32' is a SocksPolicy"
+        "'%include /etc/tor/extra1.conf' is a %include"
+        "'+%include /etc/tor/extra2.conf' is a %include"
+        "'SocksPolicy reject 192.0.2.8/32' is a SocksPolicy"
+        "'%include /etc/tor/extra3.conf' is a %include"
+        "'SocksPolicy reject 192.0.2.9/32' is a SocksPolicy"
+        "'SocksPolicy reject 192.0.2.10/32' is a SocksPolicy"
+        "'SocksPolicy reject 192.0.2.11/32 IsolateDestAddr' is a SocksPolicy"
+        "'SocksPor 9050' makes Tor bind 127.0.0.1:9050, which systemd holds"
+        "'__SocksPort 0.0.0.0:9050 IsolateDestAddr' makes Tor bind 127.0.0.1:9050, which systemd holds"
+      ];
+      reason = "Tor sees every client as the relay";
+    }
+    # A SOCKSPort of its own replaces the relay's socket, and Tor binds the port
+    # that systemd holds
+    { module.services.tor.settings.SOCKSPort = lib.mkForce [ { addr = "127.0.0.1"; port = 9050; } ];
+      errors = [
+        "torrc line 'SOCKSPort 127.0.0.1:9050' makes Tor bind 127.0.0.1:9050, which systemd holds"
+        "no SocksPort in the torrc listens on the relay's socket unix:/run/tor-socks/socks"
+      ];
+      reason = "Keep the SocksPort that bitcoinix sets in services.tor.settings.SOCKSPort.";
+    }
+    # Without a SocksPort, Tor binds 127.0.0.1:9050. A line starting with `/`
+    # clears the SocksPort lines before it.
+    { module.services.tor.settings.SOCKSPort = lib.mkForce [];
+      errors = [
+        "the torrc has no SocksPort, so Tor binds 127.0.0.1:9050, which systemd holds"
+        "no SocksPort in the torrc listens on the relay's socket unix:/run/tor-socks/socks"
+      ];
+      reason = "set `services.tor.client.socksListenAddress.unix = null;`";
+    }
+    { module.services.tor.relay.onionServices.test.path = "/var/lib/tor/onion/test\n/SocksPort";
+      errors = [
+        "the torrc has no SocksPort, so Tor binds 127.0.0.1:9050, which systemd holds"
+        "no SocksPort in the torrc listens on the relay's socket unix:/run/tor-socks/socks"
+      ];
+      reason = "relays it to Tor's Unix socket /run/tor-socks/socks";
+    }
+  ];
+  # Tor refuses a backslash-newline in a quoted value
+  torrcUnreadable = pkgs.testers.testBuildFailure' {
+    drv = torrcCheck (withTor { services.tor.settings.ContactInfo = "\"operator \\\nfoo\""; });
+    expectedBuilderLogEntries = [ "Error: Tor can't read" "a quoted value has an invalid escape" ];
+  };
+  # `torEnforced` has the onion services of bitcoind and electrs
+  torrcAccepted = map torrcCheck [
+    torEnforced
+    torEnforcedNetns
+    (withTor {
+      services.tor.relay.onionServices.test.path = "/var/lib/tor/onion/test";
+      services.tor.settings = {
+        # Tor reads "Socks" as Socks4Proxy and "__S" as __SbwsExit
+        SocksTimeout = 120; Socks = "127.0.0.1:1080"; "__S" = "9050";
+        # The relay's socket in quotes, and SOCKS ports that systemd doesn't
+        # hold: another port, another address, IPv6 and a port that Tor picks
+        SOCKSPort = lib.mkForce [];
+        SocksPort = "unix:\"/run/tor-socks/socks\" IsolateDestAddr";
+        SocksPor = [ "127.0.0.1:19050" "127.0.0.2:9050" "[::1]:9050" "auto" ];
+        # Tor drops every CR and reads no SocksPolicy here: a backslash before a
+        # CRLF continues the line, a lone CR joins two lines, and a `#` on a
+        # continued line comments out the rest of it, while the value goes on.
+        ContactInfo = "operator\\\r\nSocksPolicy reject 192.0.2.0/24";
+        Log = [
+          "notice stdout\rSocksPolicy reject 192.0.2.0/24"
+          "notice stdout\\\nsecond # note\nSocksPolicy reject 192.0.2.0/24"
+        ];
+      };
+    })
+  ];
 
   lnurlConfig = backend: module: evaluate {
     imports = [ module ];
@@ -1530,6 +1671,548 @@ let
         iptablesOnFirewallPath = true;
         noNetns = false;
         acknowledged = false;
+      };
+    };
+    # systemd holds Tor's SOCKS port and a sandboxed relay passes connections to
+    # Tor's Unix socket. Each case evaluates its config where it checks it, so
+    # that the evaluation can be freed right after. The tests below cover the
+    # copied settings, the network and the clients.
+    testTorSocksProxy = {
+      expr = {
+        defaultStreams = torSocketStreams torEnforced;
+        netnsStreams = torSocketStreams torEnforcedNetns;
+        customStreams = torSocketStreams torCustomSocks;
+        freeBind = (torSocketOf torEnforcedNetns).socketConfig.FreeBind;
+        torUnix = torEnforced.services.tor.client.socksListenAddress.unix;
+        torAddrPort = torEnforced.nix-bitcoin.torClientAddressWithPort;
+        torNetnsAddrPort = torEnforcedNetns.nix-bitcoin.torClientAddressWithPort;
+        # Without Tor's client nothing holds the TCP port, so clients get no endpoint
+        relayWithoutClient = (builtins.tryEval (evaluate {
+          services.tor = {
+            enable = true;
+            client.enable = false;
+            client.socksListenAddress = { addr = "127.0.0.1"; port = 9050; unix = "/run/tor-socks/socks"; };
+          };
+        }).nix-bitcoin.torClientAddressWithPort).success;
+        torBindPath = builtins.elem "/run/tor-socks" torEnforced.systemd.services.tor.serviceConfig.BindPaths;
+        triggerLimit = (torSocketOf torEnforced).socketConfig.TriggerLimitIntervalSec;
+        sandbox = with torEnforced.systemd.services.tor-socks-proxy.serviceConfig; [
+          (lib.hasInfix "/systemd-socket-proxyd --connections-max=4096 /run/tor-socks/socks" ExecStart)
+          LimitNOFILE RestrictAddressFamilies PrivateNetwork ReadOnlyPaths TemporaryFileSystem BindReadOnlyPaths
+          InaccessiblePaths (lib.hasInfix "/mkdir -p -m 0700 \"${torEnforced.nix-bitcoin.secretsDir}\"" (toString ExecStartPre))
+        ];
+        # Secrets under /run, like sops-nix or agenix keep them
+        runSecrets = with (withTor { nix-bitcoin.secretsDir = "/run/agenix"; }).systemd.services.tor-socks-proxy.serviceConfig;
+          [ InaccessiblePaths ExecStartPre ];
+        # systemd splits InaccessiblePaths at spaces and expands % specifiers
+        spacedSecrets = with (withTor { nix-bitcoin.secretsDir = "/srv/bitcoin secrets%x"; }).systemd.services.tor-socks-proxy.serviceConfig; [
+          InaccessiblePaths (lib.hasInfix "/mkdir -p -m 0700 \"/srv/bitcoin secrets%%x\"" (toString ExecStartPre))
+        ];
+        optOut = let cfg = withTor { services.tor.client.socksListenAddress.unix = null; }; in
+          [ (builtins.attrNames (torSocketsOf cfg)) cfg.nix-bitcoin.torSocksUnits ];
+        portsFail = map (port: failsWith "must be a fixed non-zero" (withTor { services.tor.client.socksListenAddress = { inherit port; }; }))
+          [ "auto" 0 ];
+        # Another socket, and the relay's as a path literal, which tor.nix would
+        # copy to the store
+        otherUnix = map (unix: let cfg = withTor { services.tor.client.socksListenAddress = { inherit unix; }; }; in
+          [ (failsWith "unix` must be the string" cfg) (torSocketStreams cfg) ]) [ "/run/tor-other/socks" /run/tor-socks/socks ];
+        defaultUnixFails = failsWith "unix` must be the string" torEnforced;
+        relayLimits = with torEnforced.systemd.services.tor-socks-proxy; [ stopIfChanged startLimitIntervalSec ];
+      };
+      expected = {
+        defaultStreams = [ "127.0.0.1:9050" ];
+        netnsStreams = [ "169.254.7.10:9050" ];
+        customStreams = [ "127.0.0.2:9150" ];
+        freeBind = true;
+        triggerLimit = 0;
+        torUnix = "/run/tor-socks/socks";
+        torAddrPort = "127.0.0.1:9050";
+        torNetnsAddrPort = "169.254.7.10:9050";
+        relayWithoutClient = false;
+        torBindPath = true;
+        # The read-only /run of `defaultHardening` would replace the proxy's
+        # own. The masks fail closed. The proxy creates the secrets dir first.
+        sandbox = [ true 32832 "AF_UNIX" true [ "/dev" ] "/run:ro,mode=0755" [ "/run/tor-socks" ]
+          [ "/var/lib/tor" "\"${torEnforced.nix-bitcoin.secretsDir}\"" ] true ];
+        # The proxy's own /run hides them, and a mask there would fail
+        runSecrets = [ [ "/var/lib/tor" ] [] ];
+        # Quoted and with % escaped, so that systemd reads the dir as one path
+        spacedSecrets = [ [ "/var/lib/tor" "\"/srv/bitcoin secrets%%x\"" ] true ];
+        optOut = [ [] [] ];
+        portsFail = [ true true ];
+        otherUnix = [ [ true [] ] [ true [] ] ];
+        defaultUnixFails = false;
+        relayLimits = [ false 0 ];
+      };
+    };
+    # Like Tor's own listener, the socket gets tor.service's slice and network
+    # filters, but not its bind restrictions. A switch replaces a socket unit
+    # with a new name, but doesn't restart a changed one, which keeps its old
+    # slice and filters. So the name changes with these settings.
+    testTorSocksListeners = let
+      nbLib = base.config.nix-bitcoin.lib;
+      # The settings that the socket takes from tor.service, and one that it must not take
+      listenerKeys = [ "Slice" "IPAddressAllow" "IPAddressDeny" "IPIngressFilterPath" "IPEgressFilterPath"
+        "RestrictNetworkInterfaces" "BPFProgram" "NFTSet" "SocketBindDeny" ];
+      socketFilters = cfg: let socket = (torSocketOf cfg).socketConfig; in
+        map (key: socket.${key} or null) listenerKeys;
+      withTorService = serviceConfig: withTor {
+        services.bitcoind.enable = true;
+        systemd.services.tor.serviceConfig = serviceConfig;
+      };
+      settings = unitSettings {
+        # bitcoinix copies the settings line by line, so it refuses spellings
+        # that systemd would read differently. A specifier would resolve to the
+        # socket unit's name.
+        unplain = [
+          { BPFProgram = " ingress:/x"; } { BPFProgram = "\\ingress:/x"; } { BPFProgram = ":ingress:/x"; }
+          { BPFProgram = [ "ingress:/x" false ]; } { BPFProgram = [ "ingress:/old" "" ]; }
+          { Slice = "nb-tor.slice\\"; } { Slice = "net-%p.slice"; }
+        ];
+        plain = [ { BPFProgram = "ingress:/sys/fs/bpf/nb-in"; } ];
+        # Each changes a setting of tor.service. The socket copies all but the
+        # last. A path literal stays out of the store.
+        renamed = [ {} { Slice = "nb-tor.slice"; } { IPAddressDeny = "10.0.0.0/8"; } { IPIngressFilterPath = /sys/fs/bpf/nb-in; } { Nice = 5; } ];
+      };
+      socketName = serviceConfig: nbLib.listenerHash "127.0.0.1:9050" (nbLib.listenerSettings serviceConfig);
+    in {
+      expr = {
+        filters = let
+          filtered = withTor {
+            systemd.services.tor.serviceConfig = {
+              Slice = "nb-custom.slice"; IPAddressAllow = "10.1.0.0/16"; IPAddressDeny = "any";
+              IPIngressFilterPath = "/sys/fs/bpf/nb-in"; IPEgressFilterPath = "/sys/fs/bpf/nb-out";
+              RestrictNetworkInterfaces = "lo"; SocketBindDeny = "any";
+              BPFProgram = [ "ingress:/sys/fs/bpf/nb-prog" "bind4:/sys/fs/bpf/nb-bind" ];
+              NFTSet = "cgroup:inet:nb:tor user:inet:nb:tor-user";
+            };
+            networking.nftables.enable = true;
+          };
+        # The socket waits for the nftables sets that it joins
+        in map (cfg: [ (socketFilters cfg) (torSocketOf cfg).after ]) [ torEnforced filtered ];
+        sliceSpecifierFails = failsWith "must not use" (withTor { systemd.services.tor.serviceConfig.Slice = "net-%p.slice"; });
+        unplainFail = map (serviceConfig: !nbLib.listenerSettingsArePlain serviceConfig) settings.unplain;
+        plainBpf = map (serviceConfig: [ (nbLib.listenerSettings serviceConfig).BPFProgram (nbLib.listenerSettingsArePlain serviceConfig) ])
+          settings.plain;
+        renamed = map (serviceConfig: socketName serviceConfig != socketName (lib.head settings.renamed)) (lib.tail settings.renamed);
+        # The module names the socket so, and the clients bind to the new name
+        renamedUnit = let
+          from = withTorService {};
+          to = withTorService { Slice = "nb-tor.slice"; };
+        in [ (builtins.attrNames (torSocketsOf to) != builtins.attrNames (torSocketsOf from)) (torClientsOf to) ];
+      };
+      expected = {
+        filters = [
+          [ (lib.replicate 9 null) [] ]
+          [ [ "nb-custom.slice" "10.1.0.0/16" "any" "/sys/fs/bpf/nb-in" "/sys/fs/bpf/nb-out" "lo"
+              [ "ingress:/sys/fs/bpf/nb-prog" ] "cgroup:inet:nb:tor user:inet:nb:tor-user" null ]
+            [ "nftables.service" ] ]
+        ];
+        sliceSpecifierFails = true;
+        unplainFail = lib.replicate 7 true;
+        plainBpf = [ [ [ "ingress:/sys/fs/bpf/nb-in" ] true ] ];
+        renamed = [ true true true false ];
+        renamedUnit = [ true [ "bitcoind" ] ];
+      };
+    };
+    # Tor in a network namespace of its own must bind its port there itself,
+    # because the socket would open the port in the host's network. bitcoinix
+    # reads only a missing setting or one plain unset value of each network
+    # setting, and refuses the rest. `spellings` checks how it reads them, the
+    # other cases how the build fails or holds the port.
+    testTorSocksNetwork = let
+      nbLib = base.config.nix-bitcoin.lib;
+      withTorService = serviceConfig: module: withTor {
+        imports = [ module ];
+        services.bitcoind.enable = true;
+        systemd.services.tor.serviceConfig = serviceConfig;
+      };
+      holds = cfg: [
+        (cfg.nix-bitcoin.torSocksUnits != []) cfg.services.tor.client.socksListenAddress.unix
+        (cfg.systemd.services ? tor-socks-proxy) (torSocketStreams cfg) (failedAssertions cfg)
+      ];
+      unixOff = { services.tor.client.socksListenAddress.unix = null; };
+      settings = unitSettings {
+        ownNetns = [
+          { NetworkNamespacePath = "/run/netns/tor"; }
+          { PrivateNetwork = true; }
+          { PrivateNetwork = "On"; }
+          { PrivateNetwork = lib.mkIf true "y"; }
+          # The last value counts
+          { PrivateNetwork = [ "no" "1" ]; }
+          # systemd strips whitespace and skips a value that it can't parse
+          { PrivateNetwork = " yes "; }
+          { PrivateNetwork = [ true "" ]; }
+          { PrivateNetwork = [ "yes" "garbage" ]; }
+          # A newline adds a unit line
+          { PrivateNetwork = "no\nPrivateNetwork=yes"; }
+          { PrivateNetwork = "0\nPrivateNetwork=1"; }
+          { PrivateNetwork = "yes\n"; }
+          # A line break also counts when a later value is false
+          { PrivateNetwork = [ "no\rNetworkNamespacePath=/run/netns/tor" "no" ]; }
+          { BindNetworkInterface = "wg0"; }
+          { BindToDevice = "wg0"; }
+          # bitcoinix reads only one plain value
+          { PrivateNetwork = [ "yes" "no" ]; }
+          { PrivateNetwork = " no "; }
+          # A line continuation
+          { PrivateNetwork = [ "yes" "\\" "no" ]; }
+          { NetworkNamespacePath = [ "/run/netns/tor" "\\" "" ]; }
+          { NetworkNamespacePath = "/run/netns/x\n\nx"; }
+        ];
+        hostNetns = [
+          {}
+          { PrivateNetwork = false; }
+          { PrivateNetwork = "no"; }
+          { PrivateNetwork = [ false ]; }
+          { PrivateNetwork = lib.mkIf false true; }
+          { NetworkNamespacePath = ""; }
+          { PrivateNetwork = lib.mkMerge [ true (lib.mkForce false) ]; }
+        ];
+      };
+    in {
+      expr = {
+        spellings = map (map nbLib.ownNetwork) [ settings.ownNetns settings.hostNetns ];
+        # Each setting of tor.service fails the build
+        ownNetnsFail = map (serviceConfig: failsWith "must not give tor.service" (withTorService serviceConfig {}))
+          [ { NetworkNamespacePath = "/run/netns/tor"; } { PrivateNetwork = true; } { BindNetworkInterface = "wg0"; } ];
+        # With `unix = null`, it builds without the socket and the relay
+        ownNetnsOptOut = holds (withTorService { PrivateNetwork = true; } unixOff);
+        hostNetns = holds (withTorService {} {});
+        # The socket unit must stay in the host's network too
+        socketNetnsFail = map (socketConfig: failsWith "must not give tor.service" (withTor ({ config, ... }: {
+          systemd.sockets.${lib.removeSuffix ".socket" (lib.head config.nix-bitcoin.torSocksUnits)}
+            = { inherit socketConfig; };
+        }))) [ { PrivateNetwork = true; } { BindToDevice = "wg0"; } ];
+        # netns-isolation runs Tor in the host namespace on nb-br
+        netnsUnits = torEnforcedNetns.nix-bitcoin.torSocksUnits != [];
+      };
+      expected = {
+        spellings = [ (lib.replicate 19 true) (lib.replicate 7 false) ];
+        ownNetnsFail = [ true true true ];
+        ownNetnsOptOut = [ false null false [] [] ];
+        hostNetns = [ true "/run/tor-socks/socks" true [ "127.0.0.1:9050" ] [] ];
+        socketNetnsFail = [ true true ];
+        netnsUnits = true;
+      };
+    };
+    # The services that connect to Tor's SOCKS port bind to the socket that holds
+    # it, also with a proxy set without `tor.proxy`
+    testTorSocksClients = let
+      nbLib = base.config.nix-bitcoin.lib;
+      proxyBinds = cfg: map (proxy: cfg.nix-bitcoin.lib.torSocksUnitsFor proxy != []);
+    in {
+      expr = {
+        clients = map torClientsOf [
+          torEnforced
+          torEnforcedNetns
+          # The other clients with Tor's preset. Orchard's mint uses lnd.
+          (lnurlConfig "clightning" {
+            imports = [ ../modules/presets/enable-tor.nix ];
+            services.mempool.enable = true;
+            services.orchard.enable = true;
+          })
+          # trustedcoin uses the SOCKS port also when Core Lightning doesn't, and
+          # BTCPay Server always does
+          (withTor {
+            services.bitcoind.tor.proxy = false;
+            services.clightning = {
+              enable = true;
+              tor.proxy = false;
+              plugins.trustedcoin = { enable = true; tor.proxy = true; };
+            };
+            services.btcpayserver.enable = true;
+          })
+          # A proxy set without `tor.proxy`
+          (withTor { services.bitcoind = { enable = true; tor.proxy = false; proxy = "127.0.0.1:9050"; }; })
+          # The SOCKS settings of Mempool and unbeholden-lnurl without `tor.proxy`,
+          # Mempool with its default SOCKS address, Tor's address as IPv4-mapped
+          # IPv6, lnd with Tor's default SOCKS port, and CLBOSS, whose torify uses
+          # the SOCKS port also when Core Lightning's own proxy doesn't
+          (lnurlConfig "clightning" {
+            imports = [ ../modules/presets/enable-tor.nix ];
+            services.bitcoind.tor.proxy = false;
+            services.clightning = { proxy = null; always-use-proxy = false; plugins.clboss.enable = true; };
+            services.lnd = { enable = true; tor-socks = null; };
+            services.mempool = {
+              enable = true;
+              tor.proxy = false;
+              settings.SOCKS5PROXY.ENABLED = true;
+            };
+            services.unbeholden-lnurl = {
+              tor.proxy = false;
+              settings.outbound_proxy = "socks5://nb:pw@[::ffff:7f00:1]:9050";
+            };
+          })
+          # Proxies elsewhere: bitcoind's on another address, lnd's on another port
+          # and Mempool's on IPv6, with a host that it takes without brackets
+          (withTor {
+            services.bitcoind = { enable = true; proxy = "127.0.0.2:9050"; };
+            services.lnd = { enable = true; tor-socks = "127.0.0.1:19150"; };
+            services.mempool = {
+              enable = true;
+              tor.proxy = false;
+              settings.SOCKS5PROXY = { ENABLED = true; HOST = "::1"; };
+            };
+          })
+        ];
+        # bitcoind's extraConfig can point it at Tor's SOCKS or i2pd's SAM port,
+        # also past a VPN proxy, without a proxy or from an included file. Only a
+        # key counts, read like bitcoind reads it. Comments and values don't.
+        extraConfigKeys = map nbLib.bitcoindConfigSetsPorts [
+          "# mempool settings" "rpcworkqueue=64 # proxy" "uacomment=proxy" "[proxy]" "par=16"
+          "onion=127.0.0.1:9050" "  main.onion = 127.0.0.1:9050  " "main.proxy=127.0.0.1:9050"
+          "[main]\nproxy=127.0.0.1:9050" "proxy=127.0.0.1:9050" "proxy=127.0.0.1:9050\r" "noproxy=1"
+          "proxy=127.0.0.1:7656" "i2psam=127.0.0.1:9050" "includeconf=/etc/bitcoin-extra.conf" "settings=extra.json"
+        ];
+        # bitcoind binds to the socket for such a key, also past a VPN proxy
+        extraConfigBinds = map (extraConfig: torClientsOf (withTor {
+          services.bitcoind = { enable = true; proxy = "10.64.0.1:1080"; inherit extraConfig; };
+        })) [ "onion=127.0.0.1:9050" "par=16" ];
+        # Only a proxy that is clearly another endpoint doesn't bind
+        proxies = proxyBinds torEnforced [
+          "127.0.0.1:19150" "127.0.0.2:9050" "[::1]:9050" "socks5h://u:p@127.0.0.1:19150"
+          "localhost:9050" "0.0.0.0:9050" "[::ffff:127.0.0.1]:9050" "127.0.0.1" "0127.0.0.1:9050"
+          "socks5://u:p@127.0.0.1:9050"
+          # URL parsers connect to 127.0.0.1:9050, and a newline adds config lines
+          "socks5://127.0.0.1:9050?@127.0.0.2:19150" "socks5://127.0.0.1:9050#@127.0.0.2:19150"
+          "socks5://u\n[main]\nproxy=127.0.0.1:9050\n@127.0.0.2:19150" "127.0.0.2:19150\nproxy=127.0.0.1:9050"
+          "socks5h://u%40x:p@127.0.0.2:19150"
+        ];
+        ipv6Proxies = proxyBinds (withTor { services.tor.client.socksListenAddress.addr = "[::1]"; })
+          [ "[0:0:0:0:0:0:0:1]:9050" "127.0.0.1:9050" ];
+        # Without the relay, clients don't read `torClient`, which fails here
+        torClientUnused = let
+          cfg = evaluate { services.tor.client.socksListenAddress.addr = "localhost"; };
+        in (builtins.tryEval (cfg.nix-bitcoin.lib.torSocksUnitsFor "127.0.0.1:9050")).value;
+      };
+      expected = {
+        # Services whose proxy is the SOCKS port, trustedcoin's clightning and
+        # BTCPay Server
+        clients = [
+          [ "bitcoind" ]
+          [ "bitcoind" "lnd" ]
+          [ "bitcoind" "clightning" "lnd" "mempool" "orchard" "unbeholden-lnurl" ]
+          [ "btcpayserver" "clightning" ]
+          [ "bitcoind" ]
+          [ "clightning" "lnd" "mempool" "unbeholden-lnurl" ]
+          []
+        ];
+        extraConfigKeys = lib.replicate 5 false ++ lib.replicate 11 true;
+        extraConfigBinds = [ [ "bitcoind" ] [] ];
+        proxies = [ false false false false true true true true true true true true true true false ];
+        ipv6Proxies = [ true false ];
+        torClientUnused = [];
+      };
+    };
+    testTorSocksDefaults = let
+      tor = module: evaluate { imports = [ ../modules/presets/enable-tor.nix module ]; };
+      withSocks = socks: tor { services.tor.client.socksListenAddress = socks; };
+      relay = cfg: let socks = cfg.services.tor.client.socksListenAddress; in [
+        (cfg.nix-bitcoin.torSocksUnits != []) socks.unix
+        (lib.concatMap (socket: socket.listenStreams) (lib.attrValues
+          (lib.filterAttrs (name: _: lib.hasPrefix "tor-socks-proxy-" name) cfg.systemd.sockets)))
+        socks.IsolateDestAddr (failedAssertions cfg)
+      ];
+      fails = cfg: builtins.any (lib.hasInfix "as an attribute set") (failedAssertions cfg);
+      netns = tor ({ config, ... }: {
+        nix-bitcoin.netns-isolation = { enable = true; addressblock = 7; };
+        services.tor.client.socksListenAddress = lib.mkForce {
+          addr = config.nix-bitcoin.netns-isolation.bridgeIp; port = 9150;
+        };
+      });
+      clientOff = evaluate { services.tor = { enable = true; client.enable = false; }; };
+    in {
+      expr = {
+        forced = relay (withSocks (lib.mkForce { port = 9150; }));
+        default = relay (withSocks (lib.mkDefault { addr = "127.0.0.1"; port = 9150; }));
+        forcedOptOut = relay (withSocks (lib.mkForce { port = 9150; unix = null; }));
+        # A `mkDefault` on one setting wins over the relay's defaults
+        settingDefault = relay (tor { services.tor.client.socksListenAddress.port = lib.mkDefault 9150; });
+        settingDefaultOptOut = relay (tor { services.tor.client.socksListenAddress.unix = lib.mkDefault null; });
+        barePortFails = map (socks: fails (withSocks socks)) [ 9050 (lib.mkForce 9050) ];
+        netns = relay netns;
+        clientOffUnix = clientOff.services.tor.client.socksListenAddress.unix;
+      };
+      expected = {
+        forced = [ true "/run/tor-socks/socks" [ "127.0.0.1:9150" ] true [] ];
+        default = [ true "/run/tor-socks/socks" [ "127.0.0.1:9150" ] true [] ];
+        forcedOptOut = [ false null [] true [] ];
+        settingDefault = [ true "/run/tor-socks/socks" [ "127.0.0.1:9150" ] true [] ];
+        settingDefaultOptOut = [ false null [] true [] ];
+        barePortFails = [ true true ];
+        netns = [ true "/run/tor-socks/socks" [ "169.254.7.10:9150" ] true [] ];
+        clientOffUnix = null;
+      };
+    };
+    testI2pdSamSocket = let
+      socketsOf = cfg: lib.filterAttrs (n: _: lib.hasPrefix "i2pd-sam-" n) cfg.systemd.sockets;
+      socketInfo = cfg: let s = lib.head (lib.attrValues (socketsOf cfg)); in {
+        inherit (s) listenStreams listenDatagrams;
+        inherit (s.socketConfig) FreeBind BindIPv6Only TriggerLimitIntervalSec;
+        inherit (cfg.systemd.services.i2pd) stopIfChanged startLimitIntervalSec;
+        patched = builtins.elem ../pkgs/i2pd/sam-socket-activation.patch cfg.services.i2pd.package.patches;
+      };
+      i2p = module: evaluate {
+        imports = [ module ];
+        services.bitcoind = { enable = true; i2p = true; };
+      };
+      local = i2p {};
+      # Without bitcoind, which needs the address and port
+      i2pdOnly = sam: evaluate {
+        services.i2pd = { enable = true; settings.sam = { enabled = true; } // sam; };
+      };
+      hasPatchWarning = cfg: builtins.any (lib.hasInfix "sam-socket-activation.patch") cfg.warnings;
+      withI2pdService = serviceConfig: i2p { systemd.services.i2pd.serviceConfig = serviceConfig; };
+    in {
+      expr = {
+        local = socketInfo local;
+        # netns-isolation runs i2pd in the host namespace on nb-br
+        netns = let cfg = i2p {
+          nix-bitcoin.netns-isolation = { enable = true; addressblock = 7; };
+          services.i2pd.settings.sam.port = 7657;
+        }; in [ (socketInfo cfg).listenStreams (cfg.nix-bitcoin.i2pdSamUnits != []) ];
+        disabled = builtins.attrNames (socketsOf bitcoin);
+        # bitcoind and netns-isolation read the port too, so null isn't i2pd's default
+        badPortsFail = map (port: failsWith "must be a TCP port" (i2p { services.i2pd.settings.sam.port = port; }))
+          [ 0 65536 null { _secret = "/run/keys/sam-port"; } ];
+        ipv6 = with socketInfo (i2p { services.i2pd.settings.sam.address = "::"; }); [ listenStreams BindIPv6Only ];
+        badAddressesFail = map (failsWith "sam.address` must be an IP address") [
+          (i2p { services.i2pd.settings.sam.address = null; })
+          (i2pdOnly { address = null; })
+          (i2pdOnly { address = { _secret = "/run/keys/sam-address"; }; })
+        ];
+        # i2pd enables SAM for each of these, and without the setting
+        nonBoolsFail = map (failsWith "sam.enabled` must be `true` or `false`") (map (enabled: i2pdOnly { inherit enabled; }) [ "true" 1 null ] ++ [
+          (evaluate { services.i2pd = { enable = true; settings.sam = lib.mkForce { port = 7656; }; }; })
+          (evaluate { services.i2pd = { enable = true; settings.sam = lib.mkForce null; }; })
+        ]);
+        filters = map (cfg: let socket = (lib.head (lib.attrValues (socketsOf cfg))).socketConfig; in
+          [ (socket.IPAddressDeny or null) (socket.Slice or null) ]) [
+          local
+          (withI2pdService { IPAddressDeny = "10.0.0.0/8"; Slice = "nb-custom.slice"; })
+        ];
+        warnings = map hasPatchWarning [
+          local
+          (i2p ({ pkgs, ... }: { services.i2pd.package = pkgs.i2pd; }))
+          # A flake that refers to the patch by its store path
+          (i2p ({ pkgs, ... }: {
+            services.i2pd.package = pkgs.i2pd.overrideAttrs (old: {
+              patches = (old.patches or []) ++ [ "${../pkgs/i2pd/sam-socket-activation.patch}" ];
+            });
+          }))
+        ];
+        # bitcoind binds to the socket and starts after it
+        bitcoindBinds = let
+          unit = "${lib.head (lib.attrNames (socketsOf local))}.socket";
+          inherit (local.systemd.services) bitcoind;
+        in [ (local.nix-bitcoin.i2pdSamUnits == [ unit ]) (builtins.elem unit bitcoind.bindsTo) (builtins.elem unit bitcoind.after) ];
+        disabledUnits = [ bitcoin.nix-bitcoin.i2pdSamUnits bitcoin.systemd.services.bitcoind.bindsTo ];
+        # i2pd with SAM must run in the host's network, and so must its socket
+        # unit. testTorSocksNetwork checks how bitcoinix reads these settings.
+        ownNetnsFail = map (failsWith "must not give i2pd.service") [
+          (withI2pdService { NetworkNamespacePath = "/run/netns/i2p"; })
+          (i2p ({ config, ... }: {
+            systemd.sockets.${lib.removeSuffix ".socket" (lib.head config.nix-bitcoin.i2pdSamUnits)}
+              = { socketConfig.BindToDevice = "wg0"; };
+          }))
+        ];
+        localAssertions = failedAssertions local;
+        # bitcoind's I2P needs the SAM port that the socket holds
+        samOffFails = failsWith "bitcoind's I2P uses i2pd's SAM port" (i2p { services.i2pd.settings.sam.enabled = lib.mkForce false; });
+        # Without i2pd on this host, nothing holds a SAM port, and bitcoind uses
+        # the SAM bridge in the settings, like one on another host
+        remote = let
+          remote = i2p { services.i2pd = { enable = lib.mkForce false; settings.sam.address = "192.0.2.7"; }; };
+        in [
+          (failedAssertions remote) remote.systemd.services.bitcoind.bindsTo
+          (lib.hasInfix "\ni2psam=192.0.2.7:7656\n"
+            (builtins.readFile (storePathIn "-bitcoin.conf" remote.systemd.services.bitcoind.preStart)))
+        ];
+        # A key in bitcoind's extraConfig that can point it at either port binds
+        # it to both sockets, also past a VPN proxy and without `i2p`.
+        # testTorSocksClients checks which keys do.
+        extraConfigBindsBoth = let cfg = evaluate {
+          imports = [ ../modules/presets/enable-tor.nix ];
+          services.bitcoind = { enable = true; proxy = "10.64.0.1:1080"; extraConfig = "i2psam=127.0.0.1:9050"; };
+          services.i2pd = { enable = true; settings.sam.enabled = true; };
+        }; in with cfg.nix-bitcoin; torSocksUnits != [] && i2pdSamUnits != []
+          && cfg.systemd.services.bitcoind.bindsTo == torSocksUnits ++ i2pdSamUnits;
+        # A new slice renames the socket unit, so a switch replaces it, and
+        # bitcoind binds to the new one. testTorSocksListeners checks which
+        # settings rename it.
+        renamed = let cfg = withI2pdService { Slice = "nb-i2p.slice"; }; in [
+          (builtins.attrNames (socketsOf cfg) != builtins.attrNames (socketsOf local))
+          (cfg.systemd.services.bitcoind.bindsTo == map (name: "${name}.socket") (builtins.attrNames (socketsOf cfg)))
+        ];
+      };
+      expected = {
+        local = {
+          listenStreams = [ "127.0.0.1:7656" ];
+          listenDatagrams = [];
+          FreeBind = true;
+          # Like i2pd's own listener, whatever `net.ipv6.bindv6only` says
+          BindIPv6Only = "default";
+          TriggerLimitIntervalSec = 0;
+          stopIfChanged = false;
+          startLimitIntervalSec = 0;
+          patched = true;
+        };
+        netns = [ [ "169.254.7.10:7657" ] true ];
+        disabled = [];
+        badPortsFail = [ true true true true ];
+        ipv6 = [ [ "[::]:7656" ] "default" ];
+        badAddressesFail = [ true true true ];
+        nonBoolsFail = lib.replicate 5 true;
+        # Like i2pd's own listener, the socket gets i2pd.service's slice and IP filters
+        filters = [ [ null null ] [ "10.0.0.0/8" "nb-custom.slice" ] ];
+        warnings = [ false true false ];
+        bitcoindBinds = [ true true true ];
+        disabledUnits = [ [] [] ];
+        ownNetnsFail = [ true true ];
+        localAssertions = [];
+        samOffFails = true;
+        remote = [ [] [] true ];
+        extraConfigBindsBoth = true;
+        renamed = [ true true ];
+      };
+    };
+    testVersioningTorSocksAndI2pdSockets = let
+      hasTorNotice = version: hasNoticeAt version "tor-socks-proxy-*.socket";
+      hasI2pNotice = version: hasNoticeAt version "i2pd-sam-*.socket";
+    in {
+      expr = {
+        torEnabled = hasTorNotice "0.2.1" { imports = [ ../modules/presets/enable-tor.nix ]; };
+        torOptOut = hasTorNotice "0.2.1" {
+          imports = [ ../modules/presets/enable-tor.nix ];
+          services.tor.client.socksListenAddress.unix = null;
+        };
+        # A forced value keeps the relay's `unix`
+        torForced = hasTorNotice "0.2.1" {
+          imports = [ ../modules/presets/enable-tor.nix ];
+          services.tor.client.socksListenAddress = lib.mkForce { port = 9050; };
+        };
+        torDisabled = hasTorNotice "0.2.1" { services.bitcoind.enable = true; };
+        torAck = hasTorNotice "0.2.2" {
+          imports = [ ../modules/presets/enable-tor.nix ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.2";
+        };
+        i2pEnabled = hasI2pNotice "0.2.1" { services.bitcoind = { enable = true; i2p = true; }; };
+        i2pDisabled = hasI2pNotice "0.2.1" { services.bitcoind.enable = true; };
+        i2pAck = hasI2pNotice "0.2.2" {
+          services.bitcoind = { enable = true; i2p = true; };
+          nix-bitcoin.versioning.releasedVersion = "0.2.2";
+        };
+      };
+      expected = {
+        torEnabled = true;
+        torOptOut = false;
+        torForced = true;
+        torDisabled = false;
+        torAck = false;
+        i2pEnabled = true;
+        i2pDisabled = false;
+        i2pAck = false;
       };
     };
     testHistoricalNetworkMigrationPaths = {
@@ -3736,6 +4419,13 @@ else
         || fail "udevadm verify failed"
     )
 
+    # The torrc check refuses each line that Tor reads as SocksPolicy or
+    # %include, and SOCKS ports that bind the port that systemd holds or leave
+    # out the relay's socket, and accepts the default torrc
+    (
+      for result in ${toString (torrcRefused ++ [ torrcUnreadable ] ++ torrcAccepted)}; do [[ -e $result ]]; done
+    )
+
     # lnd reaches an IPv6 bitcoind RPC address and listens on one in brackets
     lndConf=${storePathIn "-lnd.conf" ipv6.systemd.services.lnd.preStart}
     grep -qxF 'bitcoind.rpchost=[::1]:8332' "$lndConf"
@@ -3748,6 +4438,15 @@ else
     grep -qxF 'bitcoin-rpcconnect=::1' "$clnConf"
     lnurlConf=${storePathIn "-unbeholden-lnurl.yaml" ipv6Listeners.systemd.services.unbeholden-lnurl.serviceConfig.ExecStart}
     grep -qE '^listen: .*\[::1\]:8081' "$lnurlConf"
+
+    # `nix-bitcoin.torify` targets the TCP address and port that systemd holds,
+    # while Tor itself binds the relay's Unix socket
+    grep -qF -- '--address 127.0.0.1' ${torEnforced.nix-bitcoin.torify}/bin/torify
+    grep -qF -- '--port 9050' ${torEnforced.nix-bitcoin.torify}/bin/torify
+    grep -qF -- '--address 169.254.7.10' ${torEnforcedNetns.nix-bitcoin.torify}/bin/torify
+    grep -qF -- '--port 9050' ${torEnforcedNetns.nix-bitcoin.torify}/bin/torify
+    grep -qF -- '--address 127.0.0.2' ${torCustomSocks.nix-bitcoin.torify}/bin/torify
+    grep -qF -- '--port 9150' ${torCustomSocks.nix-bitcoin.torify}/bin/torify
 
     echo '${toString (builtins.length (builtins.attrNames tests))} configuration tests passed' > "$out"
   ''

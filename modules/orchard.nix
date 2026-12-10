@@ -64,6 +64,7 @@ let
   cfg = config.services.orchard;
   mint = config.services.cdk-mintd;
   nbLib = config.nix-bitcoin.lib;
+  torSocksUnits = optionals cfg.tor.proxy config.nix-bitcoin.torSocksUnits;
   secretsDir = config.nix-bitcoin.secretsDir;
   netns = config.nix-bitcoin.netns-isolation;
   useProxy = !netns.enable;
@@ -192,9 +193,11 @@ in {
 
     systemd.services.orchard = {
       wantedBy = [ "multi-user.target" ];
-      bindsTo = [ "cdk-mintd.service" ];
+      # Also the Tor SOCKS socket, so this connects to its port only while
+      # systemd holds it
+      bindsTo = [ "cdk-mintd.service" ] ++ torSocksUnits;
       requires = [ "orchard-rpc-tls.service" ];
-      after = [ "cdk-mintd.service" "orchard-rpc-tls.service" "nix-bitcoin-secrets.target" ];
+      after = [ "cdk-mintd.service" "orchard-rpc-tls.service" "nix-bitcoin-secrets.target" ] ++ torSocksUnits;
       environment = {
         DATABASE_DIR = cfg.dataDir;
         MINT_TYPE = "cdk";

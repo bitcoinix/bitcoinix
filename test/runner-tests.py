@@ -49,7 +49,7 @@ class RunnerTests(unittest.TestCase):
     def test_phase_order_preserves_service_dependencies(self):
         expected = [
             "electrs", "stop-electrs", "netns-isolation", "tor-enforce", "hardening-ro-paths",
-            "backups", "restart-bitcoind", "config-replace", "clnrest-admin-rune",
+            "backups", "restart-bitcoind", "config-replace", "clnrest-admin-rune", "tor-socks-proxy",
             "regtest", "lnd-restart-on-clean-exit", "lnd-macaroon-revocation",
             "trustedcoin", "cdk-mintd-lightning", "cdk-mintd-onchain", "setup-secrets",
             "setup-secrets-supplied", "cdk-mintd-backup", "cdk-mintd-backup-shutdown",

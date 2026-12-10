@@ -99,6 +99,7 @@ jobs:
           - orchard
           - orchard-netns
           - unbeholden-lnurl-lnd
+          - unbeholden-lnurl-lnd-tor
           - unbeholden-lnurl-cln-netns
           - unbeholden-lnurl-webhooks-lnd
           - unbeholden-lnurl-webhooks-cln
