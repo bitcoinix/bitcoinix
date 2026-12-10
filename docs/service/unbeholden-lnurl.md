@@ -47,6 +47,12 @@ anyone who knows the topic can read the notifications, so choose a topic that is
 to guess or protect it with a token. The module generates persistent verification,
 voucher and Nostr keys through Bitcoinix secrets. Setting `settings.withdraw_secret`
 instead skips the voucher key but puts the secret in the world-readable store.
+A `verify_key_file`, `withdraw_secret_file` or `nostr.private_key_file` with another
+path also skips that key. Then you provide the file, as a runtime path that the
+`unbeholden-lnurl` service can read, and you back it up. Keep it out of
+`nix-bitcoin.secretsDir`, where the secrets setup makes every file that Bitcoinix
+doesn't manage readable only by root, and out of dirs that the service's sandbox hides,
+like `/home`, `/run/user` and `/tmp`.
 
 To print the unclaimed vouchers with their URLs, run `sudo unbeholden-lnurl-vouchers`.
 
