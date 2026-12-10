@@ -873,6 +873,27 @@ let
       ];
       expected = [ false true true true false true true ];
     };
+    # A key file in the store would put the key in the world-readable store
+    testLnurlRejectsStoredKeyFiles = let
+      rejected = settings: lib.any (lib.hasInfix "instead of `token`, `secret` or a Nix path")
+        (failedAssertions (lnurlConfig "lnd" { services.unbeholden-lnurl = { inherit settings; }; }));
+      runtimeAndStored = setting: map (file: rejected (lib.setAttrByPath setting file))
+        [ "/run/keys/lnurl-key" "${pkgs.writeText "lnurl-key" "x"}"
+          "${builtins.storeDir}/00000000000000000000000000000000-lnurl-key" ];
+    in {
+      expr = {
+        unset = rejected { withdraw_secret = "0123456789abcdef0123456789abcdef"; };
+        verify = runtimeAndStored [ "verify_key_file" ];
+        withdraw = runtimeAndStored [ "withdraw_secret_file" ];
+        nostr = runtimeAndStored [ "nostr" "private_key_file" ];
+      };
+      expected = {
+        unset = false;
+        verify = [ false true true ];
+        withdraw = [ false true true ];
+        nostr = [ false true true ];
+      };
+    };
     testLnurlWarnsAboutPaymentsExposure = let
       warnings = module: map (warning: lib.head (lib.splitString "\n" warning))
         (builtins.filter (lib.hasPrefix "services.unbeholden-lnurl:") (evaluate {
@@ -1026,6 +1047,32 @@ let
         secret = config.nix-bitcoin.secrets ? unbeholden-lnurl-withdraw;
       };
       expected = { file = null; secret = false; };
+    };
+    # A key file at another path replaces the secret
+    testLnurlCustomKeyFiles = let
+      secrets = settings: let
+        inherit (lnurlConfig "lnd" { services.unbeholden-lnurl = { inherit settings; }; }) nix-bitcoin;
+      in {
+        declared = lib.filter (lib.hasPrefix "unbeholden-lnurl-") (lib.attrNames nix-bitcoin.secrets);
+        generated = lib.filter (name: lib.hasInfix "writeSecret ${name} " nix-bitcoin.generateSecretsCmds.unbeholden-lnurl)
+          [ "unbeholden-lnurl-nostr" "unbeholden-lnurl-verify" "unbeholden-lnurl-withdraw" ];
+      };
+      both = names: { declared = names; generated = names; };
+    in {
+      expr = {
+        default = secrets {};
+        nostr = secrets { nostr = {}; };
+        customVerify = secrets { verify_key_file = "/run/keys/verify"; };
+        customWithdraw = secrets { withdraw_secret_file = "/run/keys/withdraw"; };
+        customNostr = secrets { nostr.private_key_file = "/run/keys/nostr"; };
+      };
+      expected = {
+        default = both [ "unbeholden-lnurl-verify" "unbeholden-lnurl-withdraw" ];
+        nostr = both [ "unbeholden-lnurl-nostr" "unbeholden-lnurl-verify" "unbeholden-lnurl-withdraw" ];
+        customVerify = both [ "unbeholden-lnurl-withdraw" ];
+        customWithdraw = both [ "unbeholden-lnurl-verify" ];
+        customNostr = both [ "unbeholden-lnurl-verify" "unbeholden-lnurl-withdraw" ];
+      };
     };
     testLnurlDisabled = {
       expr = builtins.hasAttr "unbeholden-lnurl" modulesOnly.systemd.services;
