@@ -1205,6 +1205,30 @@ let
       }).systemd.services.bitcoind.serviceConfig.ExecStart;
       expected = true;
     };
+    # `extraConfig` can end in a section that bitcoind ignores on the selected
+    # network. The lines that preStart adds after bitcoin.conf, like the
+    # `externalip` of the public onion service, start the section of this network.
+    testBitcoindPreStartSection = let
+      appended = network: lib.unique (lib.remove null (map (line: let
+          text = lib.trim line;
+          section = builtins.match "echo '\\[(.*)]'" text;
+        in
+          if builtins.match "cat /nix/store/.*-bitcoin.conf" text != null then "bitcoin.conf"
+          else if section != null then "[${lib.head section}]"
+          else if lib.hasPrefix ''echo "rpcauth='' text then "rpcauth"
+          else if lib.hasPrefix ''echo "externalip='' text then "externalip"
+          else null
+        ) (lib.splitString "\n" (evaluate {
+          services.bitcoind = { enable = true; listen = true; inherit network; extraConfig = "[test]"; };
+          nix-bitcoin.onionServices.bitcoind.public = true;
+        }).systemd.services.bitcoind.preStart)));
+    in {
+      expr = map appended [ "mainnet" "regtest" ];
+      expected = [
+        [ "bitcoin.conf" "[main]" "rpcauth" "externalip" ]
+        [ "bitcoin.conf" "[regtest]" "rpcauth" "externalip" ]
+      ];
+    };
     # Before 0.2.2, a listening bitcoind used a reachable Tor control port, and
     # `listenonion` let it start without an onion proxy
     testVersioningBitcoindListenOnion = let

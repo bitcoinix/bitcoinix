@@ -657,6 +657,9 @@ in {
           (nbLib.readPublicAddress "bitcoind" cfg.getPublicAddressCmd)}
         cfg=$(
           cat ${configFile}
+          # `extraConfig` can end in a section that bitcoind ignores on the
+          # selected network, so start the section of this network
+          echo '[${nbLib.networkName { mainnet = "main"; }}]'
           ${extraRpcauth}
           echo
           ${optionalString (cfg.getPublicAddressCmd != "") ''
