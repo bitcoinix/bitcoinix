@@ -211,6 +211,14 @@ let
     [[ -s $dir/profiles.json ]] || { mkdir -p "$dir" && echo "{}" > "$dir/profiles.json"; }
   '';
 
+  # Runs as the lnd user and decodes the macaroon on stdin. lncli takes the
+  # macaroon only in argv, which every local user can read, or from a file.
+  # A pipe belongs to its creator, so lncli as lnd can't open a pipe from root
+  # as /dev/stdin. `cat` passes the macaroon on through a pipe of the lnd user.
+  printMacaroon = nbLib.script "lnd-print-macaroon" ''
+    ${pkgs.coreutils}/bin/cat | ${cfg.package}/bin/lncli printmacaroon --macaroon_file /dev/stdin
+  '';
+
   # Only root may write this dir. The services read their macaroons there as
   # their own users and follow symlinks. If lnd could replace a macaroon with a
   # symlink, a service would send lnd another of its files as the macaroon.
@@ -234,7 +242,8 @@ let
   # This script runs as root, because setting the macaroon owners needs root.
   # The lnd data dir is writable by the lnd user, which could place symlinks
   # there. So never read or write files as root via paths in this dir:
-  # - Run lncli as the lnd user. It reads the admin macaroon itself.
+  # - Run lncli as the lnd user. It reads the admin macaroon itself and gets
+  #   the baked macaroons on stdin.
   #   Its output is controlled by lnd: limit its size and validate it.
   # - Create the macaroons in a root-only dir and move them to the macaroon
   #   dir via rename (`mv -T`), which doesn't follow symlinks.
@@ -290,9 +299,9 @@ let
         exit 1
       fi
       printf '%s' "$hex" | ${pkgs.xxd}/bin/xxd -p -r > "$tmpMacaroon"
-      # Check what lnd baked. printmacaroon decodes the file locally and
-      # doesn't print the macaroon itself.
-      if ! ${cfg.package}/bin/lncli printmacaroon --macaroon_file "$tmpMacaroon" |
+      # Check what lnd baked. printmacaroon decodes the macaroon locally and
+      # doesn't print it.
+      if ! ${runuser} -u ${cfg.user} -- ${printMacaroon} < "$tmpMacaroon" | head -c 65536 |
         ${jq} -e --arg id "$id" \
           '.root_key_id == $id and (.permissions | unique) == ($ARGS.positional | unique)' \
           --args "$@" >/dev/null
