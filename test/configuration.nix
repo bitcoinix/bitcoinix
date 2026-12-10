@@ -107,6 +107,11 @@ let
     services.electrs.enable = true;
     services.bitcoind.prune = 1000;
   };
+  # Both use port 50001 by default
+  electrsAndFulcrum = evaluate {
+    services.electrs.enable = true;
+    services.fulcrum.enable = true;
+  };
   lightning = {
     services.lnd = { enable = true; lndconnect.enable = true; };
     services.clightning = {
@@ -647,6 +652,10 @@ let
       enable = true;
       replication = { enable = true; sshfs.destination = "user@host:dir"; };
     };
+  }).nix-bitcoin.generateSecretsScript;
+  # Secret generation with an extra alt name in lnd's cert, run by the check below
+  lndCertGenerator = domain: (evaluate {
+    services.lnd = { enable = true; certificate.extraDomains = [ domain ]; };
   }).nix-bitcoin.generateSecretsScript;
 
   # The preset's preStart lines, run by the check below against scratch dirs
@@ -1601,6 +1610,11 @@ let
     testElectrsRejectsPruning = {
       expr = failedAssertions prunedElectrs;
       expected = [ "electrs does not support bitcoind pruning." ];
+    };
+    testElectrumServersRejectPortCollision = {
+      expr = map (lib.hasInfix "Fulcrum and Electrs can't both bind to TCP RPC port 50001.")
+        (failedAssertions electrsAndFulcrum);
+      expected = [ true ];
     };
     testLightningRejectsPortCollision = {
       expr = map (lib.hasInfix "LND and clightning can't both bind")
@@ -3700,6 +3714,17 @@ else
         ${replicationGenerator} || fail "the $identity identity failed"
         [[ $(< $key.pub) == kept ]] || fail "the .pub of the $identity identity was changed"
       done
+    )
+
+    # Other alt names make a new cert, also when the new ones, read as a
+    # pattern, match the old ones
+    mkdir cert
+    (
+      cd cert
+      ${lndCertGenerator "a.example.com"}
+      ${lndCertGenerator "*.example.com"}
+      ${pkgs.openssl}/bin/openssl x509 -noout -ext subjectAltName -in lnd-cert | grep -qF 'DNS:*.example.com' \
+        || { echo "makeCert kept the cert with the old alt names" >&2; exit 1; }
     )
 
     # The public address read stops the script when the command fails, also after
