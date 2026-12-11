@@ -189,8 +189,9 @@ jobs:
   # Caches the flake-info build so that later runs of `nixos_search` fetch it instead
   # of compiling it. Runs only on master, builds inside the Nix sandbox and never runs
   # flake-info.
-  # Also caches the krops source, so that `deployment_examples` doesn't depend on the
-  # availability of its only upstream host.
+  # Also caches the krops source and populate, which krops builds from Rust crates, so
+  # that `deployment_examples` doesn't depend on the availability of krops' only upstream
+  # host or of crates.io.
   cache_flake_info:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
@@ -209,10 +210,11 @@ jobs:
         run: |
           path=$(nix build --no-link --print-out-paths ./test/nixos-search#flake-info)
           nix shell --inputs-from . nixpkgs#cachix -c cachix push bitcoinix "$path"
-      - name: Cache the krops source
+      - name: Cache the krops source and populate
         run: |
-          path=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.krops.src)
-          nix shell --inputs-from . nixpkgs#cachix -c cachix push bitcoinix "$path"
+          src=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.krops.src)
+          populate=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.krops.pkgs.populate-unwrapped)
+          nix shell --inputs-from . nixpkgs#cachix -c cachix push bitcoinix "$src" "$populate"
 
   # Release tooling
   release_tooling:
