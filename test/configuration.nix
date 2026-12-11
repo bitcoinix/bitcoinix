@@ -215,6 +215,30 @@ let
     services.bitcoind.enable = true;
     nix-bitcoin.netns-isolation.enable = true;
   };
+  # Ids that disabled module entries have, given to enabled entries
+  disabledEntryIds = [
+    # electrs's and fulcrum's
+    { bitcoind = 16; custom = 31; }
+    # rbitcoin's
+    { bitcoind = 35; custom = 38; }
+  ];
+  # Enabled entries that share an id, and the shared ids in the error
+  sharedIdCases = [
+    {
+      module = {
+        services.electrs.enable = true;
+        nix-bitcoin.netns-isolation.services.electrs.id = lib.mkForce 12;
+      };
+      shared = "12 (bitcoind, electrs)";
+    }
+    {
+      module = {
+        services.rbitcoin.enable = true;
+        nix-bitcoin.netns-isolation.services.bitcoind.id = lib.mkForce 35;
+      };
+      shared = "35 (bitcoind, rbitcoin)";
+    }
+  ];
   # Whether netns-isolation rejects a node that forwards for other networks
   netnsRejectsForwarding = module: lib.any (lib.hasInfix "so this node forwards traffic for other networks")
     (failedAssertions (evaluate { imports = [ netnsBitcoind module ]; }));
@@ -650,6 +674,55 @@ let
   }).nix-bitcoin.generateSecretsScript;
 
   # The preset's preStart lines, run by the check below against scratch dirs
+  # Data directory names that tmpfiles and systemd would otherwise split,
+  # unescape or expand
+  rbitcoinOddPaths = evaluate {
+    services.rbitcoin = {
+      enable = true;
+      dataDir = "/srv/Node's archive";
+      coldDataDir = "/srv/Bitcoin Archive %m \\ \"x\"";
+    };
+  };
+  rbitcoinTmpfiles = pkgs.writeText "rbitcoin-tmpfiles.conf"
+    (lib.concatMapStrings (rule: rule + "\n")
+      (lib.filter (lib.hasPrefix "d \"/srv/") rbitcoinOddPaths.systemd.tmpfiles.rules));
+
+  # `ss -Hltne` lines for the port check's awk program, with rbitcoin's
+  # socket inode 1 and another process's inode 2. A field after `ino:` that
+  # names inode 1 (a cgroup path that a user chose) doesn't count.
+  rbitcoinPortCheckCases = let
+    program = address: (evaluate {
+      services.rbitcoin = { enable = true; rpc = { enable = true; inherit address; port = 8332; }; };
+    }).services.rbitcoin.rpc.portOwnedBy.program;
+    line = local: ino: "LISTEN 0 4096 ${local}:8332 *:* ino:${toString ino} sk:1 cgroup:/x ino:1";
+    own4 = line "127.0.0.1" 1;
+    own6 = line "[::1]" 1;
+    case = address: owned: lines: { program = program address; inherit owned lines; };
+  in [
+    (case "127.0.0.1" true [ own4 ])
+    # An IPv6-only wildcard takes no IPv4 connection
+    (case "127.0.0.1" true [ own4 (line "[::]" 2) ])
+    (case "127.0.0.1" true [ own4 (line "127.0.0.2" 2) ])
+    (case "127.0.0.1" true [ own4 (line "[::1]" 2) ])
+    (case "127.0.0.1" true [ own4 (line "[::ffff:127.0.0.2]" 2) ])
+    (case "127.0.0.1" false [ own4 (line "*" 2) ])
+    (case "127.0.0.1" false [ own4 (line "0.0.0.0" 2) ])
+    (case "127.0.0.1" false [ own4 (line "[::ffff:127.0.0.1]" 2) ])
+    (case "127.0.0.1" false [ own4 (line "[::ffff:0.0.0.0]" 2) ])
+    (case "127.0.0.1" false [ own4 (line "127.0.0.2%lo" 2) ])
+    (case "127.0.0.1" false [ (line "[::]" 2) ])
+    (case "127.0.0.1" false [ ])
+    (case "127.0.0.1" false [ "LISTEN 0 4096 127.0.0.1:8332 *:* sk:1 cgroup:/ino:1" ])
+    (case "::1" true [ own6 ])
+    (case "::1" true [ own6 (line "0.0.0.0" 2) ])
+    (case "::1" true [ own6 (line "127.0.0.1" 2) ])
+    (case "::1" true [ own6 (line "[::2]" 2) ])
+    (case "::1" true [ own6 (line "[::ffff:0.0.0.0]" 2) ])
+    (case "::1" false [ own6 (line "[::]" 2) ])
+    (case "::1" false [ own6 (line "*" 2) ])
+    (case "::1" false [ own6 (line "[::1]%lo" 2) ])
+  ];
+
   remoteRpcUser = "rpc$USER'$(id)";
   remotePresetPreStart = pkgs.writeText "bitcoind-remote-prestart"
     (import ../modules/presets/bitcoind-remote.nix {
@@ -1459,6 +1532,289 @@ let
       expr = failedAssertions prunedElectrs;
       expected = [ "electrs does not support bitcoind pruning." ];
     };
+    # rbitcoin syncs the deployment's network, and so does mempool on it.
+    # Every network bitcoind accepts, so a new one fails here until rbitcoin's
+    # module supports it.
+    testRbitcoinFollowsDeploymentNetwork = let
+      networks = base.options.services.bitcoind.network.type.functor.payload.values;
+      onRbitcoin = network: let
+        config = evaluate {
+          services.bitcoind.network = network;
+          services.mempool = { enable = true; electrumServer = "rbitcoin"; };
+        };
+      in {
+        inherit (config.services.rbitcoin) network port;
+        rpcPort = config.services.rbitcoin.rpc.port;
+        mempool = config.services.mempool.settings.MEMPOOL.NETWORK;
+        failedAssertions = failedAssertions config;
+      };
+    in {
+      expr = map onRbitcoin networks;
+      expected = map (network: {
+        inherit network;
+        port = { mainnet = 8333; regtest = 18444; signet = 38333; testnet4 = 48333; }.${network};
+        rpcPort = { mainnet = 8332; regtest = 18443; signet = 38332; testnet4 = 48332; }.${network};
+        mempool = network;
+        failedAssertions = [];
+      }) networks;
+    };
+    testMempoolRejectsRbitcoinOnAnotherNetwork = {
+      expr = failedAssertions (evaluate {
+        services.bitcoind.network = "signet";
+        services.mempool = { enable = true; electrumServer = "rbitcoin"; };
+        services.rbitcoin.network = "mainnet";
+      });
+      expected = [ ''
+        services.mempool with electrumServer = "rbitcoin" shows rbitcoin's chain as
+        services.bitcoind.network (signet), but services.rbitcoin.network
+        is mainnet. Unset services.rbitcoin.network, which defaults to
+        services.bitcoind.network.
+      '' ];
+    };
+    # Listeners collide by address family and value, not spelling. The IPv6
+    # wildcard also takes IPv4 addresses, the IPv4 wildcard no IPv6 ones.
+    testRbitcoinCollisionComparesAddresses = let
+      collides = mine: bitcoind: lib.any (lib.hasInfix "collides\nwith services.bitcoind.rpc.port")
+        (failedAssertions (evaluate {
+          services.bitcoind = { enable = true; rpc.address = bitcoind; };
+          services.rbitcoin = { enable = true; rpc = { enable = true; address = mine; port = 8332; }; };
+        }));
+    in {
+      expr = map (c: collides (lib.elemAt c 0) (lib.elemAt c 1)) [
+        [ "::1" "0:0:0:0:0:0:0:1" ]
+        [ "2001:DB8::1" "2001:db8:0:0:0:0:0:1" ]
+        [ "::ffff:127.0.0.1" "127.0.0.1" ]
+        [ "::" "127.0.0.1" ]
+        [ "0:0::0" "::1" ]
+        [ "0.0.0.0" "127.0.0.1" ]
+        [ "0.0.0.0" "::1" ]
+        [ "127.0.0.1" "::1" ]
+        [ "127.0.0.2" "127.0.0.1" ]
+        [ "::2" "::1" ]
+      ];
+      expected = [ true true true true true true false false false false ];
+    };
+    # Every listener of rbitcoin's against every other of rbitcoin's and of
+    # bitcoind, electrs and fulcrum, whatever the protocols
+    testRbitcoinCollidesAcrossProtocols = let
+      collisions = module: builtins.filter (lib.hasInfix "collides")
+        (failedAssertions (evaluate module));
+      bitcoind = extra: { enable = true; network = "regtest"; } // extra;
+    in {
+      expr = map collisions [
+        # Core's RPC and rbitcoin's P2P port
+        {
+          services.bitcoind = bitcoind { rpc.port = 18454; };
+          services.rbitcoin = { enable = true; port = 18454; };
+        }
+        # rbitcoin's own RPC and Electrum ports
+        { services.rbitcoin = { enable = true; rpc = { enable = true; port = 50001; }; electrum.enable = true; }; }
+        # electrs's monitoring port
+        {
+          services.electrs = { enable = true; monitoringPort = 50003; };
+          services.rbitcoin = { enable = true; port = 50003; };
+        }
+        # ZMQ, where `*` is every IPv4 address
+        {
+          services.bitcoind = bitcoind { zmqpubrawblock = "tcp://*:28332"; zmqpubrawtx = "tcp://[::1]:28333"; };
+          services.rbitcoin = { enable = true; port = 28332; rpc = { enable = true; address = "::1"; port = 28333; }; };
+        }
+        # A ZMQ interface name may resolve to any local address
+        {
+          services.bitcoind = bitcoind { zmqpubrawblock = "tcp://lo:28332"; };
+          services.rbitcoin = { enable = true; address = "0.0.0.0"; port = 28332; };
+        }
+        # Different ports
+        {
+          services.bitcoind = bitcoind { rpc.port = 18455; zmqpubrawblock = "tcp://127.0.0.1:28332"; };
+          services.rbitcoin = { enable = true; port = 18454; };
+        }
+      ];
+      expected = [
+        [ ''
+          services.rbitcoin.port (127.0.0.1:18454) collides
+          with services.bitcoind.rpc.port (127.0.0.1:18454). Set a different port.
+        '' ]
+        [ ''
+          services.rbitcoin.rpc.port (127.0.0.1:50001) collides
+          with services.rbitcoin.electrum.port (127.0.0.1:50001). Set a different port.
+        '' ]
+        [ ''
+          services.rbitcoin.port (127.0.0.1:50003) collides
+          with services.electrs.monitoringPort (127.0.0.1:50003). Set a different port.
+        '' ]
+        [
+          ''
+            services.rbitcoin.port (127.0.0.1:28332) collides
+            with services.bitcoind.zmqpubrawblock (0.0.0.0:28332). Set a different port.
+          ''
+          ''
+            services.rbitcoin.rpc.port ([::1]:28333) collides
+            with services.bitcoind.zmqpubrawtx ([::1]:28333). Set a different port.
+          ''
+        ]
+        [ ''
+          services.rbitcoin.port (0.0.0.0:28332) collides
+          with services.bitcoind.zmqpubrawblock (lo:28332). Set a different port.
+        '' ]
+        [ ]
+      ];
+    };
+    # Listeners in different network namespaces don't collide, and the
+    # bitcoind-remote preset's addresses are the remote node's
+    testRbitcoinCollisionsOnlyBetweenLocalListeners = let
+      collides = module: lib.any (lib.hasInfix "collides") (failedAssertions (evaluate module));
+      wildcardP2P = {
+        services.bitcoind = { enable = true; listen = true; };
+        # netns-isolation sets the namespace's address
+        services.rbitcoin = { enable = true; address = lib.mkForce "0.0.0.0"; port = 8333; };
+      };
+      wildcardRpc = {
+        services.bitcoind.rpc.address = "192.0.2.10";
+        services.rbitcoin = { enable = true; rpc = { enable = true; address = "0.0.0.0"; port = 8332; }; };
+      };
+    in {
+      expr = map collides [
+        wildcardP2P
+        { imports = [ wildcardP2P ]; nix-bitcoin.netns-isolation.enable = true; }
+        { imports = [ wildcardRpc ]; services.bitcoind.enable = true; }
+        { imports = [ wildcardRpc ../modules/presets/bitcoind-remote.nix ]; services.bitcoind.enable = true; }
+      ];
+      expected = [ true false true false ];
+    };
+    # The IPv6 wildcard takes IPv4 addresses unless the host sets
+    # net.ipv6.bindv6only, which a network namespace doesn't inherit
+    testRbitcoinCollisionFollowsBindv6only = let
+      collides = module: lib.any (lib.hasInfix "collides") (failedAssertions (evaluate {
+        imports = [ module ];
+        services.bitcoind = { enable = true; listen = true; address = "127.0.0.1"; };
+        services.rbitcoin = { enable = true; address = "::"; port = 8333; };
+      }));
+      bindv6only = value: { boot.kernel.sysctl."net.ipv6.bindv6only" = value; };
+    in {
+      expr = map collides [ {} (bindv6only 0) (bindv6only 1) (bindv6only true) ];
+      expected = [ true true false false ];
+    };
+    # The port check counts the listeners that can take a client's
+    # connection to rbitcoin's address, as `ss` prints them, whatever the
+    # spelling of the configured address. The awk program is run on `ss`
+    # lines in the build below, see `rbitcoinPortCheckCases`.
+    testRbitcoinPortCheckCanonicalizesAddresses = let
+      target = address: (evaluate {
+        services.rbitcoin = { enable = true; rpc = { enable = true; inherit address; port = 8332; }; };
+      }).services.rbitcoin.rpc.portOwnedBy.target;
+    in {
+      expr = map target [ "0:0:0:0:0:0:0:1" "2001:DB8:0::0001" "0:0::0" "::ffff:127.0.0.1" "[::1]" "0.0.0.0" ];
+      expected = [
+        { destination = "::1"; family = "6"; }
+        { destination = "2001:db8::1"; family = "6"; }
+        { destination = "::1"; family = "6"; }
+        { destination = "127.0.0.1"; family = "4"; }
+        { destination = "::1"; family = "6"; }
+        { destination = "127.0.0.1"; family = "4"; }
+      ];
+    };
+    # Data directories are compared after normalizing their text, and `/` is
+    # refused, before tmpfiles takes ownership of them
+    testRbitcoinRejectsSharedDataDirs = let
+      failures = rbitcoin: builtins.filter (m: lib.hasInfix "services.rbitcoin.dataDir and coldDataDir must not" m)
+        (failedAssertions (evaluate {
+          services.bitcoind = { enable = true; dataDir = "/srv/bitcoin"; };
+          services.rbitcoin = { enable = true; } // rbitcoin;
+        }));
+      rejected = rbitcoin: failures rbitcoin != [];
+    in {
+      expr = map rejected [
+        { dataDir = "/srv/./bitcoin"; }
+        { dataDir = "/srv//bitcoin/"; }
+        { dataDir = "/srv/rbitcoin/../bitcoin/blocks"; }
+        { coldDataDir = "/srv/x/../"; }
+        { dataDir = "/"; }
+        { coldDataDir = "/."; }
+        { dataDir = "/srv/rbitcoin"; coldDataDir = "/srv/./rbitcoin-cold"; }
+      ];
+      expected = [ true true true true true true false ];
+    };
+    testRbitcoinNormalizesDataDirs = let
+      config = evaluate {
+        services.rbitcoin = { enable = true; dataDir = "/srv/./rbitcoin//"; coldDataDir = "/srv/a/../cold"; };
+      };
+    in {
+      expr = lib.filter (lib.hasInfix "rbitcoin") config.systemd.tmpfiles.rules;
+      expected = [
+        ''d "/srv/rbitcoin" 0750 rbitcoin rbitcoin - -''
+        ''d "/srv/cold" 0750 rbitcoin rbitcoin - -''
+        "d /run/rbitcoin-rpc-socket 2750 rbitcoin rbitcoinrpc - -"
+      ];
+    };
+    # tmpfiles reads a quoted field with C escapes and expands `%`
+    # specifiers. The build below creates these directories with
+    # systemd-tmpfiles, see `rbitcoinTmpfiles`.
+    testRbitcoinQuotesTmpfilesPaths = {
+      expr = lib.filter (lib.hasPrefix "d \"/srv/") rbitcoinOddPaths.systemd.tmpfiles.rules;
+      expected = [
+        ''d "/srv/Node's archive" 0750 rbitcoin rbitcoin - -''
+        ''d "/srv/Bitcoin Archive %%m \\ \"x\"" 0750 rbitcoin rbitcoin - -''
+      ];
+    };
+    # systemd splits unquoted paths at spaces
+    testRbitcoinQuotesUnitPaths = let
+      config = evaluate {
+        services.rbitcoin = { enable = true; coldDataDir = "/srv/Bitcoin Archive"; };
+      };
+      lines = lib.filter (line: lib.hasPrefix "RequiresMountsFor=" line || lib.hasPrefix "ReadWritePaths=" line)
+        (lib.splitString "\n" config.systemd.units."rbitcoin.service".text);
+    in {
+      expr = lines;
+      expected = [
+        ''RequiresMountsFor="/var/lib/rbitcoin"''
+        ''RequiresMountsFor="/srv/Bitcoin Archive"''
+        ''ReadWritePaths="/var/lib/rbitcoin"''
+        ''ReadWritePaths="/srv/Bitcoin Archive"''
+        "ReadWritePaths=/run/rbitcoin-rpc-socket"
+      ];
+    };
+    # Each network keeps its own store: the default data directory follows
+    # `services.rbitcoin.network`
+    testRbitcoinDataDirFollowsNetwork = let
+      dataDir = module: (evaluate module).services.rbitcoin.dataDir;
+    in {
+      expr = map dataDir [
+        { }
+        { services.bitcoind.network = "mainnet"; }
+        { services.rbitcoin.network = "testnet"; }
+        { services.bitcoind.network = "testnet4"; }
+        { services.bitcoind.network = "signet"; }
+        { services.bitcoind.network = "regtest"; }
+        { services.rbitcoin.dataDir = "/srv/rbitcoin"; services.bitcoind.network = "signet"; }
+      ];
+      expected = [
+        "/var/lib/rbitcoin"
+        "/var/lib/rbitcoin"
+        "/var/lib/rbitcoin-testnet"
+        "/var/lib/rbitcoin-testnet4"
+        "/var/lib/rbitcoin-signet"
+        "/var/lib/rbitcoin-regtest"
+        "/srv/rbitcoin"
+      ];
+    };
+    # Tor refuses local and private peers, see `torRefuses` in the module
+    testRbitcoinRejectsLocalPeersThroughTor = let
+      refused = proxy: peer: lib.any (lib.hasInfix "services.rbitcoin.connect has local or private peers")
+        (failedAssertions (evaluate {
+          services.rbitcoin = { enable = true; tor.proxy = proxy; connect = [ peer ]; };
+        }));
+      peers = [
+        "127.0.0.1:8333" "10.1.2.3:8333" "172.31.0.1:8333" "192.168.1.1:8333" "169.254.1.12:8333"
+        "100.64.0.1:8333" "0.1.2.3:8333" "[::1]:8333" "[::]:8333" "[fd00::1]:8333" "[fe80::1]:8333"
+        "[::ffff:127.0.0.1]:8333" "localhost:8333" "Node.LOCAL:8333"
+        "1.2.3.4:8333" "172.32.0.1:8333" "[2001:db8::1]:8333" "[::ffff:1.2.3.4]:8333"
+        "example.com:8333" "abcdefghijklmnop.onion:8333"
+      ];
+    in {
+      expr = map (refused true) peers ++ map (refused false) peers;
+      expected = lib.genList (_: true) 14 ++ lib.genList (_: false) 6 ++ lib.genList (_: false) 20;
+    };
     testLightningRejectsPortCollision = {
       expr = map (lib.hasInfix "LND and clightning can't both bind")
         (failedAssertions conflictingLightning);
@@ -1996,6 +2352,40 @@ let
         }
       ];
       expected = [ [ true ] [ true ] [ true ] ];
+    };
+    # Every entry the modules define, enabled or not, has its own id. The
+    # assertion only checks enabled entries, so this checks all of them.
+    testNetnsIdsAreUnique = let
+      inherit (netns.nix-bitcoin.netns-isolation) services;
+    in {
+      expr = lib.filterAttrs (_: names: lib.length names > 1)
+        (lib.groupBy (name: toString services.${name}.id) (lib.attrNames services));
+      expected = {};
+    };
+    # A node whose own entries have the ids of disabled module entries, as
+    # existing nodes may when a new service takes an id, still evaluates
+    testNetnsAllowsIdsOfDisabledEntries = let
+      withIds = ids: failedAssertions (evaluate {
+        imports = [ netnsBitcoind ];
+        options.services.custom.enable = lib.mkEnableOption "a custom service";
+        config = {
+          services.custom.enable = true;
+          nix-bitcoin.netns-isolation.services = {
+            bitcoind.id = lib.mkForce ids.bitcoind;
+            custom.id = ids.custom;
+          };
+        };
+      });
+    in {
+      expr = map withIds disabledEntryIds;
+      expected = map (_: []) disabledEntryIds;
+    };
+    testNetnsRejectsSharedIds = let
+      sharedIds = module: builtins.filter (lib.hasInfix "must have unique ids")
+        (failedAssertions (evaluate { imports = [ netnsBitcoind module ]; }));
+    in {
+      expr = map (c: sharedIds c.module) sharedIdCases;
+      expected = map (c: [ "`nix-bitcoin.netns-isolation.services` entries must have unique ids. Shared ids: ${c.shared}. Give each entry its own `id`." ]) sharedIdCases;
     };
     testNetnsRejectsDeclaredForwarding = {
       expr = map netnsRejectsForwarding [
@@ -3518,6 +3908,33 @@ else
       echo "bitcoind-remote preset doesn't fail without the RPC password" >&2
       exit 1
     fi
+
+    # rbitcoin's tmpfiles rules create its data directories under their
+    # literal names (no unescaping, no `%m` for the machine id)
+    (
+      fail() { echo "rbitcoin tmpfiles: $*" >&2; exit 1; }
+      sed 's/ rbitcoin rbitcoin / - - /' ${rbitcoinTmpfiles} > rbitcoin-tmpfiles.conf
+      mkdir tmpfiles-root
+      ${pkgs.systemd}/bin/systemd-tmpfiles --create --root="$PWD/tmpfiles-root" "$PWD/rbitcoin-tmpfiles.conf" \
+        || fail "systemd-tmpfiles rejected the rules"
+      [[ -d "tmpfiles-root/srv/Node's archive" ]] || fail "no dataDir"
+      [[ -d 'tmpfiles-root/srv/Bitcoin Archive %m \ "x"' ]] || fail "no coldDataDir"
+      [[ $(find tmpfiles-root -mindepth 2 | wc -l) == 2 ]] || fail "other paths: $(find tmpfiles-root)"
+    )
+
+    # The port check's awk program on `ss` lines
+    ${lib.concatImapStrings (i: c: ''
+      if printf '%s\n' ${lib.escapeShellArgs c.lines} | sed '/^$/d' \
+          | ${pkgs.gawk}/bin/awk -v mine=" 1 " ${lib.escapeShellArg c.program}; then
+        owned=true
+      else
+        owned=false
+      fi
+      if [[ $owned != ${lib.boolToString c.owned} ]]; then
+        echo "rbitcoin port check case ${toString i}: owned=$owned" ${lib.escapeShellArgs c.lines} >&2
+        exit 1
+      fi
+    '') rbitcoinPortCheckCases}
 
     # The replication SSH key is created when it's absent. An empty key, or a
     # symlink to a missing file, fails and is kept. A missing, empty or wrong

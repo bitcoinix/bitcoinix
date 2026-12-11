@@ -57,6 +57,9 @@ let
         # Check that initialization guards reject ACL write access.
         (mkIfTest "cdk-mintd" [ acl ])
         (mkIfTest "orchard" [ grpcurl acl ])
+        # Take rbitcoin's RPC port before rbitcoin does, one of them while
+        # churning fds
+        (mkIfTest "rbitcoin" [ socat python3 ])
       ]);
 
       tests.bitcoind = cfg.bitcoind.enable;
@@ -91,7 +94,8 @@ let
         btcpayserver = cfg.btcpayserver.enable;
         clightning = cfg.clightning.enable;
         clightning-bcli = cfg.clightning.enable && cfg.clightning.useBcliPlugin;
-        mempool = cfg.mempool.enable;
+        # With rbitcoin, mempool uses rbitcoin's RPC socket and has no bitcoind user
+        mempool = cfg.mempool.enable && cfg.mempool.electrumServer != "rbitcoin";
       };
 
       tests.bitcoind-rest = cfg.bitcoind.enable;
@@ -177,7 +181,7 @@ let
           ++ optional cfg.unbeholden-wallet.enable "unbeholden-wallet"
           ++ optional (cfg.btcpayserver.enable && cfg.nbxplorer.tor.enforce) "nbxplorer"
           ++ filter (service: cfg.${service}.enable && cfg.${service}.tor.enforce) [
-            "bitcoind" "btcpayserver" "clightning" "electrs" "fulcrum" "lnd" "mempool" "rtl" "unbeholden-lnurl" "cdk-mintd" "orchard"
+            "bitcoind" "btcpayserver" "clightning" "electrs" "fulcrum" "lnd" "mempool" "rtl" "unbeholden-lnurl" "cdk-mintd" "orchard" "rbitcoin"
           ];
         # The complete allow list of each restricted unit
         allow = [ "127.0.0.1/32" "::1/128" ]
@@ -243,7 +247,7 @@ let
 
       tests.mempool = cfg.mempool.enable;
       services.mempool = {
-        electrumServer = "fulcrum";
+        electrumServer = mkDefault "fulcrum";
         settings.MEMPOOL.POOLS_JSON_URL = mkIf config.test.noConnections "disable-pool-fetching";
       };
 
@@ -423,6 +427,30 @@ let
 
       tests.electrs = cfg.electrs.enable;
 
+      tests.rbitcoin = cfg.rbitcoin.enable;
+      services.rbitcoin = {
+        # Ports that don't collide with bitcoind, electrs and fulcrum
+        port = 18454;
+        rpc.port = 18453;
+        electrum.port = 50003;
+        # Sync from bitcoind only, so the test needs no internet access
+        connect = [
+          (config.nix-bitcoin.lib.addressWithPort cfg.bitcoind.address cfg.bitcoind.port)
+        ];
+      };
+      services.bitcoind.listen = mkIf cfg.rbitcoin.enable true;
+      # Only with rbitcoin enabled: `rpc.portOwnedBy` reads rbitcoin's netns
+      # address, which netns-isolation defines only for enabled services
+      test.data.rbitcoin = optionalAttrs cfg.rbitcoin.enable {
+        rpc = cfg.rbitcoin.rpc.enable;
+        rpcPortOwnedBy = "${cfg.rbitcoin.rpc.portOwnedBy}";
+        electrum = cfg.rbitcoin.electrum.enable;
+        inherit (cfg.rbitcoin) coldDataDir;
+      };
+      tests.rbitcoin-mempool = cfg.mempool.enable && cfg.mempool.electrumServer == "rbitcoin";
+      nix-bitcoin.netns-isolation.services.rbitcoin.connections =
+        mkIf cfg.rbitcoin.enable [ "bitcoind" ];
+
       services.fulcrum.port = 50002;
       tests.fulcrum = cfg.fulcrum.enable;
 
@@ -441,6 +469,7 @@ let
           orchard = cfg.orchard.package;
           btcpayserver = cfg.btcpayserver.package;
           mempool = cfg.mempool.package;
+          rbitcoin = cfg.rbitcoin.package;
         });
 
       tests.backups = cfg.backups.enable;
@@ -616,7 +645,33 @@ let
       services.charge-lnd.enable = true;
       services.electrs.enable = true;
       services.fulcrum.enable = true;
+      services.rbitcoin.enable = true;
+      services.rbitcoin.electrum.enable = true;
       services.btcpayserver.enable = true;
+    };
+
+    # rbitcoin as mempool's node and Electrum server
+    rbitcoinMempool = {
+      imports = [ scenarios.regtestBase ];
+      services.mempool.enable = true;
+      services.mempool.electrumServer = "rbitcoin";
+      # mempool uses the unix socket. The TCP RPC is for other clients: test
+      # its cookie, and that mempool sends nothing to its port.
+      services.rbitcoin.rpc.enable = true;
+      # A name that tmpfiles, RequiresMountsFor and ReadWritePaths would
+      # split or expand unless quoted and escaped
+      services.rbitcoin.coldDataDir = "/var/lib/rbitcoin-cold/Node's archive %m";
+      # Shows rbitcoin's version
+      nix-bitcoin.nodeinfo.enable = true;
+    };
+    # mempool reaches rbitcoin's socket from its own network namespace.
+    # With the Tor settings of secure-node.nix, so that `tor-enforce` checks
+    # rbitcoin's IP filter as secure-node.nix deploys it.
+    rbitcoinMempoolNetns = {
+      imports = with scenarios; [ rbitcoinMempool netnsBase ../modules/presets/enable-tor.nix ];
+      # Tor refuses rbitcoin's local `connect` peer, bitcoind. Without the
+      # proxy rbitcoin keeps syncing from it; `tor.enforce` alone sets the filter.
+      services.rbitcoin.tor.proxy = false;
     };
 
     # netns and regtest, without secure-node.nix
