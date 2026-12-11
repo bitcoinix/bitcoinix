@@ -3067,6 +3067,16 @@ let
         [ "'/var/lib/tor/custom onion'/hostname" "/run/tor/onion/keyed/hostname" ];
       expected = [ true true ];
     };
+    # Only the hostname files are waited for, not Tor's state file
+    testOnionAddressesNoStateWait = let
+      script = (evaluate {
+        nix-bitcoin.onionAddresses.access.alice = [ "custom" ];
+        services.tor.settings.DataDirectory = "/var/lib/tor/site state";
+      }).systemd.services.onion-addresses.script;
+    in {
+      expr = lib.hasInfix "/state" script;
+      expected = false;
+    };
     # Before 0.1.6, the access could name users that aren't defined or enabled in `users.users`
     testVersioningOnionAccessUndefinedUser = {
       expr = {

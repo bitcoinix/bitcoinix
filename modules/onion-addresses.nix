@@ -145,9 +145,6 @@ in {
           fi
         }
 
-        # Wait until tor is up
-        waitForFile /var/lib/tor/state
-
         cd ${cfg.dataDir}
         # Remove leftovers of previous runs
         rm -rf -- ./.staging.* ./.trash.* || echo "Warning: Can't remove leftover dirs" >&2
