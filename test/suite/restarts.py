@@ -72,10 +72,21 @@ def test_restart_bitcoind():
     for unit in dependents:
         machine.wait_for_unit(unit)
 
+    # bitcoind before 0.2.2 stored the key of its own onion service here, and
+    # each start warns while it exists. The start above had none.
+    data = test_data["restart-bitcoind"]
+    onion_key = f"{data['networkDir']}/onion_v3_private_key"
+    onion_key_warning = "onion_v3_private_key exists"
+    machine.fail(current_run_log_has_string("bitcoind", onion_key_warning))
+    succeed(f"runuser -u {data['user']} -- touch {shlex.quote(onion_key)}")
+
     # 3. A plain restart propagates and everything is up afterwards.
     wait_for_lnd()
     succeed("systemctl restart bitcoind")
     wait_for_bitcoind()
+    # The warning doesn't fail the start
+    machine.wait_until_succeeds(current_run_log_has_string("bitcoind", onion_key_warning))
+    succeed(f"rm {shlex.quote(onion_key)}")
     for unit in dependents:
         machine.wait_for_unit(unit)
 

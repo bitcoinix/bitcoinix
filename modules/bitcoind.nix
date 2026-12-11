@@ -462,6 +462,21 @@ let
 
   i2pSAM = config.services.i2pd.settings.sam;
 
+  # The 0.2.2 notice doesn't see a Tor daemon that NixOS doesn't manage.
+  # bitcoind stored the key of its own onion service here. Only for a local
+  # bitcoind: the condition is in the script, because the unit's `serviceConfig`
+  # can't depend on its `Type`.
+  onionKeyWarning = pkgs.writeShellScript "bitcoind-onion-key-warning"
+    (optionalString (config.systemd.services.bitcoind.serviceConfig.Type == "notify") ''
+      if [[ -e '${cfg.networkDir}/onion_v3_private_key' ]]; then
+        echo "Warning: ${cfg.networkDir}/onion_v3_private_key exists." \
+          "Before bitcoinix 0.2.2, bitcoind created an onion service with this key" \
+          "through a Tor control port. bitcoind no longer uses Tor's control port," \
+          "so it no longer creates this onion service or announces its address." \
+          "See docs/upgrading/0.2.2.md, then rename the file." >&2
+      fi
+    '');
+
   configFile = builtins.toFile "bitcoin.conf" ''
     # We're already logging via journald
     nodebuglogfile=1
@@ -642,6 +657,9 @@ in {
           (nbLib.readPublicAddress "bitcoind" cfg.getPublicAddressCmd)}
         cfg=$(
           cat ${configFile}
+          # `extraConfig` can end in a section that bitcoind ignores on the
+          # selected network, so start the section of this network
+          echo '[${nbLib.networkName { mainnet = "main"; }}]'
           ${extraRpcauth}
           echo
           ${optionalString (cfg.getPublicAddressCmd != "") ''
@@ -662,7 +680,12 @@ in {
         RuntimeDirectoryMode = "0750";
         TimeoutStartSec = "30min";
         TimeoutStopSec = "30min";
-        ExecStart = "${bitcoind}/bin/bitcoind -datadir='${cfg.dataDir}'";
+        # Don't connect to Tor's control port. bitcoind's onion service is set up in
+        # Tor's config (`nix-bitcoin.onionServices.bitcoind`). The command line wins
+        # over every section of bitcoin.conf, so `extraConfig` can't enable it.
+        ExecStart = "${bitcoind}/bin/bitcoind -datadir='${cfg.dataDir}' -listenonion=0";
+        # `-`: a failure doesn't fail the start
+        ExecStartPre = [ "-${onionKeyWarning}" ];
         Restart = "on-failure";
         ReadWritePaths = [ cfg.dataDir ];
       } // nbLib.allowedIPAddresses cfg.tor.enforce

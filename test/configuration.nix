@@ -660,6 +660,13 @@ let
       };
     }).systemd.services.bitcoind.preStart.content;
 
+  # The command that warns about the key of bitcoind's own onion service from
+  # before 0.2.2
+  onionKeyWarning = config: lib.removePrefix "-"
+    (lib.findFirst (lib.hasSuffix "-bitcoind-onion-key-warning") (throw "No onion key warning")
+      config.systemd.services.bitcoind.serviceConfig.ExecStartPre);
+  remoteBitcoind = evaluate { imports = [ ../modules/presets/bitcoind-remote.nix ]; services.bitcoind.enable = true; };
+
   # The public address read of bitcoind, lnd and clightning, run by the check
   # below with `set -e`, like systemd runs preStart
   publicAddressRead = cmd: pkgs.writeText "read-public-address" ''
@@ -1185,6 +1192,142 @@ let
           cfg.networking.firewall.interfaces.nb-br.allowedTCPPorts;
       };
       expected = { enabled = true; address = "169.254.1.10"; port = 7656; firewall = true; checkConfig = false; };
+    };
+    # bitcoind never uses Tor's control port. The command line wins over every
+    # section of bitcoin.conf, so `extraConfig` can't enable it.
+    testBitcoindListenOnion = {
+      expr = lib.hasSuffix " -listenonion=0" (evaluate {
+        services.bitcoind = {
+          enable = true;
+          listen = true;
+          extraConfig = "listenonion=1\n[main]\nlistenonion=1";
+        };
+      }).systemd.services.bitcoind.serviceConfig.ExecStart;
+      expected = true;
+    };
+    # `extraConfig` can end in a section that bitcoind ignores on the selected
+    # network. The lines that preStart adds after bitcoin.conf, like the
+    # `externalip` of the public onion service, start the section of this network.
+    testBitcoindPreStartSection = let
+      appended = network: lib.unique (lib.remove null (map (line: let
+          text = lib.trim line;
+          section = builtins.match "echo '\\[(.*)]'" text;
+        in
+          if builtins.match "cat /nix/store/.*-bitcoin.conf" text != null then "bitcoin.conf"
+          else if section != null then "[${lib.head section}]"
+          else if lib.hasPrefix ''echo "rpcauth='' text then "rpcauth"
+          else if lib.hasPrefix ''echo "externalip='' text then "externalip"
+          else null
+        ) (lib.splitString "\n" (evaluate {
+          services.bitcoind = { enable = true; listen = true; inherit network; extraConfig = "[test]"; };
+          nix-bitcoin.onionServices.bitcoind.public = true;
+        }).systemd.services.bitcoind.preStart)));
+    in {
+      expr = map appended [ "mainnet" "regtest" ];
+      expected = [
+        [ "bitcoin.conf" "[main]" "rpcauth" "externalip" ]
+        [ "bitcoin.conf" "[regtest]" "rpcauth" "externalip" ]
+      ];
+    };
+    # Before 0.2.2, a listening bitcoind used a reachable Tor control port, and
+    # `listenonion` let it start without an onion proxy
+    testVersioningBitcoindListenOnion = let
+      bitcoind = settings: { services.bitcoind = { enable = true; } // settings; };
+      listening = bitcoind { listen = true; };
+      listeningWith = extraConfig: bitcoind { listen = true; inherit extraConfig; };
+      regtestWith = extraConfig: bitcoind { listen = true; network = "regtest"; inherit extraConfig; };
+      controlPort = port: { services.tor = { enable = true; settings.ControlPort = port; }; };
+      cases = [
+        [ (bitcoind {}) false ]
+        [ listening false ]
+        # Tor's control port
+        [ { imports = [ listening (controlPort 9051) ]; } true ]
+        [ { imports = [ listening (controlPort [ { addr = "127.0.0.1"; port = 9051; } ]) ]; } true ]
+        [ { imports = [ listening ]; services.tor = { enable = true; controlSocket.enable = true; }; } false ]
+        [ { imports = [ listening (controlPort 0) ]; } false ]
+        [ { imports = [ listening (controlPort [ 0 ]) ]; } false ]
+        [ { imports = [ listening (controlPort "auto") ]; } false ]
+        [ { imports = [ listening (controlPort 9052) ]; } false ]
+        [ { imports = [ listening (controlPort [ { port = 9051; } ]) ]; } true ]
+        [ { imports = [ listening (controlPort [ { addr = "0.0.0.0"; port = 9051; } ]) ]; } true ]
+        [ { imports = [ listening (controlPort [ { addr = "10.0.0.1"; port = 9051; } ]) ]; } false ]
+        [ { imports = [ (bitcoind {}) (controlPort 9051) ]; } false ]
+        [ { imports = [ listening (controlPort 9051) ]; nix-bitcoin.netns-isolation.enable = true; } false ]
+        [ (bitcoind { listenWhitelisted = true; extraConfig = "torcontrol=127.0.0.1:9051"; }) true ]
+        [ (listeningWith "torpassword=secret") true ]
+        [ (listeningWith "# torcontrol=127.0.0.1:9051") false ]
+        [ (bitcoind { extraConfig = "torcontrol=127.0.0.1:9051"; }) false ]
+        # `listenonion`
+        [ (listeningWith "main.listenonion=1") true ]
+        [ (listeningWith "[main]\nlistenonion=1") true ]
+        [ (listeningWith "listenonion=0") false ]
+        [ (listeningWith "listenonion=") true ]
+        [ (listeningWith "listenonion=0\ntorcontrol=127.0.0.1:9051") false ]
+        [ (listeningWith "nolistenonion=1\nonlynet=onion") false ]
+        [ (listeningWith "[test]\nlistenonion=1") false ]
+        [ (regtestWith "listenonion=1") true ]
+        [ (regtestWith "[main]\nlistenonion=1") false ]
+        # `listen` in `extraConfig` beats the generated `listen=0` on mainnet
+        [ (bitcoind { extraConfig = "[main]\nlisten=1\nonlynet=onion"; }) true ]
+        [ (bitcoind { extraConfig = "listen=1\nonlynet=onion"; }) false ]
+        # `onlynet=onion` without an onion proxy
+        [ (listeningWith "onlynet=onion") true ]
+        [ (listeningWith "onlynet=ONION") true ]
+        [ (listeningWith "onlynet=ipv4") false ]
+        [ (bitcoind { listen = true; extraConfig = "onlynet=onion"; proxy = "127.0.0.1:9050"; }) false ]
+        [ (bitcoind { listen = true; extraConfig = "onlynet=onion"; tor.proxy = true; }) false ]
+        [ (listeningWith "onlynet=onion\nonion=127.0.0.1:9050") false ]
+        [ (listeningWith "onlynet=onion\nproxy=127.0.0.1:9050=onion") false ]
+        [ (listeningWith "onlynet=onion\nproxy=127.0.0.1:9050=ipv4") true ]
+        [ (listeningWith "onlynet=onion\nonion=0") false ]
+        [ (listeningWith "onlynet=onion\nproxy=127.0.0.1:9050\nnoonion=1") false ]
+        [ (listeningWith "onlynet=onion\nproxy=127.0.0.1:9050\nnoproxy=1") true ]
+        # A negation in the network section drops the generated proxy in the default section
+        [ (bitcoind { listen = true; proxy = "127.0.0.1:9050"; extraConfig = "onlynet=onion\n[main]\nnoproxy=1"; }) true ]
+        [ (listeningWith "[main]\nonlynet=onion") true ]
+        [ (regtestWith "onlynet=onion\n[main]\nonion=127.0.0.1:9150") true ]
+        [ (regtestWith "onlynet=onion\n[regtest]\nonion=127.0.0.1:9150") false ]
+        [ (regtestWith "[main]\nonlynet=onion") false ]
+        [ (listeningWith "[test]\nonlynet=onion") false ]
+        # `privatebroadcast` without Tor or I2P
+        [ (listeningWith "privatebroadcast=1") true ]
+        [ (listeningWith "privatebroadcast=0") false ]
+        [ (listeningWith "privatebroadcast=1\nonion=127.0.0.1:9050") false ]
+        [ (listeningWith "privatebroadcast=1\nproxy=127.0.0.1:9050\nonion=0") true ]
+        [ (bitcoind { listen = true; extraConfig = "privatebroadcast=1"; i2p = true; }) false ]
+        [ (bitcoind { listen = true; extraConfig = "privatebroadcast=1\nonlynet=onion"; i2p = true; }) true ]
+        [ (listeningWith "privatebroadcast=1\nonlynet=ipv4") false ]
+        [ (regtestWith "privatebroadcast=1\n[main]\nproxy=127.0.0.1:9050") true ]
+        [ { imports = [ ../modules/presets/secure-node.nix listening ]; } false ]
+        # The bitcoind-remote.nix preset runs no local bitcoind
+        [ { imports = [ ../modules/presets/secure-node.nix ../modules/presets/bitcoind-remote.nix (controlPort 9051) ]; } false ]
+        [ { imports = [ ../modules/presets/bitcoind-remote.nix (listeningWith "onlynet=onion") ]; } false ]
+        [ { imports = [ ../modules/presets/bitcoind-remote.nix (listeningWith include) ]; } false ]
+        # Included files can change every setting, also `listen`
+        [ (listeningWith include) true ]
+        [ (bitcoind { extraConfig = include; }) true ]
+        [ (bitcoind { network = "regtest"; extraConfig = include; }) true ]
+        [ (listeningWith "listenonion=0\n${include}") true ]
+        [ (listeningWith "# ${include}") false ]
+        [ (listeningWith "${include}\nnoincludeconf=1") false ]
+        [ (listeningWith "[test]\n${include}") false ]
+        [ (regtestWith "[main]\n${include}") false ]
+        [ (regtestWith "[regtest]\n${include}") true ]
+        # Core reads the includes of both sections, each after its own last negation
+        [ (listeningWith "${include}\n[main]\nnoincludeconf=1") true ]
+        [ (listeningWith "[main]\n${include}\n[]\nnoincludeconf=1") true ]
+      ];
+      include = "includeconf=/etc/bitcoin/privacy.conf";
+      hasIncludeNote = hasNotice "can't check the files that `includeconf`";
+    in {
+      expr = {
+        notice = map (case: hasNotice "bitcoind now always runs with `-listenonion=0`" (lib.head case)) cases;
+        includeNote = map hasIncludeNote [ (listeningWith include) (listeningWith "onlynet=onion") ];
+      };
+      expected = {
+        notice = map lib.last cases;
+        includeNote = [ true false ];
+      };
     };
     testBitcoinDefaults = {
       expr = getBitcoinDefaults bitcoin;
@@ -3516,6 +3659,11 @@ else
     rm secrets/bitcoin-rpcpassword-privileged
     if USER=bitcoin bash -eu prestart.sh 2>/dev/null; then
       echo "bitcoind-remote preset doesn't fail without the RPC password" >&2
+      exit 1
+    fi
+    # The preset runs no local bitcoind, so it has no key of bitcoind's onion service
+    if grep -qF onion_v3_private_key ${onionKeyWarning remoteBitcoind}; then
+      echo "bitcoind-remote preset warns about bitcoind's onion service key" >&2
       exit 1
     fi
 
