@@ -121,8 +121,9 @@ The `deployment_examples` job runs [ci/deployment-examples.sh](./ci/deployment-e
 `examples/flakes` with `nixos-rebuild build --flake` and `examples/colmena` with
 `colmena build`. For krops, it checks that `examples/krops/sources.nix` excludes every
 symlink in the pinned nixpkgs and in bitcoinix's tracked files, builds the deploy script
-of `examples/krops/deploy.nix` and runs [../examples/deploy-krops.sh](../examples/deploy-krops.sh),
-which deploys a node to a QEMU VM twice and requires KVM. The examples pin a release and its
+of `examples/krops/deploy.nix`, checks that it doesn't pipe `nixos-rebuild` through `nom`, and
+runs [../examples/deploy-krops.sh](../examples/deploy-krops.sh), which deploys a node to a QEMU
+VM twice, the second time with a `TMPDIR` too long for an SSH control socket, and requires KVM. The examples pin a release and its
 `configVersion`; the script locks them to the checkout and uses root `version.nix` for
 `configVersion`, retaining unreleased migration warnings.
 The `lint` matrix runs one job per linter of [lint.nix](./lint.nix), reported as

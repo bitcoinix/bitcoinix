@@ -78,7 +78,13 @@ deployKrops() {
     )"
 
     # Build the deploy script of the user-facing example
-    nix-build --no-out-link "$repo/examples/krops/deploy.nix"
+    deploy=$(nix-build --no-out-link "$repo/examples/krops/deploy.nix")
+    # nom would replace the exit status of nixos-rebuild (see pkgs/krops/default.nix)
+    if grep -qw nom "$deploy"; then
+        >&2 echo "error: the krops deploy script pipes nixos-rebuild through nom:"
+        >&2 cat "$deploy"
+        exit 1
+    fi
 
     "$repo/examples/deploy-krops.sh"
 }

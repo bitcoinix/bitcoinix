@@ -1,33 +1,19 @@
 { pkgs ? import <nixpkgs> {} }:
 
 let
-  version = "1.31.1";
+  version = "2.0.0";
   src = pkgs.fetchgit {
     url = "https://cgit.krebsco.de/krops";
     tag = "v${version}";
-    hash = "sha256-qYCxvdJ9RHz+Sh2HLv6zVU10J3UT85FgpEQJEjJFXbU=";
-  };
-
-  # TODO-EXTERNAL:
-  # Remove when upstream keeps the ssh control socket path within the
-  # 104-108 bytes of a Unix socket path.
-  # populate creates its control socket at
-  # `$TMPDIR/populate.XXXXXXXX/ssh-%r@%h:%p.sock`, which is too long with the
-  # default TMPDIR on macOS, within nix-shell on CI, or for an onion host, and
-  # ssh then fails. The patch moves only the socket to a private /tmp
-  # directory and names it by the hashed `%C`. Sources keep using TMPDIR,
-  # where `pass` and `passage` decrypt secrets.
-  patchedSrc = pkgs.applyPatches {
-    name = "krops-${version}-patched";
-    inherit src;
-    patches = [ ./populate-control-socket.patch ];
+    hash = "sha256-qTX/2zdP400y0zy4/QmMkM8iYTC7JmKyb6JMi9ty44c=";
   };
 in {
   inherit version src;
   lib = import "${src}/lib";
+  # Like upstream's `pkgs/overlay.nix`
   pkgs = rec {
     krops = let
-      krops = pkgs.callPackage "${src}/pkgs/krops" { inherit populate; };
+      krops = pkgs.callPackage "${src}/pkgs/krops" { inherit populate populate-unwrapped; };
     in krops // {
       # TODO-EXTERNAL:
       # Remove when upstream's `useNixOutputMonitor` keeps the exit status of
@@ -38,6 +24,9 @@ in {
       writeDeploy = name: args:
         krops.writeDeploy name ({ useNixOutputMonitor = false; } // args);
     };
-    populate = pkgs.callPackage "${patchedSrc}/pkgs/populate" {};
+    # populate's Nix API: a function from its arguments to a script that runs
+    # `populate-unwrapped`, the program
+    populate = pkgs.callPackage "${src}/pkgs/krops/populate.nix" { inherit populate-unwrapped; };
+    populate-unwrapped = pkgs.callPackage "${src}/pkgs/populate" {};
   };
 }

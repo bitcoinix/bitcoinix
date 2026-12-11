@@ -109,7 +109,12 @@ permissions=$(secretsPermissions)
 
 echo
 echo "Deploy again, updating the existing node"
-"$tmpDir/krops-deploy"
+# Use a TMPDIR whose ssh control socket path would exceed the 104-108 bytes of
+# a Unix socket path, like the default TMPDIR on macOS or in nested nix-shells.
+# populate must then put its socket elsewhere.
+longTmpDir=$tmpDir/$(printf '%0100d' 0)
+mkdir "$longTmpDir"
+TMPDIR=$longTmpDir "$tmpDir/krops-deploy"
 
 # krops resets the permissions of the secrets it copies.
 # setup-secrets must have set them up again.
