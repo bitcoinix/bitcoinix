@@ -342,6 +342,9 @@ let
         serviceUsers = genAttrs onionAddresses.services (service:
           config.systemd.services.${service}.serviceConfig.User
         );
+        hostnames = genAttrs
+          (unique (concatLists (attrValues onionAddresses.access) ++ onionAddresses.services))
+          (service: "${config.services.tor.relay.onionServices.${service}.path}/hostname");
       };
 
       tests.lndconnect-onion-lnd = with cfg.lnd.lndconnect; enable && onion;

@@ -3053,6 +3053,20 @@ let
       expr = map (lib.hasInfix "disabled-user") (failedAssertions onionAccessDisabledUser);
       expected = [ true ];
     };
+    # The hostname is read from the dir of the onion service
+    testOnionAddressesReadServiceDir = let
+      script = (evaluate {
+        nix-bitcoin.onionAddresses.access.alice = [ "custom" "keyed" ];
+        services.tor.relay.onionServices = {
+          custom.path = "/var/lib/tor/custom onion";
+          keyed.secretKey = "/run/keys/onion-key";
+        };
+      }).systemd.services.onion-addresses.script;
+    in {
+      expr = map (file: lib.hasInfix " ${file} " script)
+        [ "'/var/lib/tor/custom onion'/hostname" "/run/tor/onion/keyed/hostname" ];
+      expected = [ true true ];
+    };
     # Before 0.1.6, the access could name users that aren't defined or enabled in `users.users`
     testVersioningOnionAccessUndefinedUser = {
       expr = {

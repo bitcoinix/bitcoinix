@@ -1,6 +1,7 @@
 # This module enables unprivileged users to read onion addresses.
-# By default, onion addresses in /var/lib/tor/onion are only readable by the
-# tor user.
+# Tor writes each onion address to the dir of its onion service
+# (`services.tor.relay.onionServices.<name>.path`), which only the tor user
+# can read.
 # The included service copies onion addresses to /var/lib/onion-addresses/<user>/
 # and sets permissions according to option 'access'.
 
@@ -47,6 +48,12 @@ let
   # enabled accounts, not with the attribute names of `users.users`
   userNames = map (u: u.name) (filter (u: u.enable or true) (attrValues config.users.users));
   missingUsers = filter (user: !(elem user userNames)) (attrNames cfg.access);
+  # NixOS sets the dir of an onion service by its settings, e.g. to
+  # /run/tor/onion/<name> with a `secretKey`. A name without an onion service
+  # keeps Tor's default dir, where no hostname appears, so it fails at runtime.
+  hostnameFile = service: let
+    dir = config.services.tor.relay.onionServices.${service}.path or "/var/lib/tor/onion/${service}";
+  in "${escapeShellArg dir}/hostname";
 in {
   inherit options;
 
@@ -106,7 +113,7 @@ in {
         }
 
         readOnionAddress() {
-          local file=/var/lib/tor/onion/$1/hostname content
+          local file=$1 content
           waitForFile "$file"
           # Append `x` to keep trailing newlines, which `$(...)` would strip
           # The timeout makes a FIFO fail the read instead of blocking the unit.
@@ -127,8 +134,8 @@ in {
 
         failed=
         writeOnionAddress() {
-          local service=$1 dest=$2 owner=$3 mode=$4 address
-          if address=$(readOnionAddress "$service"); then
+          local service=$1 file=$2 dest=$3 owner=$4 mode=$5 address
+          if address=$(readOnionAddress "$file"); then
             echo "$address" > "$dest"
             chown "$owner" "$dest"
             chmod "$mode" "$dest"
@@ -152,7 +159,7 @@ in {
             mkdir -m 0700 "$staging/${user}"
             ${concatMapStrings
               (service: ''
-                writeOnionAddress '${service}' "$staging/${user}/${service}" '${user}' 600
+                writeOnionAddress '${service}' ${hostnameFile service} "$staging/${user}/${service}" '${user}' 600
               '')
               cfg.access.${user}
              }
@@ -164,7 +171,7 @@ in {
         ${optionalString (cfg.services != []) ''
           mkdir -m 0755 "$staging/services"
           ${concatMapStrings (service: ''
-            writeOnionAddress '${service}' "$staging/services/${service}" '${config.systemd.services.${service}.serviceConfig.User}' 400
+            writeOnionAddress '${service}' ${hostnameFile service} "$staging/services/${service}" '${config.systemd.services.${service}.serviceConfig.User}' 400
           '') cfg.services}
         ''}
 
