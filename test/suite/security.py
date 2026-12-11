@@ -713,6 +713,7 @@ RTL_LND_RPCS = [f"/lnrpc.Lightning/{rpc}" for rpc in (
     "RestoreChannelBackups", "SendCoins", "SignMessage", "UpdateChannelPolicy",
     "VerifyChanBackup", "VerifyMessage", "WalletBalance",
 )] + [
+    "/invoicesrpc.Invoices/CancelInvoice",
     "/invoicesrpc.Invoices/LookupInvoiceV2",
     "/invoicesrpc.Invoices/SubscribeSingleInvoice",
     "/routerrpc.Router/SendPaymentV2",
@@ -837,11 +838,23 @@ def test_rtl_permissions():
         if not enabled:
             continue
         with machine.nested(f"RTL dashboard: {backend}"):
-            status, response = api("GET", f"conf/updateSelNode/{index}/-1")
+            status, response = api("POST", f"conf/updateSelNode/{index}/-1")
             assert status == "200", (status, response)
             for method, path, body in dashboard[backend]:
                 status, response = api(method, f"{backend}/{path}", body)
                 assert status == "200", (backend, path, status, response)
+            # RTL cancels an open invoice with lnd's `CancelInvoice`. On the mainnet
+            # fixtures, lnd never syncs and doesn't answer `AddInvoice`.
+            if (backend == "lnd" and "regtest" in enabled_tests
+                    and "invoicesrpc.Invoices" not in test_data.get("lnd-missing-services", [])):
+                status, response = api("POST", "lnd/invoices",
+                                       {"memo": "rtl-permissions-test", "value": "1000"})
+                assert status == "201", (status, response)
+                payment_hash = json.loads(response)["r_hash"]
+                status, response = api("POST", "lnd/invoices/cancel", {"paymentHash": payment_hash})
+                assert status == "200", (status, response)
+                invoice = succeed_json(f"runuser -u operator -- lncli lookupinvoice {payment_hash}")
+                assert invoice["state"] == "CANCELED", invoice
     succeed(f"rm {jar}")
 
 

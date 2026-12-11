@@ -132,7 +132,8 @@ let
   # `walletrpc`. bitcoinix's lnd has both. Without them, RTL still starts, but its
   # features that use these RPCs fail.
   optionalLndRpcs = [
-    "/invoicesrpc.Invoices/LookupInvoiceV2" "/invoicesrpc.Invoices/SubscribeSingleInvoice"
+    "/invoicesrpc.Invoices/CancelInvoice" "/invoicesrpc.Invoices/LookupInvoiceV2"
+    "/invoicesrpc.Invoices/SubscribeSingleInvoice"
   ] ++ map (rpc: "/walletrpc.WalletKit/${rpc}") [
     "BumpFee" "LabelTransaction" "LeaseOutput" "ListUnspent" "ReleaseOutput"
   ];
