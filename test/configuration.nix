@@ -3053,19 +3053,21 @@ let
       expr = map (lib.hasInfix "disabled-user") (failedAssertions onionAccessDisabledUser);
       expected = [ true ];
     };
-    # The hostname is read from the dir of the onion service
+    # The hostname is read from the dir of the onion service, or from Tor's
+    # default dir for a name without a `relay.onionServices` entry
     testOnionAddressesReadServiceDir = let
       script = (evaluate {
-        nix-bitcoin.onionAddresses.access.alice = [ "custom" "keyed" ];
+        nix-bitcoin.onionAddresses.access.alice = [ "custom" "keyed" "external" ];
         services.tor.relay.onionServices = {
           custom.path = "/var/lib/tor/custom onion";
           keyed.secretKey = "/run/keys/onion-key";
         };
       }).systemd.services.onion-addresses.script;
     in {
-      expr = map (file: lib.hasInfix " ${file} " script)
-        [ "'/var/lib/tor/custom onion'/hostname" "/run/tor/onion/keyed/hostname" ];
-      expected = [ true true ];
+      expr = map (line: lib.hasInfix "writeOnionAddress ${line} " script)
+        [ "'custom' '/var/lib/tor/custom onion'/hostname" "'keyed' /run/tor/onion/keyed/hostname"
+          "'external' /var/lib/tor/onion/external/hostname" ];
+      expected = [ true true true ];
     };
     # Only the hostname files are waited for, not Tor's state file
     testOnionAddressesNoStateWait = let
