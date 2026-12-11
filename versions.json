@@ -9,7 +9,7 @@
   },
   "cashu-cdk": {
     "channel": "unstable",
-    "version": "0.18.3"
+    "version": "0.18.7"
   },
   "cashu-orchard": {
     "channel": "local",
@@ -101,7 +101,7 @@
   },
   "rtl": {
     "channel": "unstable",
-    "version": "0.15.17"
+    "version": "0.15.18"
   },
   "trustedcoin": {
     "channel": "unstable",
