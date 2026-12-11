@@ -49,8 +49,9 @@ let
   userNames = map (u: u.name) (filter (u: u.enable or true) (attrValues config.users.users));
   missingUsers = filter (user: !(elem user userNames)) (attrNames cfg.access);
   # NixOS sets the dir of an onion service by its settings, e.g. to
-  # /run/tor/onion/<name> with a `secretKey`. A name without an onion service
-  # keeps Tor's default dir, where no hostname appears, so it fails at runtime.
+  # /run/tor/onion/<name> with a `secretKey`. A name without a
+  # `relay.onionServices` entry reads Tor's default dir. That works for an onion
+  # service set in `services.tor.settings` there and fails at runtime without one.
   hostnameFile = service: let
     dir = config.services.tor.relay.onionServices.${service}.path or "/var/lib/tor/onion/${service}";
   in "${escapeShellArg dir}/hostname";
