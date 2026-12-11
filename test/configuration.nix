@@ -1054,6 +1054,18 @@ let
       expr = bitcoin.nix-bitcoin.useVersionLockedPkgs;
       expected = true;
     };
+    # With `useVersionLockedPkgs = false`, the Python packages of the clightning
+    # plugins keep the operator's `python3` package overrides.
+    testPythonPackageOverridesKept = {
+      expr = let
+        operatorPkgs = pkgs.extend (_: super: {
+          python3 = super.python3.override {
+            packageOverrides = _: _: { nbTestOverride = true; };
+          };
+        });
+      in (import ../pkgs { pkgs = operatorPkgs; }).nbPython3Packages.nbTestOverride or false;
+      expected = true;
+    };
     testConfigVersionAssertion = {
       # Exercise both release states even after version.nix advances.
       expr = map (release: map (version: !(passesVersionCheckAt version {
