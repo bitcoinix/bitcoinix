@@ -42,9 +42,11 @@ public onion service (`nix-bitcoin.onionServices.<service>.public`) don't start
 without their address, and their journal shows the error of
 `cat /var/lib/onion-addresses/services/<service>`.
 
-Run `journalctl -u onion-addresses` to identify the affected
-`/var/lib/tor/onion/<service>/hostname` file. It must be readable by the `tor` user
-and contain a single v3 onion address, with at most one trailing newline. Once the
+Run `journalctl -u onion-addresses` to identify the affected `hostname` file. It's in
+the onion service's dir, `services.tor.relay.onionServices.<service>.path`, which is
+`/var/lib/tor/onion/<service>` by default and `/run/tor/onion/<service>` with a
+`secretKey`. The file must be readable by the `tor` user and contain a single v3
+onion address, with at most one trailing newline. Once the
 Tor-generated hostname file and its permissions are correct, run
 `systemctl restart onion-addresses` as root, then retry `nodeinfo` and start the
 services that failed.
