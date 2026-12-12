@@ -480,6 +480,39 @@ def test_cdk_mintd_backup():
     succeed("systemctl reset-failed duplicity", "systemctl start duplicity")
     ready()
 
+    # krops stops setup-secrets, and so the target, in a deploy. The mint's restart
+    # then starts setup-secrets, which holds /secrets closed while it runs. The
+    # snapshot waits for it before it reads the seed. A barrier holds setup-secrets
+    # until the snapshot polls its job.
+    barrier = "/run/cdk-secrets-barrier"
+    polled = f"{stage}/polled-setup-secrets"
+    dropin = "/run/systemd/system/setup-secrets.service.d/cdk-secrets-barrier.conf"
+    secrets_units = ("cdk-mintd-backup", "cdk-mintd", "setup-secrets")
+    machine.succeed(
+        f"touch {barrier}\n"
+        "mkdir -p /run/systemd/system/setup-secrets.service.d\n"
+        f"cat > {dropin} <<'EOF'\n"
+        "[Service]\nExecStartPre=+/bin/sh -c 'PATH=/run/current-system/sw/bin; chmod 0700 /secrets;"
+        f" while test -e {barrier}; do sleep 0.1; done'\nEOF\n"
+        "systemctl daemon-reload"
+    )
+    try:
+        succeed("systemctl stop setup-secrets")
+        assert_full_match("systemctl show -P ActiveState nix-bitcoin-secrets.target", "inactive\n")
+        succeed("systemctl start --no-block cdk-mintd-backup")
+        wait_until(f"test -e {polled}", timeout=30, active_unit="cdk-mintd-backup",
+                   debug_units=secrets_units)
+        succeed(f"rm {barrier}")
+        wait_until("test $(systemctl show -P ActiveState cdk-mintd-backup) != activating",
+                   timeout=30, debug_units=secrets_units)
+        assert_full_match("systemctl show -P Result cdk-mintd-backup", "success\n")
+    finally:
+        succeed(f"rm -f {barrier} {dropin}", "systemctl daemon-reload")
+    assert_full_match("systemctl show -P ActiveState setup-secrets", "active\n")
+    assert succeed(f"sha256sum {current}/seed").split()[0] == seed_hash
+    ready()
+    succeed(f"rm {polled}")
+
     # An intentionally stopped mint stays stopped after a successful snapshot.
     succeed("systemctl stop cdk-mintd", "systemctl start cdk-mintd-backup")
     assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")

@@ -397,6 +397,10 @@ in {
             esac
             sleep 0.1
           done
+          # The mint's restart can start setup-secrets, which krops stops in a deploy (see
+          # ./deployment/krops.nix). It holds the secrets dir closed while it runs, so wait
+          # for its job. `systemctl start` would also start it while the mint is stopped.
+          while [[ -n $(systemctl list-jobs --no-legend setup-secrets.service) ]]; do sleep 0.1; done
 
           mkdir "$STATE_DIRECTORY/.next"
           # The mint can write its data dir, so root must not traverse it.
