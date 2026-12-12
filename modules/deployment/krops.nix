@@ -21,4 +21,19 @@
       fi
     fi
   '';
+
+  # TODO-EXTERNAL:
+  # Remove when populate creates /var/src/.populate private to its owner.
+  # populate, the file syncing step, creates its state directory /var/src/.populate
+  # with the umask of the SSH session. Every user could then read its run records
+  # and take a shared lock on its `lock` file, which makes every deployment wait
+  # until they release it. So restrict the directory to its owner.
+  # When doing so, also remove the lock: a process that opened it before could
+  # still take it. The next deployment creates a new one.
+  system.activationScripts.nixBitcoinRestrictPopulateState = ''
+    if [[ $(find /var/src/.populate -maxdepth 0 -type d -perm /077 2>/dev/null) ]]; then
+      chmod go= /var/src/.populate
+      rm -f /var/src/.populate/lock
+    fi
+  '';
 }

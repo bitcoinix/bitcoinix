@@ -123,7 +123,9 @@ The `deployment_examples` job runs [ci/deployment-examples.sh](./ci/deployment-e
 symlink in the pinned nixpkgs and in bitcoinix's tracked files, builds the deploy script
 of `examples/krops/deploy.nix`, checks that it doesn't pipe `nixos-rebuild` through `nom`, and
 runs [../examples/deploy-krops.sh](../examples/deploy-krops.sh), which deploys a node to a QEMU
-VM twice, the second time with a `TMPDIR` too long for an SSH control socket, and requires KVM. The examples pin a release and its
+VM twice, the second time with a `TMPDIR` too long for an SSH control socket, and requires KVM.
+It also checks that other users can't access populate's state directory `/var/src/.populate`
+or block deployments with its lock. The examples pin a release and its
 `configVersion`; the script locks them to the checkout and uses root `version.nix` for
 `configVersion`, retaining unreleased migration warnings.
 The `lint` matrix runs one job per linter of [lint.nix](./lint.nix), reported as

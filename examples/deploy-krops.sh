@@ -107,6 +107,41 @@ echo "Deploy with krops"
 secretsPermissions() { c 'stat -c "%n %U %G %a" /var/src/secrets/*'; }
 permissions=$(secretsPermissions)
 
+# Other users must not be able to take populate's lock, which would block
+# deployments, or read its run records.
+checkPopulateStateIsPrivate() {
+    # shellcheck disable=SC2016 # expands in the VM
+    if ! c '[[ $(stat -c %a /var/src/.populate) == 700 ]] && ! runuser -u nobody -- test -x /var/src/.populate'; then
+        >&2 echo "error: other users can access /var/src/.populate:"
+        >&2 c 'ls -ld /var/src/.populate'
+        exit 1
+    fi
+}
+checkPopulateStateIsPrivate
+
+echo
+echo "Check that a lock taken before /var/src/.populate became private doesn't block deployments"
+# Like on the first deployment with krops 2, before activation restricted the directory
+c 'chmod 755 /var/src/.populate && install -m 644 /dev/null /var/src/.populate/lock'
+# shellcheck disable=SC2016 # expands in the VM
+c 'systemd-run --quiet --uid=nobody --unit=populate-lock-holder \
+     "$(command -v flock)" -s /var/src/.populate/lock "$(command -v sleep)" infinity'
+# flock exits with 75 if the lock is taken
+c 'for _ in {1..50}; do
+     flock -n -E 75 /var/src/.populate/lock true || { [[ $? == 75 ]] && exit; }
+     sleep 0.1
+   done
+   >&2 echo "error: populate-lock-holder did not take the lock"
+   exit 1'
+c '/run/current-system/bin/switch-to-configuration test'
+# The holder keeps the lock it took, but the deployment uses a new one
+c 'systemctl is-active --quiet populate-lock-holder'
+if ! c 'flock -n /var/src/.populate/lock true'; then
+    >&2 echo "error: the lock of another user blocks deployments"
+    exit 1
+fi
+checkPopulateStateIsPrivate
+
 echo
 echo "Deploy again, updating the existing node"
 # Use a TMPDIR whose ssh control socket path would exceed the 104-108 bytes of
@@ -123,6 +158,7 @@ if [[ $(secretsPermissions) != "$permissions" ]]; then
     >&2 diff <(echo "$permissions") <(secretsPermissions) || :
     exit 1
 fi
+checkPopulateStateIsPrivate
 
 echo
 echo "Bitcoin Core service:"
