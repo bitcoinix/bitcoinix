@@ -42,6 +42,7 @@ jq -r '
     "extra-container": gh("extra-container/extra-container"; "v"),
     "fulcrum": gh("cculianu/Fulcrum"; "v"),
     "hwi": gh("bitcoin-core/HWI"; ""),
+    "i2pd": gh("PurpleI2P/i2pd"; ""),
     "krops": "https://cgit.krebsco.de/krops/tree/CHANGELOG.md?h=v@VERSION@",
     "lnd": gh("lightningnetwork/lnd"; "v"),
     "lndconnect": gh("LN-Zap/lndconnect"; "v"),

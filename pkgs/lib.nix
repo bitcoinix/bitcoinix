@@ -192,6 +192,10 @@ let
   connectAddress = addr: self.bracketIPv6 (self.address addr);
   addressWithPort = addr: port: self.bindAddressWithPort (self.address addr) port;
 
+  # Tor binds this Unix socket while systemd holds the TCP SOCKS address and
+  # port and relays them to it (modules/tor-socks-proxy.nix)
+  torSocksRelaySocket = "/run/tor-socks/socks";
+
   # NixOS renders the SOCKSPort address verbatim, so IPv6 needs brackets on
   # input. A port on its own tells Tor to listen on IPv4 loopback.
   torClient = let
@@ -199,11 +203,121 @@ let
     addr = if (listen.addr or null) == null then "127.0.0.1" else listen.addr;
     port = if isInt listen then listen else listen.port or null;
     bareAddr = removePrefix "[" (removeSuffix "]" addr);
-  in if (listen.unix or null) == null
+  in if elem (listen.unix or null) ([ null ]
+      # The relay holds the TCP port only while Tor's client runs
+      ++ optional (config.services.tor.enable && config.services.tor.client.enable) self.torSocksRelaySocket)
     && (self.isIPv4 addr || (isString addr && hasPrefix "[" addr && hasSuffix "]" addr && self.isIPv6 bareAddr))
     && self.types.nonZeroPort.check port
-  then { addr = self.address bareAddr; inherit port; }
+  # Tor's port listens on `bindAddr`. Clients connect to `addr`, which is
+  # loopback in place of 0.0.0.0 or ::.
+  then { addr = self.address bareAddr; bindAddr = bareAddr; inherit port; }
   else throw "Set services.tor.client.socksListenAddress to a fixed TCP port and a numeric address, with brackets around IPv6 (for example [::1]).";
+
+  # The socket units that hold Tor's SOCKS port, for a service with this SOCKS
+  # proxy to bind to. Any proxy binds, also one set without `tor.proxy`,
+  # unless it's clearly another endpoint. Comparing strings isn't enough,
+  # because Tor's address can be spelled in more than one way. Without the
+  # units, this doesn't read `torClient`, which throws for an address that
+  # clients can't use.
+  torSocksUnitsFor = proxy: let units = config.nix-bitcoin.torSocksUnits; in
+    optionals (units != [] && proxy != null && !self.isOtherSocksEndpoint proxy) units;
+
+  # RFC 3986 userinfo: percent-encode reserved characters such as @ and /.
+  # Without `?`, `#` or a newline, a URL parser finds the same host.
+  urlUserinfo = "([a-zA-Z0-9._~!$&'()*+,;=:-]|%[0-9a-fA-F]{2})*";
+
+  # Whether a SOCKS proxy is clearly not Tor's SOCKS port. It must be
+  # `addr:port`, `[ipv6]:port` or a URL `scheme://[user[:password]@]host:port`
+  # with a strict numeric address, and differ from Tor's endpoint in its port
+  # or its address. An address that can reach more than itself never differs:
+  # the unspecified address reaches every local address, and an IPv4-mapped
+  # or IPv4-compatible IPv6 address can reach an IPv4 address. Anything else
+  # counts as Tor's port.
+  isOtherSocksEndpoint = proxy: let
+    parts = if isString proxy then builtins.match
+      "([a-zA-Z][a-zA-Z0-9+.-]*://(${self.urlUserinfo}@)?)?(\\[([^]]*)]|([^]:@/[]*)):([1-9][0-9]{0,4})" proxy
+      else null;
+    ipv6 = elemAt parts 4;
+    ipv4 = elemAt parts 5;
+    port = toInt (elemAt parts 6);
+    tor = self.torClient;
+    bits = self.ipAddressBits (if ipv6 != null then ipv6 else ipv4);
+    torBits = self.ipAddressBits tor.bindAddr;
+    zeros = n: concatStrings (replicate n "0");
+    # ::ffff:0:0/96 and ::/96. ::1 is in ::/96 too, but reaches only itself.
+    v4InV6 = [ (zeros 80 + concatStrings (replicate 16 "1")) (zeros 96) ];
+    reachesMore = b: !hasInfix "1" b
+      || stringLength b == 128 && elem (substring 0 96 b) v4InV6 && b != zeros 127 + "1";
+  in parts != null && (if ipv6 != null then self.isIPv6 ipv6 else self.isIPv4 ipv4) && port <= 65535
+    && (port != tor.port || !reachesMore bits && !reachesMore torBits && bits != torBits);
+
+  # Whether bitcoind's `extraConfig` has a key that can point bitcoind at Tor's
+  # SOCKS port or i2pd's SAM port: a key that contains `proxy`, `onion`,
+  # `i2psam`, `includeconf` or `settings`, also with a section or `no` prefix
+  # like `main.proxy` or `noproxy`. It reads the keys like bitcoind's parser
+  # (GetConfigOptions in src/common/config.cpp): it drops comments, trims
+  # spaces, tabs, CR and LF, and skips empty and [section] lines.
+  bitcoindConfigSetsPorts = extraConfig: any (line: let
+      setting = trim (head (splitString "#" line));
+      key = toLower (trim (head (splitString "=" setting)));
+    in setting != "" && !(hasPrefix "[" setting && hasSuffix "]" setting)
+      && any (word: hasInfix word key) [ "proxy" "onion" "i2psam" "includeconf" "settings" ])
+    (splitString "\n" extraConfig);
+
+  # Whether a unit's `serviceConfig` or `socketConfig` may give its listeners a
+  # network of their own, which leaves the host's ports free: a network
+  # namespace or a bound interface or device. systemd's parser accepts
+  # spellings that bitcoinix doesn't follow, like whitespace, escapes, line
+  # continuations and an invalid value that keeps an earlier one. So bitcoinix
+  # reads only a missing setting or one plain unset value, and refuses the rest.
+  # `JoinsNamespaceOf` alone doesn't change the network namespace
+  # (systemd.unit(5)).
+  ownNetwork = unitConfig: let
+    unset = {
+      PrivateNetwork = [ false "no" "false" "0" "off" ];
+      NetworkNamespacePath = [ "" ];
+      BindNetworkInterface = [ "" ];
+      BindToDevice = [ "" ];
+    };
+    isUnset = key: let values = toList unitConfig.${key}; in
+      length values == 1 && elem (head values) unset.${key};
+  in any (key: unitConfig ? ${key} && !isUnset key) (attrNames unset);
+
+  # The settings of a daemon's unit that apply to its own listening sockets.
+  # systemd creates a socket unit's listener in that unit's cgroup, so a socket
+  # unit that holds the daemon's port takes them over. It takes only the IP
+  # filters of the BPF programs, because other hooks and `SocketBindDeny` would
+  # restrict the socket's own bind. It takes `NFTSet` as it is, because systemd
+  # adds a socket unit to a set only for the cgroup source.
+  listenerSettings = serviceConfig:
+    filterAttrs (key: _: elem key [
+      "Slice" "IPAddressAllow" "IPAddressDeny" "IPIngressFilterPath" "IPEgressFilterPath"
+      "RestrictNetworkInterfaces" "NFTSet"
+    ]) serviceConfig
+    // optionalAttrs (serviceConfig ? BPFProgram) {
+      # `listenerSettingsArePlain` refuses a program that isn't a string
+      BPFProgram = filter (program: isString program && (hasPrefix "ingress:" program || hasPrefix "egress:" program))
+        (toList serviceConfig.BPFProgram);
+    };
+  # A short hash of a listening address and its settings, for the name of a
+  # socket unit that holds a daemon's port. `toString` keeps a path literal
+  # out of the store.
+  listenerHash = address: settings: substring 0 8 (builtins.hashString "sha256"
+    (builtins.toJSON [ address (mapAttrs (_: value: map toString (toList value)) settings) ]));
+  # systemd adds a unit to its nftables sets when it starts, and skips a set
+  # that doesn't exist yet
+  listenerUnitAfter = settings:
+    optional (settings ? NFTSet && config.networking.nftables.enable) "nftables.service";
+  # bitcoinix copies the listener settings to the socket unit line by line, so
+  # it accepts only spellings that it can copy unchanged: no specifier like %p,
+  # which would resolve to the socket unit's name, no escape and no line break.
+  # It picks the IP filters among the BPF programs by their type, so each must
+  # be a plain `type:path`.
+  listenerSettingsArePlain = serviceConfig: let
+    plain = value: isString value && !any (char: hasInfix char value) [ "%" "\\" "\n" "\r" ];
+  in all (value: plain (toString value)) (concatMap toList (attrValues (self.listenerSettings serviceConfig)))
+    && all (program: plain program && builtins.match "[a-z][a-z0-9_]*:[^[:space:]]+" program != null)
+      (toList (serviceConfig.BPFProgram or []));
 
   # Predicates and option types for network addresses, ranges, hosts and ports.
   inherit (addressTypes) mkAddressType ipAddressBits isIPv4 isIPv6 isIPAddress;

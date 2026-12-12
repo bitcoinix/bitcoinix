@@ -54,12 +54,16 @@ in
       tor.enforce = mkIf (!cfg.tor.proxy) false;
     };
 
-    systemd.services.clightning.environment = mkIf cfg.tor.proxy {
-      HTTPS_PROXY = let
-        clnProxy = config.services.clightning.proxy;
-        proxy = if clnProxy != null then clnProxy else config.nix-bitcoin.torClientAddressWithPort;
-      in
-        "socks5://${proxy}";
-    };
+    systemd.services.clightning = mkIf cfg.tor.proxy (let
+      clnProxy = config.services.clightning.proxy;
+      proxy = if clnProxy != null then clnProxy else config.nix-bitcoin.torClientAddressWithPort;
+      # trustedcoin uses the Tor SOCKS port also when clightning doesn't.
+      # Connect to it only while systemd holds it.
+      torSocksUnits = config.nix-bitcoin.lib.torSocksUnitsFor proxy;
+    in {
+      bindsTo = torSocksUnits;
+      after = torSocksUnits;
+      environment.HTTPS_PROXY = "socks5://${proxy}";
+    });
   };
 }

@@ -127,6 +127,7 @@ let
 
   cfg = config.services.clightning;
   nbLib = config.nix-bitcoin.lib;
+  torSocksUnits = nbLib.torSocksUnitsFor cfg.proxy;
   nbPkgs = config.nix-bitcoin.pkgs;
 
   inherit (config.services) bitcoind;
@@ -203,7 +204,9 @@ in {
       # back up.
       wantedBy = [ "multi-user.target" "bitcoind.service" ];
       requires = [ "bitcoind.service" ];
-      after = [ "bitcoind.service" "nix-bitcoin-secrets.target" ];
+      # Connect to the Tor SOCKS port only while systemd holds it
+      bindsTo = torSocksUnits;
+      after = [ "bitcoind.service" "nix-bitcoin-secrets.target" ] ++ torSocksUnits;
       preStart = ''
         # Remove an existing socket so that `postStart` can detect when when a new
         # socket has been created and clightning is ready to accept RPC connections.

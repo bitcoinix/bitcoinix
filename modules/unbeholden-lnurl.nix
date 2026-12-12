@@ -55,11 +55,9 @@ let
               description = "SOCKS5 URL with optional credentials and a numeric IP address and port, like socks5://user:password@127.0.0.1:9050 or socks5://[::1]:9050";
               check = url: isString url && hasPrefix "socks5://" url && (let
                 parts = splitString "@" (removePrefix "socks5://" url);
-                # RFC 3986 userinfo: percent-encode reserved characters such as
-                # @ and /. Keep SOCKS authentication and Tor stream isolation.
-                userinfo = "([a-zA-Z0-9._~!$&'()*+,;=:-]|%[0-9a-fA-F]{2})*";
+              # Credentials keep SOCKS authentication and Tor stream isolation
               in length parts <= 2
-                && (length parts == 1 || builtins.match userinfo (head parts) != null)
+                && (length parts == 1 || builtins.match nbLib.urlUserinfo (head parts) != null)
                 && nbLib.types.ipAddressWithPort.check (last parts));
             });
             default = null;
@@ -165,6 +163,7 @@ let
 
   cfg = config.services.unbeholden-lnurl;
   nbLib = config.nix-bitcoin.lib;
+  torSocksUnits = nbLib.torSocksUnitsFor cfg.settings.outbound_proxy;
   secretsDir = config.nix-bitcoin.secretsDir;
   lnd = config.services.lnd;
   cln = config.services.clightning;
@@ -426,7 +425,9 @@ in {
       # `requires` stops this with the backend, but doesn't start it again when
       # the backend comes back. The backend starts it, see below.
       requires = [ "${cfg.backend}.service" ];
-      after = [ "${cfg.backend}.service" "nix-bitcoin-secrets.target" ];
+      # Connect to the Tor SOCKS port only while systemd holds it
+      bindsTo = torSocksUnits;
+      after = [ "${cfg.backend}.service" "nix-bitcoin-secrets.target" ] ++ torSocksUnits;
       # A public Go listener, like lnd's ports. See ./lnd.nix
       environment.GODEBUG = "multipathtcp=0";
       serviceConfig = nbLib.defaultHardening // {

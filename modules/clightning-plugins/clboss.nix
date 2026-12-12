@@ -66,8 +66,16 @@ in
       clboss-zerobasefee=${cfg.zerobasefee}
     '';
 
-    systemd.services.clightning.path = [
-      pkgs.dnsutils
-    ] ++ optional config.services.clightning.tor.proxy (hiPrio config.nix-bitcoin.torify);
+    systemd.services.clightning = let
+      # torify connects to Tor's SOCKS port also when Core Lightning's own
+      # proxy is another or none
+      torSocksUnits = optionals config.services.clightning.tor.proxy config.nix-bitcoin.torSocksUnits;
+    in {
+      path = [
+        pkgs.dnsutils
+      ] ++ optional config.services.clightning.tor.proxy (hiPrio config.nix-bitcoin.torify);
+      bindsTo = torSocksUnits;
+      after = torSocksUnits;
+    };
   };
 }

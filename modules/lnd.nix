@@ -154,6 +154,9 @@ let
 
   cfg = config.services.lnd;
   nbLib = config.nix-bitcoin.lib;
+  # With `tor.active` and no `tor.socks`, lnd uses Tor's default port
+  torSocksUnits = if cfg.tor-socks != null then nbLib.torSocksUnitsFor cfg.tor-socks
+    else optionals cfg.tor.proxy config.nix-bitcoin.torSocksUnits;
   secretsDir = config.nix-bitcoin.secretsDir;
   runAsUser = config.nix-bitcoin.runAsUserCmd;
   lndinit = "${config.nix-bitcoin.pkgs.lndinit}/bin/lndinit";
@@ -279,7 +282,9 @@ in {
       # back up.
       wantedBy = [ "multi-user.target" "bitcoind.service" ];
       requires = [ "bitcoind.service" ];
-      after = [ "bitcoind.service" "nix-bitcoin-secrets.target" ];
+      # Connect to the Tor SOCKS port only while systemd holds it
+      bindsTo = torSocksUnits;
+      after = [ "bitcoind.service" "nix-bitcoin-secrets.target" ] ++ torSocksUnits;
       # Go 1.24 and later open every listener as Multipath TCP when the kernel
       # supports it, so lnd's P2P, RPC and REST ports become MPTCP sockets
       # without lnd asking for it. MPTCP adds kernel attack surface on the
