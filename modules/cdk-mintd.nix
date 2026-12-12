@@ -219,6 +219,8 @@ in {
     systemd.services.cdk-mintd = {
       wantedBy = [ "multi-user.target" ];
       bindsTo = [ "${cfg.backend}.service" ] ++ optional cfg.onchain.enable "bitcoind.service";
+      # So that a switch runs setup-secrets before this (not `requires`, see ./bitcoind.nix)
+      wants = [ "nix-bitcoin-secrets.target" ];
       after = [ "${cfg.backend}.service" "nix-bitcoin-secrets.target" ]
         ++ optional cfg.onchain.enable "bitcoind.service";
       preStart = ''

@@ -211,6 +211,8 @@ in {
       in {
         # nixpkgs appends ` (<publicKey>)`, which would be a literal `$publicKey` here
         description = mkForce "WireGuard Peer - wg-nb - peer0";
+        wants = [ "nix-bitcoin-secrets.target" ];
+        after = [ "nix-bitcoin-secrets.target" ];
         script = readPeerPubkey;
         postStop = readPeerPubkey;
       };

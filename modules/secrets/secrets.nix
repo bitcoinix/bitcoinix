@@ -294,6 +294,10 @@ in {
     systemd.services.setup-secrets = mkIf cfg.setupSecrets {
       requiredBy = [ "nix-bitcoin-secrets.target" ];
       before = [ "nix-bitcoin-secrets.target" ];
+      # By default, a switch stops a changed unit, and so the target, before the activation.
+      # A unit that wants the target and starts then would start the old script, and the
+      # start after the reload would do nothing. This restarts it after the reload instead.
+      stopIfChanged = false;
       serviceConfig = nbLib.defaultHardening // {
          Type = "oneshot";
          RemainAfterExit = true;

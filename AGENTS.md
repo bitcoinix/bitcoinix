@@ -172,7 +172,12 @@ Start from an existing module: `modules/electrs.nix` (basic) →
 `modules/modules.nix`. Other integration points to wire up:
 
 - `modules/netns-isolation.nix`: unique netns `id` + `connections` to other services.
-- Secrets: declare in `nix-bitcoin.secrets`, order the unit after `nix-bitcoin-secrets.target`.
+- Secrets: declare in `nix-bitcoin.secrets`. A long-running service wants
+  `nix-bitcoin-secrets.target` and starts after it (`wants`, not `requires`, see
+  `modules/bitcoind.nix`). A unit that a timer starts only starts after it, and uses
+  `requisite`, not `requires`, for the services it needs. krops stops setup-secrets
+  during the activation, and a tick then must not start an old unit. If such a unit
+  reads secrets as another user than root, it also starts after `setup-secrets.service`.
 - Tor: `modules/onion-services.nix` / `nix-bitcoin.onionServices`.
 - Tests: `tests.<name>` in `test/tests.nix` + `@test` in `test/suite/` + a place in
   `TEST_PHASES` in `test/tests.py`.

@@ -359,7 +359,10 @@ in {
 
       systemd.services.cdk-mintd-backup = mkIf mint.enable {
         description = "Stage consistent CDK mint data and signing secrets for backup";
-        after = [ "nix-bitcoin-secrets.target" ];
+        # It reads the mint seed as the mint user. krops stops setup-secrets, and so the
+        # target, and the switch then restarts setup-secrets alone. So start after both.
+        # A timer starts this, so it doesn't want the target, see ./charge-lnd.nix
+        after = [ "nix-bitcoin-secrets.target" "setup-secrets.service" ];
         path = [ config.systemd.package pkgs.util-linux pkgs.gnutar ];
         script = ''
           export HOME=/var/empty

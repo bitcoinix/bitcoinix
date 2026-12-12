@@ -206,6 +206,8 @@ in {
       requires = [ "bitcoind.service" ];
       # Connect to the Tor SOCKS port only while systemd holds it
       bindsTo = torSocksUnits;
+      # So that a switch runs setup-secrets before this (not `requires`, see ./bitcoind.nix)
+      wants = [ "nix-bitcoin-secrets.target" ];
       after = [ "bitcoind.service" "nix-bitcoin-secrets.target" ] ++ torSocksUnits;
       preStart = ''
         # Remove an existing socket so that `postStart` can detect when when a new

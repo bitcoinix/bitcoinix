@@ -86,6 +86,8 @@ in {
       # back up.
       wantedBy = [ "multi-user.target" "bitcoind.service" ];
       requires = [ "bitcoind.service" ];
+      # So that a switch runs setup-secrets before this (not `requires`, see ./bitcoind.nix)
+      wants = [ "nix-bitcoin-secrets.target" ];
       after = [ "bitcoind.service" "nix-bitcoin-secrets.target" ];
       preStart = ''
         # electrs.toml holds the public RPC password, so create it with mode 600
