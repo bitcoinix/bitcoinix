@@ -27,6 +27,25 @@ in {
     # populate's Nix API: a function from its arguments to a script that runs
     # `populate-unwrapped`, the program
     populate = pkgs.callPackage "${src}/pkgs/krops/populate.nix" { inherit populate-unwrapped; };
-    populate-unwrapped = pkgs.callPackage "${src}/pkgs/populate" {};
+    # TODO-EXTERNAL:
+    # Remove the wrapper when populate no longer passes a path below TMPDIR to
+    # rsync's `-e`, and the path of its SSH control socket, which may be below
+    # TMPDIR or XDG_RUNTIME_DIR, to ssh's `ControlPath`.
+    # rsync splits `-e` at spaces and removes quotes, so with TMPDIR=/tmp/a\ b it
+    # would run /tmp/a, which another user may have created, instead of populate's
+    # ssh script. ssh's options also treat whitespace and backslashes specially.
+    populate-unwrapped = let
+      populate = pkgs.callPackage "${src}/pkgs/populate" {};
+    in pkgs.writeShellScriptBin "populate" ''
+      for dir in "''${TMPDIR:-/tmp}" "''${XDG_RUNTIME_DIR-}"; do
+        case $dir in
+          *[[:space:]\'\"\\]*)
+            >&2 echo "error: populate can't run with whitespace, quotes or backslashes in TMPDIR or XDG_RUNTIME_DIR: $dir"
+            exit 1
+            ;;
+        esac
+      done
+      exec ${populate}/bin/populate "$@"
+    '';
   };
 }

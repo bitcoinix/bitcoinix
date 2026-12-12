@@ -161,6 +161,29 @@ fi
 checkPopulateStateIsPrivate
 
 echo
+echo "Check that populate refuses a TMPDIR with a space"
+# rsync would split the path of populate's ssh script below TMPDIR and run
+# $tmpDir/a instead. The path is too long for the ssh control socket, so ssh,
+# which refuses a socket path with a space, doesn't fail first.
+cat > "$tmpDir/a" <<'EOF'
+#!/bin/sh
+touch "$0-ran"
+exit 1
+EOF
+chmod +x "$tmpDir/a"
+spaceTmpDir="$tmpDir/a b$(printf '%0100d' 0)"
+mkdir "$spaceTmpDir"
+if TMPDIR=$spaceTmpDir "$tmpDir/krops-deploy" 2>"$tmpDir/stderr"; then
+    >&2 echo "error: krops deployed with a TMPDIR with a space"
+    exit 1
+fi
+if [[ -e $tmpDir/a-ran ]] || ! grep -q "^error: populate can't run with whitespace" "$tmpDir/stderr"; then
+    >&2 echo "error: populate didn't refuse a TMPDIR with a space:"
+    >&2 cat "$tmpDir/stderr"
+    exit 1
+fi
+
+echo
 echo "Bitcoin Core service:"
 c systemctl status bitcoind
 echo

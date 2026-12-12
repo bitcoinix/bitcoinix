@@ -8,7 +8,7 @@ change. Changes for existing deployments:
 
 - populate, which copies the sources to the node, is now a Rust program. The first
   deployment builds it on the deploying machine, which fetches its dependencies from
-  crates.io. It is available as `krops.pkgs.populate-unwrapped`.
+  crates.io. `krops.pkgs.populate-unwrapped` runs it.
 - populate turns the sentinel `/var/src/.populate` into a directory if it is a file. It
   holds a lock on `/var/src/.populate/lock` while it runs and records each run in
   `/var/src/.populate/run.json`. krops 1.31.1 also accepts the directory, so you can
@@ -19,6 +19,9 @@ change. Changes for existing deployments:
   with krops 2.0.0 creates the directory before it activates the configuration. To
   keep it private from the start, run this on the node before that deployment:
   `[ -d /var/src/.populate ] || rm -f /var/src/.populate; install -d -m 700 /var/src/.populate`
+- populate refuses to run if `TMPDIR` or `XDG_RUNTIME_DIR` on the deploying machine
+  contains whitespace, quotes or backslashes. rsync and ssh would split such a path,
+  and rsync could run a program another user created instead of populate's ssh script.
 - populate runs its commands on the node with `/bin/sh`, and needs `find`, `flock` and
   `rsync` there. NixOS has them by default. If one is missing, populate warns and
   builds it from the node's `<nixpkgs>`.
