@@ -1447,6 +1447,84 @@ let
       ];
       expected = [ true false false ];
     };
+    # Before 0.2.2, a secret file of Unbeholden LNURL could be in the Nix store
+    testVersioningLnurlSecretFilesInStore = let
+      phrase = "Unbeholden LNURL now rejects";
+      storeKey = "${builtins.storeDir}/00000000000000000000000000000000-lnurl-key";
+      lnurl = settings: { services.unbeholden-lnurl = { enable = true; inherit settings; }; };
+      hook = secret_file: {
+        notifications.webhooks.hook = { url = "https://example.com/hook";
+          events = [ "payment.received" ]; inherit secret_file; };
+      };
+      flat = builtins.replaceStrings [ "\n" ] [ " " ];
+      # Whether a message has `first`, and `second` after it
+      inOrder = first: second: lib.any (message: let
+        parts = lib.splitString first (flat message);
+      in lib.length parts > 1 && lib.hasInfix second (lib.concatStrings (lib.tail parts)));
+      # A user of 0.2.1 gets the module's assertion together with the notice,
+      # once 0.2.2 is released. Before, the notice is a warning, which NixOS
+      # doesn't show while an assertion fails. Both advise a new secret first.
+      shown = release: let
+        config = evaluate {
+          imports = [ (lnurl { verify_key_file = storeKey; }) ];
+          nix-bitcoin = { configVersion = "0.2.1"; versioning.releasedVersion = release; };
+        };
+        failed = failedAssertions config;
+      in {
+        assertion = inOrder "set verify_key_file to the path" "Unless you trust them all, make a new secret." failed
+          && inOrder "make a new secret." "Otherwise put the same secret in that file." failed;
+        notice = inOrder phrase "Unless you trust every local user, make new secrets." failed
+          && inOrder "make new secrets." "install -o" failed;
+        warning = lib.any (lib.hasInfix phrase) config.warnings;
+      };
+    in {
+      expr = {
+        verify = hasNotice phrase (lnurl { verify_key_file = storeKey; });
+        withdraw = hasNotice phrase (lnurl { withdraw_secret_file = "${pkgs.writeText "lnurl-key" "x"}"; });
+        nostr = hasNotice phrase (lnurl { nostr.private_key_file = "/${builtins.storeDir}/./lnurl-key"; });
+        # Relative to the data dir, /var/lib/unbeholden-lnurl
+        relative = hasNotice phrase (lnurl { withdraw_secret_file = "../../..${storeKey}"; });
+        runtime = hasNotice phrase (lnurl { verify_key_file = "/run/keys/lnurl-verify"; });
+        relativeRuntime = hasNotice phrase (lnurl { verify_key_file = "keys/lnurl-verify"; });
+        # A store path as a string passed the check for these before
+        token = hasNotice "to payments.clients.shop.token_file."
+          (lnurl { payments.clients.shop.token_file = storeKey; });
+        webhook = hasNotice "to notifications.webhooks.hook.secret_file."
+          (lnurl (hook "../../..${storeKey}"));
+        runtimeWebhook = hasNotice phrase (lnurl (hook "/run/keys/hook"));
+        # The module rejects a path value or a derivation as well
+        tokenPath = hasNotice "to payments.clients.shop.token_file."
+          (lnurl { payments.clients.shop.token_file = ./configuration.nix; });
+        webhookDerivation = hasNotice "to notifications.webhooks.hook.secret_file."
+          (lnurl (hook (pkgs.writeText "hook-secret" "x")));
+        # In the store only from the data dir
+        dataDir = hasNotice phrase {
+          imports = [ (lnurl { verify_key_file = "store/00000000000000000000000000000000-lnurl-key"; }) ];
+          services.unbeholden-lnurl.dataDir = "/nix";
+        };
+        # The copy must be readable only by the service user
+        install = hasNotice "install -o lnurl -g lnurl -m 400 <secret> <file>" {
+          imports = [ (lnurl { verify_key_file = storeKey; }) ];
+          services.unbeholden-lnurl.user = "lnurl";
+        };
+        default = hasNotice phrase (lnurl {});
+        disabled = hasNotice phrase { services.unbeholden-lnurl.settings.verify_key_file = storeKey; };
+        acknowledged = hasNoticeAt "0.2.2" phrase {
+          imports = [ (lnurl { verify_key_file = storeKey; }) ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.2";
+        };
+        unreleased = shown "0.2.1";
+        released = shown "0.2.2";
+      };
+      expected = {
+        verify = true; withdraw = true; nostr = true; relative = true; runtime = false;
+        relativeRuntime = false; token = true; webhook = true; runtimeWebhook = false;
+        tokenPath = true; webhookDerivation = true; dataDir = true;
+        install = true; default = false; disabled = false; acknowledged = false;
+        unreleased = { assertion = true; notice = false; warning = true; };
+        released = { assertion = true; notice = true; warning = false; };
+      };
+    };
     # Before 0.2.1, group bitcoin could write the bitcoind data dir
     testVersioningBitcoindDataDir = {
       expr = map (hasNotice "bitcoind data dir (`services.bitcoind.dataDir`) is no longer") [

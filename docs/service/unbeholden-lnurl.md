@@ -38,8 +38,9 @@ millisatoshis. `settings` takes the keys of the
 except `listen`, `state_dir` and the node connection, which the module sets.
 
 The config is world-readable in the Nix store. Store ntfy and payments API tokens and
-webhook signing keys in runtime files readable by the `unbeholden-lnurl` user, and set
-their `token_file` or `secret_file` to the path, as a string. The module rejects `token`
+webhook signing keys in runtime files readable only by the `unbeholden-lnurl` user, and set
+their `token_file` or `secret_file` to the path, as a string. The service opens a relative
+path from its data dir, `services.unbeholden-lnurl.dataDir`. The module rejects `token`
 and `secret` for payments clients and webhooks, and Nix paths such as `./token`, which
 copy the file into the store. The module doesn't generate these,
 since the receiving service or client needs the same value. On a public ntfy server,
@@ -48,8 +49,10 @@ to guess or protect it with a token. The module generates persistent verificatio
 voucher and Nostr keys through Bitcoinix secrets. Setting `settings.withdraw_secret`
 instead skips the voucher key but puts the secret in the world-readable store.
 A `verify_key_file`, `withdraw_secret_file` or `nostr.private_key_file` with another
-path also skips that key. Then you provide the file, as a runtime path that the
-`unbeholden-lnurl` service can read, and you back it up. Keep it out of
+path also skips that key. Then you provide the file, as a runtime path, and you back it
+up. Make the file readable only by the `unbeholden-lnurl` user, for example with
+`install -o unbeholden-lnurl -g unbeholden-lnurl -m 400 <key> <file>`, and let no other
+user read its backups. Keep it out of
 `nix-bitcoin.secretsDir`, where the secrets setup makes every file that Bitcoinix
 doesn't manage readable only by root, and out of dirs that the service's sandbox hides,
 like `/home`, `/run/user` and `/tmp`.
