@@ -3414,6 +3414,12 @@ let
         notAfterSetupSecrets = []; setupSecretsStopIfChanged = false;
       };
     };
+    # Before 0.2.2, charge-lnd started a stopped lnd
+    testVersioningChargeLndStartsLnd = {
+      expr = map (enable: hasNotice "charge-lnd no longer starts lnd" { services.charge-lnd.enable = enable; })
+        [ true false ];
+      expected = [ true false ];
+    };
     testChargeLndCredentialMigration = {
       expr = map (case: !(hasNoticeAt case.version "charge-lnd now receives explicit" {
         services.charge-lnd = { inherit (case) enable; extraFlags = case.flags; };
