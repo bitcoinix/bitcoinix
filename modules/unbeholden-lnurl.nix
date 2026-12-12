@@ -389,7 +389,9 @@ in {
       message = ''
         services.unbeholden-lnurl: set ${concatStringsSep ", " storedSecrets} to the path
         of a runtime file, as a string, instead of `token`, `secret` or a Nix path.
-        These would put the secret in the world-readable Nix store.
+        These put the secret in the world-readable Nix store, where every local user
+        can read it. Unless you trust them all, make a new secret.
+        Otherwise put the same secret in that file.
       '';
     } {
       assertion = torTrustedProxies == [];
