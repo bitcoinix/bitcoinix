@@ -221,7 +221,7 @@ let
             checkKey "$name-key" "clients that pinned the $name certificate"
             # Also replace a missing, empty or broken cert
             if ! ${pkgs.openssl}/bin/openssl x509 -noout -in "$name-cert" 2>/dev/null \
-               || [[ $(cat "$name-cert-alt-names" 2>/dev/null) != $extraAltNames ]]; then
+               || [[ $(cat "$name-cert-alt-names" 2>/dev/null) != "$extraAltNames" ]]; then
               # Create cert from existing key
               doMakeCert -key "$name-key"
             fi

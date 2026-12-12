@@ -107,6 +107,11 @@ let
     services.electrs.enable = true;
     services.bitcoind.prune = 1000;
   };
+  # Both use port 50001 by default
+  electrsAndFulcrum = evaluate {
+    services.electrs.enable = true;
+    services.fulcrum.enable = true;
+  };
   lightning = {
     services.lnd = { enable = true; lndconnect.enable = true; };
     services.clightning = {
@@ -648,6 +653,13 @@ let
       replication = { enable = true; sshfs.destination = "user@host:dir"; };
     };
   }).nix-bitcoin.generateSecretsScript;
+  # lnd with these extra alt names in its cert. setup-secrets makes the
+  # secrets, as on a node with `generateSecrets`. Used by the checks below.
+  lndWithCert = certificate: evaluate {
+    nix-bitcoin = { generateSecrets = true; secretsSetupMethod = lib.mkForce "setup-secrets"; };
+    services.lnd = { enable = true; inherit certificate; };
+  };
+  lndCertGenerator = domain: (lndWithCert { extraDomains = [ domain ]; }).nix-bitcoin.generateSecretsScript;
 
   # The preset's preStart lines, run by the check below against scratch dirs
   remoteRpcUser = "rpc$USER'$(id)";
@@ -1602,6 +1614,11 @@ let
       expr = failedAssertions prunedElectrs;
       expected = [ "electrs does not support bitcoind pruning." ];
     };
+    testElectrumServersRejectPortCollision = {
+      expr = map (lib.hasInfix "Fulcrum and Electrs can't both bind to TCP RPC port 50001.")
+        (failedAssertions electrsAndFulcrum);
+      expected = [ true ];
+    };
     testLightningRejectsPortCollision = {
       expr = map (lib.hasInfix "LND and clightning can't both bind")
         (failedAssertions conflictingLightning);
@@ -1629,6 +1646,39 @@ let
         { rpcEndpoint = "localhost:10010"; extraIPs = []; extraDomains = []; }
         { rpcEndpoint = "localhost.:10010"; extraIPs = []; extraDomains = []; }
       ];
+    };
+    # A switch restarts a unit only when the unit changes. setup-secrets'
+    # restart writes the new cert. lnd reads its cert only at start, so it
+    # must restart too, and wait for setup-secrets.
+    testCertChangeRestartsLnd = let
+      old = { extraDomains = [ "a.example.com" ]; };
+      config = lndWithCert old;
+      changed = map lndWithCert
+        [ { extraDomains = [ "*.example.com" ]; } (old // { extraIPs = [ "10.0.0.1" ]; }) ];
+      unitChanges = name: map (evaluated:
+        evaluated.systemd.units.${name}.text != config.systemd.units.${name}.text) changed;
+      inherit (config.systemd) services units;
+      target = "nix-bitcoin-secrets.target";
+      setupSecrets = services.setup-secrets or { requiredBy = []; before = []; };
+    in {
+      expr = {
+        setupSecretsUnitChanges = unitChanges "setup-secrets.service";
+        lndUnitChanges = unitChanges "lnd.service";
+        targetExists = units ? ${target};
+        targetRequiresSetupSecrets = lib.elem target setupSecrets.requiredBy;
+        setupSecretsBeforeTarget = lib.elem target setupSecrets.before;
+        lndWantsTarget = lib.elem target services.lnd.wants;
+        lndAfterTarget = lib.elem target services.lnd.after;
+      };
+      expected = {
+        setupSecretsUnitChanges = [ true true ];
+        lndUnitChanges = [ true true ];
+        targetExists = true;
+        targetRequiresSetupSecrets = true;
+        setupSecretsBeforeTarget = true;
+        lndWantsTarget = true;
+        lndAfterTarget = true;
+      };
     };
     # Every service TCP port option rejects 0 and accepts 1..65535.
     testPortOptionsRejectZero = let
@@ -3700,6 +3750,22 @@ else
         ${replicationGenerator} || fail "the $identity identity failed"
         [[ $(< $key.pub) == kept ]] || fail "the .pub of the $identity identity was changed"
       done
+    )
+
+    # Other alt names make a new cert from the same key, also when the new
+    # ones, read as a pattern, match the old ones
+    mkdir cert
+    (
+      cd cert
+      ${lndCertGenerator "a.example.com"}
+      keyPub=$(${pkgs.openssl}/bin/openssl pkey -in lnd-key -pubout)
+      ${lndCertGenerator "*.example.com"}
+      ${pkgs.openssl}/bin/openssl x509 -noout -ext subjectAltName -in lnd-cert | grep -qF 'DNS:*.example.com' \
+        || { echo "makeCert kept the cert with the old alt names" >&2; exit 1; }
+      [[ $(${pkgs.openssl}/bin/openssl x509 -in lnd-cert -noout -pubkey) == "$keyPub" ]] \
+        || { echo "makeCert made the new cert with another key" >&2; exit 1; }
+      [[ $(< lnd-cert-alt-names) == ',DNS:*.example.com' ]] \
+        || { echo "makeCert left lnd-cert-alt-names at '$(< lnd-cert-alt-names)'" >&2; exit 1; }
     )
 
     # The public address read stops the script when the command fails, also after

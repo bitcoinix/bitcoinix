@@ -279,7 +279,15 @@ in {
       # back up.
       wantedBy = [ "multi-user.target" "bitcoind.service" ];
       requires = [ "bitcoind.service" ];
+      # A switch starts units one at a time. With only `after`, lnd can start
+      # before setup-secrets gets a start job, and read the old cert. Like
+      # bitcoind, want the secrets target, so that lnd's start pulls in
+      # setup-secrets and waits for it.
+      wants = [ "nix-bitcoin-secrets.target" ];
       after = [ "bitcoind.service" "nix-bitcoin-secrets.target" ];
+      # lnd reads its cert only at start. setup-secrets makes a new cert when
+      # the alt names change, so restart lnd then.
+      restartTriggers = [ (nbLib.mkCertExtraAltNames cfg.certificate) ];
       # Go 1.24 and later open every listener as Multipath TCP when the kernel
       # supports it, so lnd's P2P, RPC and REST ports become MPTCP sockets
       # without lnd asking for it. MPTCP adds kernel attack surface on the
