@@ -252,6 +252,10 @@ let
 
   mint = config.services.cdk-mintd;
   mintBackupDir = "/var/lib/cdk-mintd-backup";
+  # A switch restarts a changed setup-secrets after its daemon-reload (up to 3 min), the
+  # user units and the reloads, but before slow units finish starting. 300 s leaves
+  # margin for that and the activation, and the snapshot keeps most of its start timeout.
+  setupSecretsWaitSec = 300;
   asMint = "setpriv --reuid=${escapeShellArg mint.user} --regid=${escapeShellArg mint.group} --init-groups --";
   mintBackupManifest = pkgs.writeText "cdk-mintd-backup-manifest.json" (builtins.toJSON {
     format = 1;
@@ -369,6 +373,25 @@ in {
           umask 077
           # A failed run must not leave yesterday's copy looking current.
           rm -rf -- "$STATE_DIRECTORY/current" "$STATE_DIRECTORY/.next"
+          ${optionalString config.nix-bitcoin.setupSecrets ''
+            # krops stops setup-secrets in a deploy, see ./deployment/krops.nix. Before the
+            # switch reloads systemd, a start of it runs the old script, which fails on a
+            # removed secret and leaves the secrets dir closed. So wait until the switch
+            # has run the new one. One deadline bounds both waits for an inactive or failed
+            # one, then go on as before. A job holds the dir closed, so wait for it in any case.
+            deadline=$((SECONDS + ${toString setupSecretsWaitSec}))
+            waitForSetupSecrets() {
+              local state
+              # Read the state first, so that a job starting in between shows in list-jobs
+              while state=$(systemctl is-active setup-secrets.service)
+                    [[ -n $(systemctl list-jobs --no-legend setup-secrets.service) ]] ||
+                    { [[ $state != active ]] && ((SECONDS < deadline)); }; do
+                sleep 0.1
+              done
+            }
+            # Before the mint's restart below can start the old script
+            waitForSetupSecrets
+          ''}
           # Recheck until all mint processes, including ExecStopPost, are gone.
           # A try-restart may become a no-op if the mint starts shutting down
           # between the state check and the transaction. Retry after transitions
@@ -397,10 +420,12 @@ in {
             esac
             sleep 0.1
           done
-          # The mint's restart can start setup-secrets, which krops stops in a deploy (see
-          # ./deployment/krops.nix). It holds the secrets dir closed while it runs, so wait
-          # for its job. `systemctl start` would also start it while the mint is stopped.
-          while [[ -n $(systemctl list-jobs --no-legend setup-secrets.service) ]]; do sleep 0.1; done
+          ${optionalString config.nix-bitcoin.setupSecrets ''
+            # krops can stop setup-secrets after the wait above, and then the mint's restart
+            # starts it. Wait while it holds the secrets dir closed and, if it ran the old
+            # script and failed, for the switch's new run.
+            waitForSetupSecrets
+          ''}
 
           mkdir "$STATE_DIRECTORY/.next"
           # The mint can write its data dir, so root must not traverse it.
