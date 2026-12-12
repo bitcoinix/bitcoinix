@@ -102,6 +102,7 @@ jobs:
           - unbeholden-lnurl-cln-netns
           - unbeholden-lnurl-webhooks-lnd
           - unbeholden-lnurl-webhooks-cln
+          - unbeholden-lnurl-key-switch
           - i2p
           - i2pLocal
           - btcpayserverClightning

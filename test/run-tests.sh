@@ -320,6 +320,7 @@ buildable=(
     torEnforceResolvers
     lnconnectNoOperatorRole
     lndconnect-onion-switch
+    unbeholden-lnurl-key-switch
     i2p
     i2pLocal
     btcpayserverClightning
