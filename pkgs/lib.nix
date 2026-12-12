@@ -105,11 +105,35 @@ let
     then self.allowLocalIPAddresses
     else self.allowAllIPAddresses;
 
+  # Whether the Tor client is enabled, so Tor listens on its SOCKS ports
+  torClientEnabled = config.services.tor.enable && config.services.tor.client.enable;
+  # Returns `value`, a client setting derived from Tor's SOCKS port, only while
+  # Tor listens there. Without the Tor client, the proxy can't work.
+  requireTorClient = value:
+    if !self.torClientEnabled then throw ''
+      A service is configured to use Tor's SOCKS port (`services.tor.client.socksListenAddress`),
+      but the Tor client is disabled, so Tor doesn't listen on it. Enable it with
+      `services.tor = { enable = true; client.enable = true; };` (the `enable-tor` and
+      `secure-node` presets do this), or set `tor.proxy = false;` for the service. To use a
+      Tor SOCKS proxy outside `services.tor`, set the service's proxy option explicitly, such as
+      `services.bitcoind.proxy`, `services.clightning.proxy`, `services.lnd.tor-socks` or
+      `services.unbeholden-lnurl.settings.outbound_proxy`. See docs/upgrading/0.2.2.md.''
+    else if !any (self.torSocksAccepts self.torClient) config.services.tor.settings.SOCKSPort then throw ''
+      A service is configured to use Tor's SOCKS port `services.tor.client.socksListenAddress`
+      (${self.bindAddressWithPort self.torClient.addr self.torClient.port}), but no entry of
+      `services.tor.settings.SOCKSPort` listens there, so Tor doesn't accept connections on it.
+      Add that address to `SOCKSPort` or set `services.tor.client.socksListenAddress` to one of its entries.''
+    else value;
+
   tor = {
     proxy = mkOption {
       type = types.bool;
       default = false;
-      description = "Whether to proxy outgoing connections with Tor.";
+      description = ''
+        Whether to proxy outgoing connections with Tor. This needs the Tor client
+        (`services.tor.enable` and `services.tor.client.enable`), which the
+        `enable-tor` and `secure-node` presets enable.
+      '';
     };
     enforce = mkOption {
       type = types.bool;
@@ -194,16 +218,47 @@ let
 
   # NixOS renders the SOCKSPort address verbatim, so IPv6 needs brackets on
   # input. A port on its own tells Tor to listen on IPv4 loopback.
-  torClient = let
-    listen = config.services.tor.client.socksListenAddress;
+  # Returns the bare bind address and port of a SOCKSPort entry, or null for
+  # entries that aren't a fixed TCP port with a numeric address.
+  torSocksListener = listen: let
     addr = if (listen.addr or null) == null then "127.0.0.1" else listen.addr;
     port = if isInt listen then listen else listen.port or null;
     bareAddr = removePrefix "[" (removeSuffix "]" addr);
   in if (listen.unix or null) == null
     && (self.isIPv4 addr || (isString addr && hasPrefix "[" addr && hasSuffix "]" addr && self.isIPv6 bareAddr))
     && self.types.nonZeroPort.check port
-  then { addr = self.address bareAddr; inherit port; }
+  then { addr = bareAddr; inherit port; }
+  else null;
+  # Whether the SOCKSPort entry `listen` accepts connections to `endpoint`
+  # (`{ addr; port; }` with a bare numeric address): on the same port, at the
+  # same address or at the wildcard address of its family. Tor sets IPV6_V6ONLY
+  # on IPv6 listeners, so `[::]` doesn't accept IPv4.
+  torSocksAccepts = endpoint: listen: let
+    listener = self.torSocksListener listen;
+    listenerBits = self.ipAddressBits listener.addr;
+    endpointBits = self.ipAddressBits endpoint.addr;
+  in listener != null && listener.port == endpoint.port
+    && (listenerBits == endpointBits
+      || (stringLength listenerBits == stringLength endpointBits && builtins.match "0+" listenerBits != null));
+  torClient = let
+    listener = self.torSocksListener config.services.tor.client.socksListenAddress;
+  in if listener != null then listener // { addr = self.address listener.addr; }
   else throw "Set services.tor.client.socksListenAddress to a fixed TCP port and a numeric address, with brackets around IPv6 (for example [::1]).";
+
+  # torify wrapper for the SOCKS proxy `proxy` (`ip:port`).
+  # Related issue: https://github.com/NixOS/nixpkgs/issues/94236
+  # torsocks reuses the application's socket when connecting to Tor, so
+  # an IPv4 socket cannot connect to an IPv6 SOCKS listener. This also
+  # affects its DNS requests, even with TORSOCKS_ENABLE_IPV6=1.
+  mkTorify = proxy: let
+    parts = builtins.match "([0-9.]+):([0-9]+)" proxy;
+  in if parts == null || !self.isIPv4 (head parts) then
+    throw "The torify wrapper (used by CLBOSS with Tor) requires an IPv4 SOCKS proxy, not ${proxy}: set services.clightning.proxy to an IPv4 address and port such as 127.0.0.1:9050, or, if it isn't set, services.tor.client.socksListenAddress.addr to an IPv4 address. Native SOCKS clients can still use IPv6. See docs/upgrading/0.2.2.md."
+  else pkgs.writers.writeBashBin "torify" ''
+    exec ${pkgs.tor}/bin/torify \
+      --address ${head parts} --port ${last parts} \
+      "$@"
+  '';
 
   # Predicates and option types for network addresses, ranges, hosts and ports.
   inherit (addressTypes) mkAddressType ipAddressBits isIPv4 isIPv6 isIPAddress;

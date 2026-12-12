@@ -775,7 +775,11 @@ let
       imports = [ scenarios.regtestBase ];
       nix-bitcoin.nodeinfo.enable = true;
       services.orchard.enable = true;
-      services.orchard.tor = { proxy = true; enforce = true; };
+      # The test SOCKS server replaces Tor at Tor's SOCKS address. `tor.proxy`
+      # would require the Tor client, so point Orchard at the server directly.
+      services.orchard.tor = { proxy = false; enforce = true; };
+      systemd.services.orchard.environment.TOR_PROXY_SERVER =
+        "socks5h://${with config.nix-bitcoin.lib.torClient; config.nix-bitcoin.lib.bindAddressWithPort addr port}";
       services.cdk-mintd.address = mkDefault "127.0.0.2";
       services.tor.client.socksListenAddress = mkDefault { addr = "[::1]"; port = 9050; };
       test.features.orchardProxy = true;

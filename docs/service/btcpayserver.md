@@ -12,6 +12,10 @@ ssh -L 23000:127.0.0.1:23000 operator@bitcoin-node
 With `netns-isolation`, BTCPay Server listens in its own network namespace. Use the address
 from `nodeinfo | jq -r .btcpayserver.local_address` instead, e.g. `169.254.1.24:23000`.
 
+BTCPay Server reaches onion addresses, such as onion Lightning Addresses for payouts, only
+through the Tor client (`services.tor = { enable = true; client.enable = true; };`), which
+the `secure-node.nix` and `enable-tor.nix` presets enable.
+
 A local user who takes BTCPay Server's port could show you a fake login page and collect
 the admin password. So without `netns-isolation`, BTCPay Server listens on a unix socket,
 and systemd holds `services.btcpayserver.address` and `port` with a socket unit,
