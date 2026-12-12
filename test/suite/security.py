@@ -854,18 +854,19 @@ def test_onion_addresses():
     # valid onion addresses.
     data = test_data["onion-addresses"]
     data_dir = data["dataDir"]
+    hostnames = data["hostnames"]
     # On the unfixed service, the first user's dir is created right before
     # the service waits for this user's first hostname file
     user = next(user for user in sorted(data["access"]) if data["access"][user])
     service = data["access"][user][0]
     dest = f"{data_dir}/{user}/{service}"
-    hostname = f"/var/lib/tor/onion/{service}/hostname"
+    hostname = hostnames[service]
     hostname_orig = f"{hostname}.test-orig"
     unit = "onion-addresses"
     fake_address = "a" * 56 + ".onion"
 
     machine.wait_for_unit(unit)
-    address = succeed(f"cat {hostname}")
+    address = succeed(f"cat {shlex.quote(hostname)}")
 
     def assert_addresses_copied():
         assert_file_metadata(dest, owner=user, mode="600", file_type="regular file")
@@ -873,7 +874,7 @@ def test_onion_addresses():
         for srv, srv_user in data["serviceUsers"].items():
             path = f"{data_dir}/services/{srv}"
             assert_file_metadata(path, owner=srv_user, mode="400", file_type="regular file")
-            assert_full_match(f"cat {path}", re.escape(succeed(f"cat /var/lib/tor/onion/{srv}/hostname")))
+            assert_full_match(f"cat {path}", re.escape(succeed(f"cat {shlex.quote(hostnames[srv])}")))
 
     def wait_until_finished():
         machine.wait_until_succeeds(f"test $(systemctl show -p ActiveState --value {unit}) != activating")
@@ -891,7 +892,7 @@ def test_onion_addresses():
         # Hide the hostname file so that the service waits for it.
         # Meanwhile, place a symlink at the destination path as the target user.
         succeed(
-            f"mv -T {hostname} {hostname_orig}",
+            f"mv -T {shlex.quote(hostname)} {shlex.quote(hostname_orig)}",
             f"systemctl restart --no-block {unit}",
         )
         machine.wait_until_succeeds(
@@ -899,7 +900,7 @@ def test_onion_addresses():
             " | xargs -I{} cat /proc/{}/comm | grep -qx sleep"
         )
         succeed(f"runuser -u {user} -- ln -sfn {target} {dest}")
-        succeed(f"mv -T {hostname_orig} {hostname}")
+        succeed(f"mv -T {shlex.quote(hostname_orig)} {shlex.quote(hostname)}")
         wait_until_finished()
         succeed(f"systemctl is-active {unit}")
         assert_canary_untouched()
@@ -911,10 +912,10 @@ def test_onion_addresses():
     plant_symlink_while_running(canary_dir)
 
     def assert_rejected(*replace_hostname):
-        succeed(f"mv -T {hostname} {hostname_orig}", *replace_hostname)
+        succeed(f"mv -T {shlex.quote(hostname)} {shlex.quote(hostname_orig)}", *replace_hostname)
         # A blocked unit must not count as a rejection
         status, _ = machine.execute(f"timeout 60 systemctl restart {unit}")
-        succeed(f"rm -f {hostname}", f"mv -T {hostname_orig} {hostname}")
+        succeed(f"rm -f {shlex.quote(hostname)}", f"mv -T {shlex.quote(hostname_orig)} {shlex.quote(hostname)}")
         if status == 124:
             raise Exception("onion-addresses blocked on the hostname file")
         if status == 0:
@@ -928,7 +929,7 @@ def test_onion_addresses():
                 return
 
             assert_file_metadata(path, owner=owner, mode=str(mode), file_type="regular file")
-            expected = succeed(f"cat /var/lib/tor/onion/{srv}/hostname")
+            expected = succeed(f"cat {shlex.quote(hostnames[srv])}")
             assert_full_match(f"cat {path}", re.escape(expected))
 
         for owner, services in data["access"].items():
@@ -940,15 +941,15 @@ def test_onion_addresses():
 
     # Extra lines would be spliced into config files like bitcoin.conf
     assert_rejected(
-        f"install -o tor -g tor -m 600 <(cat {hostname_orig}; echo rpcallowip=0.0.0.0/0) {hostname}"
+        f"install -o tor -g tor -m 600 <(cat {shlex.quote(hostname_orig)}; echo rpcallowip=0.0.0.0/0) {shlex.quote(hostname)}"
     )
     # Hostname file is a symlink to a root-only file.
     # It must not be read by root.
     onion_canary = "/run/onion-addresses-test-canary.onion"
     succeed(f"install -m 600 <(echo {fake_address}) {onion_canary}")
-    assert_rejected(f"ln -s {onion_canary} {hostname}")
+    assert_rejected(f"ln -s {onion_canary} {shlex.quote(hostname)}")
     # Hostname file is a FIFO. Reading it must time out instead of blocking the unit.
-    assert_rejected(f"runuser -u tor -- mkfifo {hostname}")
+    assert_rejected(f"runuser -u tor -- mkfifo {shlex.quote(hostname)}")
 
     succeed(f"rm -r {canary} {canary_dir} {onion_canary}", f"systemctl restart {unit}")
     machine.succeed(f"systemctl reset-failed {unit}")

@@ -345,6 +345,12 @@ let
         serviceUsers = genAttrs onionAddresses.services (service:
           config.systemd.services.${service}.serviceConfig.User
         );
+        # Like the publisher, a name without an onion service keeps Tor's default dir
+        hostnames = genAttrs
+          (unique (concatLists (attrValues onionAddresses.access) ++ onionAddresses.services))
+          (service: let
+            dir = config.services.tor.relay.onionServices.${service}.path or "/var/lib/tor/onion/${service}";
+          in "${dir}/hostname");
       };
 
       tests.lndconnect-onion-lnd = with cfg.lnd.lndconnect; enable && onion;
