@@ -48,8 +48,11 @@ to guess or protect it with a token. The module generates persistent verificatio
 voucher and Nostr keys through Bitcoinix secrets. Setting `settings.withdraw_secret`
 instead skips the voucher key but puts the secret in the world-readable store.
 A `verify_key_file`, `withdraw_secret_file` or `nostr.private_key_file` with another
-path also skips that key. Then you provide the file, as a runtime path that the
-`unbeholden-lnurl` service can read, and you back it up. Keep it out of
+path also skips that key. The module resolves `.` and `..` in these paths, but it
+follows no symlink except `/var/run`. So a symlink to the default file counts as another
+path, and the secrets setup makes the default file readable only by root. Then you
+provide the file, as a runtime path that the `unbeholden-lnurl` service can read, and you
+back it up. Keep it out of
 `nix-bitcoin.secretsDir`, where the secrets setup makes every file that Bitcoinix
 doesn't manage readable only by root, and out of dirs that the service's sandbox hides,
 like `/home`, `/run/user` and `/tmp`.

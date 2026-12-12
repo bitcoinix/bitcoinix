@@ -184,7 +184,13 @@ let
   # A path value, or a string with store context, copies the secret to the store,
   # and a string in the store points at such a copy
   isRuntimePath = value: isString value && !hasContext value
-    && !hasPrefix "${builtins.storeDir}/" value;
+    && !hasPrefix "${builtins.storeDir}/" (normalize value);
+  # The path that the service opens. The service starts a relative path at its
+  # working dir, and the kernel resolves it as `resolvePath` in ../pkgs/lib.nix
+  # describes.
+  normalize = file: let
+    absolute = if hasPrefix "/" file then file else "${toString cfg.dataDir}/${file}";
+  in if isString file && !hasContext file then nbLib.resolvePath absolute else file;
   # The key files by setting, with the secret that the module generates for each
   keyFiles = {
     verify_key_file = { secret = "unbeholden-lnurl-verify"; file = cfg.settings.verify_key_file; };
@@ -211,8 +217,8 @@ let
   # Declare a key as a secret only while its setting points at the default
   # file. With another file, nothing reads the secret, and without secret
   # generation, setup-secrets would fail on the missing default file.
-  generatedSecrets = mapAttrsToList (_: key: key.secret)
-    (filterAttrs (_: key: key.file == "${secretsDir}/${key.secret}") keyFiles);
+  generatedSecrets = mapAttrsToList (_: key: key.secret) (filterAttrs (_: key:
+    normalize key.file == normalize "${secretsDir}/${key.secret}") keyFiles);
 
   netnsIsolation = config.nix-bitcoin.netns-isolation;
   onion = config.nix-bitcoin.onionServices.unbeholden-lnurl.enable;
@@ -252,6 +258,8 @@ let
   runeFile = "${cfg.dataDir}/cln-rune";
   runuser = "${pkgs.util-linux}/bin/runuser";
   listVouchers = pkgs.writers.writeBashBin "unbeholden-lnurl-vouchers" ''
+    # A relative key file starts at the data dir, as for the service
+    cd ${escapeShellArg cfg.dataDir} || exit
     exec ${runuser} -u ${cfg.user} -- \
       ${getExe cfg.package} -config ${configFile} -list-vouchers
   '';

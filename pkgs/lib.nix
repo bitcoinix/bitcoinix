@@ -213,6 +213,15 @@ let
 
   optionalAttr = cond: name: if cond then name else null;
 
+  # The path that the kernel opens for the absolute `path`. The kernel drops
+  # empty parts and `.`, applies `..`, and follows the /var/run -> /run link
+  # that NixOS always has where the walk reaches it. Other links stay as they are.
+  resolvePath = path: "/" + concatStringsSep "/" (foldl' (dirs: part:
+    if part == "" || part == "." then dirs
+    else if part == ".." then (if dirs == [] then [] else init dirs)
+    else let next = dirs ++ [ part ]; in if next == [ "var" "run" ] then [ "run" ] else next
+  ) [] (splitString "/" path));
+
   mkCertExtraAltNames = cert:
     builtins.concatStringsSep "," (
       (map (domain: "DNS:${domain}") cert.extraDomains) ++
