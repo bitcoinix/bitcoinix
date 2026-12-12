@@ -181,15 +181,30 @@ let
   webhooks = attrValues cfg.settings.notifications.webhooks;
   subscribing = ntfy || nostr
     || any (hook: elem "payment.received" (hook.events or [])) webhooks;
-  # A path value, or a string with store context, copies the secret to the store
-  isRuntimePath = value: isString value && !hasContext value;
+  # A path value, or a string with store context, copies the secret to the store,
+  # and a string in the store points at such a copy
+  isRuntimePath = value: isString value && !hasContext value
+    && !hasPrefix "${builtins.storeDir}/" (normalize value);
+  # The path that the service opens. The service starts a relative path at its
+  # working dir. A path value drops repeated slashes and `.` and resolves `..`,
+  # and `toString` of a path value doesn't copy it to the store.
+  normalize = file: let
+    absolute = if hasPrefix "/" file then file else "${toString cfg.dataDir}/${file}";
+  in if isString file && !hasContext file then toString (/. + absolute) else file;
+  # The key files by setting, with the secret that the module generates for each
+  keyFiles = {
+    verify_key_file = { secret = "unbeholden-lnurl-verify"; file = cfg.settings.verify_key_file; };
+    withdraw_secret_file = { secret = "unbeholden-lnurl-withdraw"; file = cfg.settings.withdraw_secret_file; };
+    "nostr.private_key_file" = { secret = "unbeholden-lnurl-nostr"; file = cfg.settings.nostr.private_key_file or null; };
+  };
   storedSecrets =
     mapAttrsToList (name: _: "payments.clients.${name}.token_file")
       (filterAttrs (_: client: client ? token || !isRuntimePath (client.token_file or null))
         cfg.settings.payments.clients)
     ++ mapAttrsToList (name: _: "notifications.webhooks.${name}.secret_file")
       (filterAttrs (_: hook: hook ? secret || !isRuntimePath (hook.secret_file or null))
-        cfg.settings.notifications.webhooks);
+        cfg.settings.notifications.webhooks)
+    ++ attrNames (filterAttrs (_: key: key.file != null && !isRuntimePath key.file) keyFiles);
   voucherIds = concatMap (voucher:
     if voucher.id or "" != "" then [ voucher.id ]
     else if voucher.prefix or "" != "" then
@@ -199,7 +214,11 @@ let
     else []) cfg.settings.withdraw;
   duplicateVoucherIds = attrNames (filterAttrs (_: n: n > 1)
     (zipAttrsWith (_: length) (map (id: { ${id} = id; }) voucherIds)));
-  generateWithdrawSecret = cfg.settings.withdraw_secret_file != null;
+  # Declare a key as a secret only while its setting points at the default
+  # file. With another file, nothing reads the secret, and without secret
+  # generation, setup-secrets would fail on the missing default file.
+  generatedSecrets = mapAttrsToList (_: key: key.secret) (filterAttrs (_: key:
+    normalize key.file == normalize "${secretsDir}/${key.secret}") keyFiles);
 
   netnsIsolation = config.nix-bitcoin.netns-isolation;
   onion = config.nix-bitcoin.onionServices.unbeholden-lnurl.enable;
@@ -239,6 +258,8 @@ let
   runeFile = "${cfg.dataDir}/cln-rune";
   runuser = "${pkgs.util-linux}/bin/runuser";
   listVouchers = pkgs.writers.writeBashBin "unbeholden-lnurl-vouchers" ''
+    # A relative key file starts at the data dir, as for the service
+    cd ${escapeShellArg cfg.dataDir} || exit
     exec ${runuser} -u ${cfg.user} -- \
       ${getExe cfg.package} -config ${configFile} -list-vouchers
   '';
@@ -368,7 +389,9 @@ in {
       message = ''
         services.unbeholden-lnurl: set ${concatStringsSep ", " storedSecrets} to the path
         of a runtime file, as a string, instead of `token`, `secret` or a Nix path.
-        These would put the secret in the world-readable Nix store.
+        These put the secret in the world-readable Nix store, where every local user
+        can read it. Unless you trust them all, make a new secret.
+        Otherwise put the same secret in that file.
       '';
     } {
       assertion = torTrustedProxies == [];
@@ -457,19 +480,13 @@ in {
     };
     users.groups.${cfg.group} = {};
 
-    nix-bitcoin.secrets = {
-      unbeholden-lnurl-verify.user = cfg.user;
-      unbeholden-lnurl-withdraw = mkIf generateWithdrawSecret { inherit (cfg) user; };
-      unbeholden-lnurl-nostr = mkIf nostr { inherit (cfg) user; };
-    };
+    nix-bitcoin.secrets = genAttrs generatedSecrets (_: { inherit (cfg) user; });
     nix-bitcoin.generateSecretsCmds.unbeholden-lnurl = concatMapStrings (name: ''
       if isAbsent ${name}; then
         writeSecret ${name} ${pkgs.openssl}/bin/openssl rand -hex 32
       else
         checkKey ${name} "LNURL identities and voucher URLs"
       fi
-    '') ([ "unbeholden-lnurl-verify" ]
-      ++ optional generateWithdrawSecret "unbeholden-lnurl-withdraw"
-      ++ optional nostr "unbeholden-lnurl-nostr");
+    '') generatedSecrets;
   }) ];
 }
