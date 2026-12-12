@@ -449,6 +449,8 @@ in {
       # `requires` stops this with the backend, but doesn't start it again when
       # the backend comes back. The backend starts it, see below.
       requires = [ "${cfg.backend}.service" ];
+      # So that a switch runs setup-secrets before this (not `requires`, see ./bitcoind.nix)
+      wants = [ "nix-bitcoin-secrets.target" ];
       after = [ "${cfg.backend}.service" "nix-bitcoin-secrets.target" ];
       # A public Go listener, like lnd's ports. See ./lnd.nix
       environment.GODEBUG = "multipathtcp=0";

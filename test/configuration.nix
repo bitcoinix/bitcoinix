@@ -775,12 +775,15 @@ let
       expr = {
         user = unit.serviceConfig.User;
         startsWithBackend = builtins.elem "${backend}.service" unit.after;
+        # A switch that changes the keys runs setup-secrets first
+        startsAfterSecrets = map (builtins.elem "nix-bitcoin-secrets.target") [ unit.wants unit.after ];
         privateTmp = unit.serviceConfig.PrivateTmp;
         noNewPrivileges = unit.serviceConfig.NoNewPrivileges;
       };
       expected = {
         user = "unbeholden-lnurl";
         startsWithBackend = true;
+        startsAfterSecrets = [ true true ];
         privateTmp = true;
         noNewPrivileges = true;
       };
