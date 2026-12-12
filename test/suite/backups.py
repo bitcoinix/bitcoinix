@@ -108,6 +108,8 @@ def test_backups():
         ("btcpayserver", "var/backup/postgresql/nbxplorer.sql.gz"),
         # Holds RTL's 2FA secret
         ("rtl", "var/lib/rtl/RTL-Config.json"),
+        # The test wallet has no mnemonic, see the barkd test
+        ("barkd", "var/lib/barkd/auth_token"),
     ]
     actual_files = backup_files()
 
@@ -149,3 +151,42 @@ def test_backups():
         succeed("systemctl start duplicity")
         actual_files = backup_files()
         assert_file_exists("var/backup/postgresql/btcpaydb.sql.gz")
+
+    if "barkd" in enabled_tests:
+        check_barkd_backup(backup_files)
+
+
+def check_barkd_backup(backup_files):
+    """barkd writes its SQLite database while the backup runs. The backup has a
+    consistent copy instead, and never the live database or its journal."""
+    data_dir = test_data["barkd"]["dataDir"]
+    db = f"{data_dir}/db.sqlite"
+    copy = "/var/lib/barkd-backup/db.sqlite"
+    as_barkd = f"runuser -u {test_data['barkd']['user']} --"
+    # The test VMs have no Ark server, so barkd has no wallet. Stand in for its database.
+    succeed(f"""{as_barkd} sqlite3 {db} "CREATE TABLE t(x)" "INSERT INTO t VALUES ('barkd-backup-test')" """)
+    # A writer that dies inside a transaction leaves a hot journal behind
+    status, _ = machine.execute(
+        f"{as_barkd} sqlite3 {db} 'PRAGMA cache_size=1' 'BEGIN' 'CREATE TABLE big(x)'"
+        " 'WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<5000)"
+        " INSERT INTO big SELECT randomblob(500) FROM c' '.shell kill -9 $PPID'"
+    )
+    assert status != 0
+    succeed(f"test -e {db}-journal")
+
+    succeed("systemctl start duplicity")
+    files = backup_files()
+    for path in [db, f"{db}-journal"]:
+        if path.lstrip("/") in files:
+            raise Exception(f"Backup includes '{path}'.")
+    if copy.lstrip("/") not in files:
+        raise Exception(f"Backup has no copy of the barkd database: {files}")
+    assert_file_metadata(copy, owner=test_data["barkd"]["user"], mode="600")
+    # The copy has only the committed data
+    assert_full_match(f"sqlite3 {copy} 'SELECT name FROM sqlite_master'", "t\n")
+    assert_full_match(f"sqlite3 {copy} 'SELECT x FROM t'", "barkd-backup-test\n")
+
+    # Without a database, the backup has no copy
+    succeed(f"rm -f {db} {db}-journal", "systemctl start duplicity")
+    if copy.lstrip("/") in backup_files():
+        raise Exception("Backup has a barkd database copy although there is no database.")

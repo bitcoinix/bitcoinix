@@ -19,6 +19,9 @@ let
         directory and signing secrets, then restart it if it was running. Only
         the staged copy is archived, never the live mint databases.
 
+        When barkd is enabled, copy its wallet database consistently, without
+        stopping barkd. Only the copy is archived, never the live database.
+
         The backup leaves out the Lightning channel databases, because restoring a
         copy of them can lose all funds in their channels. See
         docs/service/backups.md.
@@ -142,6 +145,19 @@ let
     "- ${mintBackupDir}"
   ];
 
+  # Before extraFiles: never include the live Bark wallet database, which barkd
+  # writes while the backup runs, or a partial copy. The rest of its data dir
+  # (mnemonic, config) is part of `nodeDataPaths`.
+  barkdLines = let
+    db = "${escapeGlob (dataPath barkd.dataDir)}/db.sqlite";
+  in optionals barkd.enable [
+    "- ${db}"
+    # Its rollback journal
+    "- ${db}-*"
+    "${barkdBackupDir}/db.sqlite"
+    "- ${barkdBackupDir}"
+  ];
+
   # duplicity reads each line as a glob and rejects `//`, so normalise the paths and
   # escape their glob chars. `toString` keeps a path literal out of the store.
   dataPath = path: normalisePath (toString path);
@@ -153,6 +169,8 @@ let
     ++ [ config.services.nbxplorer.dataDir config.services.btcpayserver.dataDir ]
     # Holds RTL's 2FA secret in `RTL-Config.json`
     ++ optional config.services.rtl.enable config.services.rtl.dataDir
+    # Holds the Bark wallet's mnemonic. `barkdLines` handle its database.
+    ++ optional barkd.enable barkd.dataDir
     ++ optional config.nix-bitcoin.generateSecrets config.nix-bitcoin.secretsDir
     ++ [ "/var/lib/tor" "/var/lib/nixos" ]
     ++ postgresqlBackupPaths);
@@ -160,7 +178,7 @@ let
 
   # Data that a narrower `services.duplicity.root` leaves out of the backup, in full or in part
   outsideBackupRoot = filter (path: !inBackupRoot path)
-    (unique (filter (line: !hasPrefix "- " line) mintLines ++ nodeDataPaths));
+    (unique (filter (line: !hasPrefix "- " line) (mintLines ++ barkdLines) ++ nodeDataPaths));
 
   # Potential backup file paths are matched against filelist
   # entries from top to bottom.
@@ -170,6 +188,8 @@ let
     ${concatStringsSep "\n" (filter matchesBackupRoot (map (path: "- ${path}") channelDatabases))}
 
     ${concatStringsSep "\n" (filter matchesBackupRoot mintLines)}
+
+    ${concatStringsSep "\n" (filter matchesBackupRoot barkdLines)}
 
     ${builtins.concatStringsSep "\n" cfg.extraFiles}
 
@@ -258,14 +278,22 @@ let
     inherit (mint) dataDir seedFile;
     mnemonicFile = if mint.onchain.enable then mint.onchain.mnemonicFile else null;
   });
-  # These two directories must not overlap: staging removes old snapshots.
-  overlapsMintStaging = path: let
+  # Data and staging directories must not overlap: staging removes old snapshots.
+  overlapsStaging = stagingDir: path: let
     p = normalisePath path;
-  in p == "/" || p == mintBackupDir || hasPrefix "${mintBackupDir}/" p || hasPrefix "${p}/" mintBackupDir;
+  in p == "/" || p == stagingDir || hasPrefix "${stagingDir}/" p || hasPrefix "${p}/" stagingDir;
+  overlapsMintStaging = overlapsStaging mintBackupDir;
+
+  # barkd writes its SQLite database while the backup runs, so a copy of the file
+  # can be torn. Before each backup, the `barkd-backup` unit writes a consistent
+  # copy to this dir.
+  barkd = config.services.barkd;
+  barkdBackupDir = "/var/lib/barkd-backup";
 
   dumpServices = postgresqlBackupServices
     ++ optional (backupWallets && localBitcoind) "bitcoind-wallet-backup.service"
-    ++ optional mint.enable "cdk-mintd-backup.service";
+    ++ optional mint.enable "cdk-mintd-backup.service"
+    ++ optional barkd.enable "barkd-backup.service";
 in {
   inherit options;
 
@@ -282,6 +310,9 @@ in {
         assertion = !any overlapsMintStaging ([ mint.dataDir mint.seedFile ]
           ++ optional mint.onchain.enable mint.onchain.mnemonicFile);
         message = "cdk-mintd data and secrets must not overlap ${mintBackupDir}, which is reserved for backup staging.";
+      } ++ optional barkd.enable {
+        assertion = !overlapsStaging barkdBackupDir barkd.dataDir;
+        message = "services.barkd.dataDir must not overlap ${barkdBackupDir}, which is reserved for backup staging.";
       };
 
       warnings = optional (outsideBackupRoot != [])
@@ -309,6 +340,10 @@ in {
             # start at all (masked, start-limited or failing unit setup).
             rm -rf -- ${mintBackupDir}/current
           ''}
+          ${optionalString barkd.enable ''
+            # Like the mint snapshot, a backup must not take an old copy for current
+            rm -f -- ${barkdBackupDir}/db.sqlite
+          ''}
           for unit in ${toString dumpServices}; do
             if ! ${config.systemd.package}/bin/systemctl start "$unit"; then
               echo "$unit" >> "$RUNTIME_DIRECTORY/failed-dumps"
@@ -326,14 +361,46 @@ in {
           # Run postStart after the backup has finished
           Type = "oneshot";
           RuntimeDirectory = "duplicity";
-          # Invalidate old mint snapshots inside duplicity's read-only sandbox.
-          # The staging directory may not exist before the first backup.
-          ReadWritePaths = optional mint.enable "-${mintBackupDir}";
+          # Invalidate old mint and barkd snapshots inside duplicity's read-only
+          # sandbox. The staging directories may not exist before the first backup.
+          ReadWritePaths = optional mint.enable "-${mintBackupDir}"
+            ++ optional barkd.enable "-${barkdBackupDir}";
         };
       };
 
       systemd.tmpfiles.rules = optional backupWallets
         "d '${walletBackupDir}' 0700 ${bitcoind.user} ${bitcoind.group} - -";
+
+      systemd.services.barkd-backup = mkIf barkd.enable {
+        description = "Copy the Bark wallet database for the backup";
+        path = [ pkgs.sqlite ];
+        script = ''
+          db=${escapeShellArg "${dataPath barkd.dataDir}/db.sqlite"}
+          copy=$STATE_DIRECTORY/db.sqlite
+          rm -f -- "$copy" "$copy.tmp"
+          # Without a wallet there is nothing to copy, and sqlite3 would create the file
+          if [[ ! -e $db ]]; then
+            exit 0
+          fi
+          # `VACUUM INTO` writes a consistent copy in one read transaction, which
+          # waits for a running write of barkd
+          sqlite3 -bail "$db" '.timeout 60000' "VACUUM INTO '$copy.tmp'"
+          mv -T "$copy.tmp" "$copy"
+        '';
+        serviceConfig = nbLib.defaultHardening // {
+          Type = "oneshot";
+          User = barkd.user;
+          Group = barkd.group;
+          StateDirectory = "barkd-backup";
+          StateDirectoryMode = "0700";
+          UMask = "0077";
+          # sqlite3 rolls back a transaction that an interrupted barkd left in the
+          # database, like barkd itself does on its next start
+          ReadWritePaths = [ barkd.dataDir ];
+          PrivateNetwork = true;
+          RestrictAddressFamilies = "AF_UNIX";
+        };
+      };
 
       systemd.services.bitcoind-wallet-backup = mkIf backupWallets {
         description = "Copy the loaded bitcoind wallets for the backup";

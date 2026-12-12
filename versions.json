@@ -1,4 +1,8 @@
 {
+  "bark-wallet": {
+    "channel": "unstable",
+    "version": "0.8.1"
+  },
   "bitcoind": {
     "channel": "unstable",
     "version": "32.1"

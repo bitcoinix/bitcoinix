@@ -137,6 +137,7 @@ def test_rpc_whitelist():
         "getblockfrompeer": f"getblockfrompeer {'0' * 64} 0",
         "setban": "setban 192.0.2.1 remove",
         "generatetoaddress": "generatetoaddress 1 invalid",
+        "submitpackage": "submitpackage '[]'",
     }
 
     def is_forbidden(user, method):
@@ -164,7 +165,7 @@ def test_rpc_whitelist():
     ]
     # Each of these reaches only the user of the service that needs it, never `public`,
     # which electrs, fulcrum and lnd share
-    granted = ["getblockfrompeer", "gettxoutsetinfo"]
+    granted = ["getblockfrompeer", "gettxoutsetinfo", "submitpackage"]
 
     def assert_grants(user, grants):
         denied = unused + [method for method in granted if method not in grants]
@@ -177,6 +178,8 @@ def test_rpc_whitelist():
         assert_grants("mempool", ["gettxoutsetinfo"])
     if data["btcpayserver"]:
         assert_grants("btcpayserver", ["getblockfrompeer"])
+    if data["barkd"]:
+        assert_grants("barkd", ["submitpackage"])
 
 
 @test("lnd-macaroons")

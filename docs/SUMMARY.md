@@ -33,6 +33,7 @@
   - [Unbeholden Wallet](service/unbeholden-wallet.md)
   - [Cashu mint](service/cdk-mint.md)
   - [Orchard](service/orchard.md)
+  - [Bark](service/barkd.md)
   - [ZEUS](service/zeus.md)
   - [Trezor](service/trezor.md)
   - [LND](service/lnd.md)

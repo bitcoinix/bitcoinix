@@ -499,6 +499,10 @@ in {
         id = 33;
         connections = [ config.services.unbeholden-wallet.electrumServer "nginx" ];
       };
+      barkd = {
+        id = 39;
+        connections = optional (config.services.barkd.chainSource == "bitcoind") "bitcoind";
+      };
     };
 
     services.bitcoind = let
@@ -540,6 +544,8 @@ in {
     services.unbeholden-lnurl.address = netns.unbeholden-lnurl.address;
 
     services.unbeholden-wallet.address = netns.unbeholden-wallet.address;
+
+    services.barkd.address = netns.barkd.address;
   }
   ]);
 }

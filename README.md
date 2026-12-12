@@ -137,6 +137,7 @@ NixOS modules ([src](modules/modules.nix))
   * [electrs](https://github.com/romanz/electrs): Electrum server
   * [Fulcrum](https://github.com/cculianu/Fulcrum): Electrum server (see [the module](modules/fulcrum.nix) for a comparison with electrs)
   * [BTCPay Server](https://github.com/btcpayserver/btcpayserver)
+  * [Bark](https://gitlab.com/ark-bitcoin/bark): wallet daemon with a REST API for [Ark](https://docs.second.tech), off-chain payments with a unilateral on-chain exit ([docs](docs/service/barkd.md))
   * [Bitcoin Hardware Wallet Interface (HWI)](https://github.com/bitcoin-core/HWI)
 * Helper
   * [netns-isolation](modules/netns-isolation.nix): isolates applications at the network level via network namespaces

@@ -768,6 +768,43 @@ def test_unbeholden_wallet():
     )
 
 
+@test("barkd")
+def test_barkd():
+    data = test_data["barkd"]
+    user, data_dir = data["user"], data["dataDir"]
+    assert_running("barkd")
+    url = f"http://{ip('barkd')}:{data['port']}"
+    wait_for_open_port(ip("barkd"), data["port"])
+    assert_full_match(f"curl -fsS {url}/ping", "pong")
+    # All other endpoints require the auth token
+    assert_full_match(f"curl -sS -o /dev/null -w '%{{http_code}}' {url}/api/v1/wallet", "401")
+    # Bark requires a data dir that is accessible by its owner only
+    assert_file_metadata(data_dir, owner=user, mode="700")
+    # config.toml can hold the bitcoind RPC password
+    assert_file_metadata(f"{data_dir}/config.toml", owner=user, mode="600")
+    # barkd logs to the journal only
+    machine.fail(f"test -e {data_dir}/debug.log")
+    # Wallet creation gets the proxy from the environment, see modules/barkd.nix
+    env = succeed("systemctl show -p Environment --value barkd")
+    if data["torProxy"] != ("ALL_PROXY=socks5h://" in env):
+        raise Exception(f"Unexpected barkd environment: {env}")
+    # The operator can call the API via barkd-cli
+    assert_full_match("runuser -u operator -- barkd-cli wallet", re.escape('{"fingerprint":null}'))
+
+    if data["chainSource"] == "bitcoind":
+        machine.wait_until_succeeds("bitcoin-cli getindexinfo txindex | jq -e '.txindex.synced'")
+        # Wallet creation passes the checks of the chain source (bitcoind RPC
+        # auth, txindex) and then fails because no Ark server runs in the test VM
+        status, out = machine.execute(
+            "runuser -u operator -- barkd-cli wallet/create"
+            f""" --json '{{"network":"{data["network"]}"}}' 2>&1"""
+        )
+        if status == 0 or "Failed to connect to Ark server" not in out:
+            raise Exception(f"Unexpected wallet creation result: {out}")
+        # The failed creation leaves no wallet files behind
+        machine.fail(f"test -e {data_dir}/mnemonic")
+
+
 @test("nodeinfo")
 def test_nodeinfo():
     status, _ = machine.execute("systemctl is-enabled --quiet onion-addresses 2> /dev/null")
