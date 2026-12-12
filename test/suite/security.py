@@ -913,6 +913,9 @@ def test_onion_addresses():
 
     def assert_rejected(*replace_hostname):
         succeed(f"mv -T {shlex.quote(hostname)} {shlex.quote(hostname_orig)}", *replace_hostname)
+        # Reset the start limit, or a start that systemd refuses would count
+        # as a rejection
+        succeed(f"systemctl reset-failed {unit}")
         # A blocked unit must not count as a rejection
         status, _ = machine.execute(f"timeout 60 systemctl restart {unit}")
         succeed(f"rm -f {shlex.quote(hostname)}", f"mv -T {shlex.quote(hostname_orig)} {shlex.quote(hostname)}")
