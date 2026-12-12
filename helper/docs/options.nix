@@ -28,11 +28,13 @@ let
     inherit (eval) options;
     # Options without a description are listed with their type and default
     warningsAreErrors = false;
-    # Keep only the options declared in this source, not the NixOS options
+    # Keep only the options declared in this source alone, not the NixOS
+    # options, also when a bitcoinix module extends the type of one
     transformOptions = opt: let
-      declarations = lib.filter (lib.hasPrefix "${root}/") (map toString opt.declarations);
+      paths = map toString opt.declarations;
+      declarations = lib.filter (lib.hasPrefix "${root}/") paths;
     in opt // {
-      visible = opt.visible && declarations != [];
+      visible = opt.visible && declarations != [] && declarations == paths;
       declarations = map (path: let
         file = lib.removePrefix "${root}/" path;
       in { name = file; url = sourceUrl + file; }) declarations;

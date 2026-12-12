@@ -337,7 +337,19 @@ in {
       wantedBy = [ "multi-user.target" ];
       requires = [ "mysql.service" ];
       wants = [ "${cfg.electrumServer}.service" "nix-bitcoin-secrets.target" ];
-      after = requires ++ wants;
+      # Connect to the Tor SOCKS port only while systemd holds it. The SOCKS
+      # settings decide, because they can also be set without `tor.proxy`.
+      # Mempool takes 127.0.0.1 and 9050 for a missing `HOST` or `PORT`.
+      bindsTo = let
+        socks = cfg.settings.SOCKS5PROXY or {};
+        enabled = socks.ENABLED or false;
+        host = socks.HOST or "127.0.0.1";
+        port = socks.PORT or 9050;
+        # A value of another type doesn't parse, so it binds too
+        proxy = optionalString (isString host && (isInt port || isString port))
+          "${nbLib.bracketIPv6 host}:${toString port}";
+      in optionals (!elem enabled [ false null 0 "" ]) (nbLib.torSocksUnitsFor proxy);
+      after = requires ++ wants ++ bindsTo;
       preStart = ''
         mkdir -p '${cacheDir}/cache'
         # jq reads the password from the file itself. A sed program would carry

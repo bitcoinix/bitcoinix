@@ -67,6 +67,10 @@
     "channel": "local",
     "version": "3.2.0"
   },
+  "i2pd": {
+    "channel": "unstable",
+    "version": "2.61.0"
+  },
   "krops": {
     "channel": "local",
     "version": "1.31.1"

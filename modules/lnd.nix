@@ -154,6 +154,9 @@ let
 
   cfg = config.services.lnd;
   nbLib = config.nix-bitcoin.lib;
+  # With `tor.active` and no `tor.socks`, lnd uses Tor's default port
+  torSocksUnits = if cfg.tor-socks != null then nbLib.torSocksUnitsFor cfg.tor-socks
+    else optionals cfg.tor.proxy config.nix-bitcoin.torSocksUnits;
   secretsDir = config.nix-bitcoin.secretsDir;
   runAsUser = config.nix-bitcoin.runAsUserCmd;
   lndinit = "${config.nix-bitcoin.pkgs.lndinit}/bin/lndinit";
@@ -284,7 +287,9 @@ in {
       # bitcoind, want the secrets target, so that lnd's start pulls in
       # setup-secrets and waits for it.
       wants = [ "nix-bitcoin-secrets.target" ];
-      after = [ "bitcoind.service" "nix-bitcoin-secrets.target" ];
+      # Connect to the Tor SOCKS port only while systemd holds it
+      bindsTo = torSocksUnits;
+      after = [ "bitcoind.service" "nix-bitcoin-secrets.target" ] ++ torSocksUnits;
       # lnd reads its cert only at start. setup-secrets makes a new cert when
       # the alt names change, so restart lnd then.
       restartTriggers = [ (nbLib.mkCertExtraAltNames cfg.certificate) ];

@@ -75,6 +75,11 @@ let self = {
         })
       ];
     });
+
+    # Adopt the SAM sockets that systemd holds (modules/i2pd-sam-socket.nix)
+    i2pd = pkgs.i2pd.overrideAttrs (old: {
+      patches = (old.patches or []) ++ [ ./i2pd/sam-socket-activation.patch ];
+    });
   };
 
   modulesPkgs = self // self.pinned;
