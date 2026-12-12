@@ -861,37 +861,54 @@ let
         notifications.webhooks.hook = { url = "https://example.com/hook";
           events = [ "payment.received" ]; } // secret;
       };
+      # The service opens a relative path from its data dir, /var/lib/unbeholden-lnurl
+      relativeStored = "../../..${builtins.storeDir}/00000000000000000000000000000000-secret";
     in {
       expr = map rejected [
         (client { token_file = "/run/shop"; })
         (client { token = "0123456789abcdef0123456789abcdef"; })
         (client { token_file = ./configuration.nix; })
         (client { token_file = "${./configuration.nix}"; })
+        (client { token_file = relativeStored; })
+        (client { token_file = "shop-token"; })
         (hook { secret_file = "/run/hook"; })
         (hook { secret = "whsec_" + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="; })
         (hook { secret_file = ./configuration.nix; })
+        (hook { secret_file = relativeStored; })
       ];
-      expected = [ false true true true false true true ];
+      expected = [ false true true true true false false true true true ];
     };
     # A key file in the store would put the key in the world-readable store
     testLnurlRejectsStoredKeyFiles = let
-      rejected = settings: lib.any (lib.hasInfix "instead of `token`, `secret` or a Nix path")
-        (failedAssertions (lnurlConfig "lnd" { services.unbeholden-lnurl = { inherit settings; }; }));
+      rejectedWith = module: lib.any (lib.hasInfix "instead of `token`, `secret` or a Nix path")
+        (failedAssertions (lnurlConfig "lnd" module));
+      rejected = settings: rejectedWith { services.unbeholden-lnurl = { inherit settings; }; };
       runtimeAndStored = setting: map (file: rejected (lib.setAttrByPath setting file))
         [ "/run/keys/lnurl-key" "${pkgs.writeText "lnurl-key" "x"}"
-          "${builtins.storeDir}/00000000000000000000000000000000-lnurl-key" ];
+          "${builtins.storeDir}/00000000000000000000000000000000-lnurl-key"
+          "/${builtins.storeDir}/./00000000000000000000000000000000-lnurl-key"
+          # Relative to the data dir, /var/lib/unbeholden-lnurl
+          "../../..${builtins.storeDir}/00000000000000000000000000000000-lnurl-key" ];
     in {
       expr = {
         unset = rejected { withdraw_secret = "0123456789abcdef0123456789abcdef"; };
         verify = runtimeAndStored [ "verify_key_file" ];
         withdraw = runtimeAndStored [ "withdraw_secret_file" ];
         nostr = runtimeAndStored [ "nostr" "private_key_file" ];
+        # In the store only from the data dir. From /, it would be /store/….
+        dataDir = rejectedWith {
+          services.unbeholden-lnurl = {
+            dataDir = "/nix";
+            settings.verify_key_file = "store/00000000000000000000000000000000-lnurl-key";
+          };
+        };
       };
       expected = {
         unset = false;
-        verify = [ false true true ];
-        withdraw = [ false true true ];
-        nostr = [ false true true ];
+        dataDir = true;
+        verify = [ false true true true true ];
+        withdraw = [ false true true true true ];
+        nostr = [ false true true true true ];
       };
     };
     testLnurlWarnsAboutPaymentsExposure = let
@@ -1072,6 +1089,49 @@ let
         customVerify = both [ "unbeholden-lnurl-withdraw" ];
         customWithdraw = both [ "unbeholden-lnurl-verify" ];
         customNostr = both [ "unbeholden-lnurl-verify" "unbeholden-lnurl-withdraw" ];
+      };
+    };
+    # Another spelling of the default file keeps the secret. Without it,
+    # setup-secrets would make the existing key readable only by root.
+    testLnurlNormalizedKeyFiles = let
+      declared = secretsDir: settings: lib.filter (lib.hasPrefix "unbeholden-lnurl-")
+        (lib.attrNames (lnurlConfig "lnd" {
+          nix-bitcoin = { inherit secretsDir; };
+          services.unbeholden-lnurl = { inherit settings; };
+        }).nix-bitcoin.secrets);
+      verify = file: lib.elem "unbeholden-lnurl-verify" (declared "/secrets" { verify_key_file = file; });
+    in {
+      expr = {
+        dot = verify "/secrets/./unbeholden-lnurl-verify";
+        slashes = verify "//secrets//unbeholden-lnurl-verify";
+        parent = verify "/secrets/keys/../unbeholden-lnurl-verify";
+        other = verify "/secrets/keys/unbeholden-lnurl-verify";
+        # The service opens a relative path from its data dir, /var/lib/unbeholden-lnurl
+        relative = verify "../../../secrets/unbeholden-lnurl-verify";
+        relativeOther = verify "unbeholden-lnurl-verify";
+        # The default file only from the data dir. From /, it would be /secrets/….
+        relativeDataDir = (lnurlConfig "lnd" {
+          nix-bitcoin.secretsDir = "/srv/secrets";
+          services.unbeholden-lnurl = {
+            dataDir = "/srv/lnurl";
+            settings.verify_key_file = "../secrets/unbeholden-lnurl-verify";
+          };
+        }).nix-bitcoin.secrets ? unbeholden-lnurl-verify;
+        secretsDir = declared "//secrets/./" {
+          verify_key_file = "/secrets/unbeholden-lnurl-verify";
+          withdraw_secret_file = "/secrets/unbeholden-lnurl-withdraw";
+          nostr.private_key_file = "/secrets/unbeholden-lnurl-nostr";
+        };
+      };
+      expected = {
+        dot = true;
+        slashes = true;
+        parent = true;
+        other = false;
+        relative = true;
+        relativeOther = false;
+        relativeDataDir = true;
+        secretsDir = [ "unbeholden-lnurl-nostr" "unbeholden-lnurl-verify" "unbeholden-lnurl-withdraw" ];
       };
     };
     testLnurlDisabled = {
