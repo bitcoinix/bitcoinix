@@ -1705,6 +1705,106 @@ let
         released = { assertion = true; notice = true; warning = false; };
       };
     };
+    # 0.2.1 declared the default file of each key, also while its setting named
+    # another file. A setting that leads there through a link then breaks.
+    testVersioningLnurlCustomKeyFiles = let
+      phrase = "only while the key's setting names that file";
+      setup = { setupSecrets = true; secretsSetupMethod = lib.mkForce "setup-secrets"; };
+      lnurl = settings: {
+        services.unbeholden-lnurl = { enable = true; inherit settings; };
+        nix-bitcoin = setup;
+      };
+      custom = { verify_key_file = "/run/lnurl-verify"; };
+      storeKey = "${builtins.storeDir}/00000000000000000000000000000000-lnurl-key";
+      # A deployable config, with a Lightning Address
+      deployable = nix-bitcoin: settings: lnurlConfig "lnd" {
+        services.unbeholden-lnurl = { inherit settings; };
+        nix-bitcoin = nix-bitcoin // { secretsSetupMethod = lib.mkForce "setup-secrets"; };
+      };
+      # A switch restarts setup-secrets when the text of its unit changes
+      rerun = nix-bitcoin: let
+        configs = map (deployable nix-bitcoin) [ {} custom ];
+        unit = config: config.systemd.units."setup-secrets.service".text;
+      in {
+        changed = unit (lib.head configs) != unit (lib.last configs);
+        assertions = map failedAssertions configs;
+      };
+      # The text of this notice, on one line
+      notice = module: builtins.replaceStrings [ "\n" ] [ " " ] (lib.findFirst (lib.hasInfix phrase) ""
+        (evaluate { imports = [ module ]; nix-bitcoin.configVersion = "0.1.5"; })
+          .nix-bitcoin.versioning.incompatibleChanges);
+      # Whether `text` has `first`, and `second` after it
+      before = first: second: text: let parts = lib.splitString first text;
+        in lib.length parts > 1 && lib.hasInfix second (lib.concatStrings (lib.tail parts));
+    in {
+      expr = {
+        verify = hasNotice phrase (lnurl custom);
+        withdraw = hasNotice phrase (lnurl { withdraw_secret_file = "/run/lnurl-withdraw"; });
+        nostr = hasNotice phrase (lnurl { nostr.private_key_file = "/run/lnurl-nostr"; });
+        # Relative to the data dir, /var/lib/unbeholden-lnurl
+        relative = hasNotice phrase (lnurl { verify_key_file = "keys/lnurl-verify"; });
+        # Only the settings with another file, not the default withdraw_secret_file
+        names = hasNotice "This applies to nostr.private_key_file, verify_key_file. "
+          (lnurl (custom // { nostr.private_key_file = "/run/lnurl-nostr"; }));
+        nixops = hasNotice phrase {
+          services.unbeholden-lnurl = { enable = true; settings = custom; };
+          nix-bitcoin.secretsSetupMethod = lib.mkForce "nixops";
+        };
+        default = hasNotice phrase (lnurl {});
+        dot = hasNotice phrase
+          (lnurl { verify_key_file = "/etc/nix-bitcoin-secrets/./unbeholden-lnurl-verify"; });
+        parent = hasNotice phrase
+          (lnurl { verify_key_file = "/etc/../etc/nix-bitcoin-secrets/unbeholden-lnurl-verify"; });
+        # With an inline secret, there's no withdraw file
+        inlineWithdraw = hasNotice phrase
+          (lnurl { withdraw_secret = "0123456789abcdef0123456789abcdef"; });
+        # Only the notice for files in the store applies
+        store = {
+          custom = hasNotice phrase (lnurl { verify_key_file = storeKey; });
+          inStore = hasNotice "Unbeholden LNURL now rejects" (lnurl { verify_key_file = storeKey; });
+        };
+        manual = hasNotice phrase { services.unbeholden-lnurl = { enable = true; settings = custom; }; };
+        disabled = hasNotice phrase {
+          services.unbeholden-lnurl.settings = custom;
+          nix-bitcoin = setup;
+        };
+        acknowledged = hasNoticeAt "0.2.2" phrase {
+          imports = [ (lnurl custom) ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.2";
+        };
+        # Removing the only Nostr setting would turn off Nostr
+        nostrAdvice = map (settings: lib.hasInfix "keep `nostr = {}`" (notice (lnurl settings)))
+          [ { nostr.private_key_file = "/run/lnurl-nostr"; } custom ];
+        # The advised config declares the Nostr key and gets no notice
+        nostrKept = let module = lnurl { nostr = {}; }; in {
+          declared = (evaluate module).nix-bitcoin.secrets ? unbeholden-lnurl-nostr;
+          notice = hasNotice phrase module;
+        };
+        # Only a path to the key's own default file needs the recovery
+        recovery = let text = notice (lnurl custom); in
+          before "default file of its own key" "If you already deployed" text
+          && before "If you already deployed" "default file of another key" text;
+        # A path to the default file of another key needs a copy
+        otherKey = lib.hasInfix "install -o lnurl -g lnurl -m 400 <default file> <file>"
+          (notice { imports = [ (lnurl custom) ]; services.unbeholden-lnurl.user = "lnurl"; });
+        # Each key reads the default file of the other
+        swap = lib.hasInfix "This applies to verify_key_file, withdraw_secret_file. " (notice (lnurl {
+          verify_key_file = "/etc/nix-bitcoin-secrets/unbeholden-lnurl-withdraw";
+          withdraw_secret_file = "/etc/nix-bitcoin-secrets/unbeholden-lnurl-verify";
+        }));
+        # Removing the setting after a deployment reruns setup-secrets
+        rerun = map rerun [ { generateSecrets = true; } { setupSecrets = true; } ];
+      };
+      expected = {
+        verify = true; withdraw = true; nostr = true; relative = true; names = true;
+        nixops = true; default = false; dot = false; parent = false; inlineWithdraw = false;
+        store = { custom = false; inStore = true; }; manual = false; disabled = false;
+        acknowledged = false;
+        rerun = let deployed = { changed = true; assertions = [ [] [] ]; }; in [ deployed deployed ];
+        nostrAdvice = [ true false ]; nostrKept = { declared = true; notice = false; };
+        recovery = true; otherKey = true; swap = true;
+      };
+    };
     # Before 0.2.1, group bitcoin could write the bitcoind data dir
     testVersioningBitcoindDataDir = {
       expr = map (hasNotice "bitcoind data dir (`services.bitcoind.dataDir`) is no longer") [
