@@ -3373,6 +3373,8 @@ let
         };
         # With cdk-mintd, adds cdk-mintd-backup
         services.backups.enable = true;
+        # Adds tor-socks-proxy
+        services.tor = { enable = true; client.enable = true; };
       };
       inherit (config.systemd) services;
       wanted = [
@@ -3387,9 +3389,9 @@ let
       # Timers start these, also while krops has stopped setup-secrets in the activation.
       # With `wants`, a tick would start the old setup-secrets.
       timerUnits = timerReaders ++ [ "duplicity" ];
-      # The web interface proxies read no secrets. They only need the secrets dir
-      # to exist, so that they can mask it.
-      proxies = map (name: "${name}-proxy") [ "btcpayserver" "orchard" "rtl" ];
+      # The socket proxies of the web interfaces and of Tor's SOCKS port read no
+      # secrets. They only need the secrets dir to exist, so that they can mask it.
+      proxies = map (name: "${name}-proxy") [ "btcpayserver" "orchard" "rtl" "tor-socks" ];
       listed = wanted ++ timerUnits ++ proxies;
       has = deps: name: lib.elem target services.${name}.${deps};
       usesTarget = name: lib.any (deps: has deps name) [ "after" "wants" "requires" "bindsTo" ];
@@ -3402,6 +3404,8 @@ let
         notAfter = failing (name: !(has "after" name)) listed;
         notWanted = failing (name: !(has "wants" name)) wanted;
         timerWants = failing (has "wants") timerUnits;
+        # Socket-activated, so a connection would start setup-secrets
+        proxyWants = failing (has "wants") proxies;
         notAfterSetupSecrets = failing
           (name: !(lib.elem "setup-secrets.service" services.${name}.after)) timerReaders;
         # These would restart the unit with the target
@@ -3410,8 +3414,8 @@ let
         setupSecretsStopIfChanged = services.setup-secrets.stopIfChanged;
       };
       expected = {
-        unknown = []; stale = []; notAfter = []; notWanted = []; timerWants = []; requiresOrBindsTo = [];
-        notAfterSetupSecrets = []; setupSecretsStopIfChanged = false;
+        unknown = []; stale = []; notAfter = []; notWanted = []; timerWants = []; proxyWants = [];
+        requiresOrBindsTo = []; notAfterSetupSecrets = []; setupSecretsStopIfChanged = false;
       };
     };
     # Before 0.2.2, charge-lnd started a stopped lnd
