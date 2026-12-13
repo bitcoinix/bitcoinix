@@ -1,6 +1,6 @@
 # Run a Cashu mint
 
-[CDK Mintd](https://github.com/cashubtc/cdk/tree/v0.18.3/crates/cdk-mintd) issues
+[CDK Mintd](https://github.com/cashubtc/cdk/tree/v0.18.7/crates/cdk-mintd) issues
 Cashu ecash backed by your local LND or Core Lightning node. The service uses
 `cdk-mintd` from nixpkgs' `cashu-cdk` package.
 
@@ -39,7 +39,7 @@ payment API or chain server.
 Check the service with `journalctl -u cdk-mintd` and query its HTTP `/v1/info`
 endpoint. See [the options](../options.md) for listen addresses, paths and settings.
 Logs go to the journal by default, without accumulating daily files in `dataDir`.
-CDK 0.18.3 does not advertise the public URL through `info.url`.
+CDK 0.18.7 does not advertise the public URL through `info.url`.
 
 ## Web management
 
@@ -56,7 +56,7 @@ services.cdk-mintd.onchain.enable = true;
 
 This creates a separate BDK wallet, using the local Bitcoin Core RPC for scanning
 and broadcasting. It does not use the Lightning node's on-chain wallet. The
-Bitcoin Core node must be unpruned. CDK 0.18.3 supports mainnet, signet and regtest
+Bitcoin Core node must be unpruned. CDK 0.18.7 supports mainnet, signet and regtest
 here, but not testnet4. Deposits require six confirmations by default; configure
 `services.cdk-mintd.settings.bdk.num_confs` to change this.
 
@@ -257,7 +257,7 @@ service, or the mint gets a new address.
 
 Restore the BDK wallet database together with its mnemonic. For last-resort
 mnemonic-only recovery, follow CDK's
-[BDK recovery guidance](https://github.com/cashubtc/cdk/blob/v0.18.3/crates/cdk-mintd/README.md#adding-bdk-to-an-existing-mint),
+[BDK recovery guidance](https://github.com/cashubtc/cdk/blob/v0.18.7/crates/cdk-mintd/README.md#adding-bdk-to-an-existing-mint),
 including `settings.bdk.wallet_rescan_from_height` and a temporary
 `onchain.allowNewWallet`. Fresh BDK wallets otherwise begin scanning at the current
 chain tip and miss historical deposits.

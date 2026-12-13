@@ -80,7 +80,7 @@ let
       description = ''
         Additional CDK TOML settings, such as mint metadata, payment limits and
         fees. See the upstream
-        [example.config.toml](https://github.com/cashubtc/cdk/blob/v0.18.3/crates/cdk-mintd/example.config.toml)
+        [example.config.toml](https://github.com/cashubtc/cdk/blob/v0.18.7/crates/cdk-mintd/example.config.toml)
         for the packaged version. Never put secret values here: this document
         is public in the Nix store. The module manages the listener, signing seed, SQLite
         database, backend selection and backend connection settings. Those
