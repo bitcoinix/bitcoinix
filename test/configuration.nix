@@ -3386,6 +3386,9 @@ let
       # the target, and the switch then restarts setup-secrets alone. So they also start
       # after setup-secrets.
       timerReaders = [ "cdk-mintd-backup" "charge-lnd" ];
+      # The backup queues the mint's restart behind a long copy. krops can stop the
+      # target in between, so the queued start also waits for setup-secrets.
+      queuedReaders = [ "cdk-mintd" ];
       # Timers start these, also while krops has stopped setup-secrets in the activation.
       # With `wants`, a tick would start the old setup-secrets.
       timerUnits = timerReaders ++ [ "duplicity" ];
@@ -3407,7 +3410,8 @@ let
         # Socket-activated, so a connection would start setup-secrets
         proxyWants = failing (has "wants") proxies;
         notAfterSetupSecrets = failing
-          (name: !(lib.elem "setup-secrets.service" services.${name}.after)) timerReaders;
+          (name: !(lib.elem "setup-secrets.service" services.${name}.after))
+          (timerReaders ++ queuedReaders);
         # These would restart the unit with the target
         requiresOrBindsTo = failing (name: has "requires" name || has "bindsTo" name) listed;
         # A switch restarts a changed setup-secrets after the reload, see ../modules/secrets/secrets.nix

@@ -578,28 +578,44 @@ def test_cdk_mintd_backup():
     ready()
     succeed(f"rm {polled} {stage}/before-state-checked")
 
-    # A deploy can also start during the copy. setup-secrets then holds /secrets closed,
-    # but the snapshot has already read the secrets.
+    # A deploy can also start during the copy. krops stops setup-secrets, and so the
+    # target, and the switch then starts setup-secrets alone, which holds /secrets closed.
+    # The snapshot has already read the secrets, and the mint's queued restart must wait.
     try:
         succeed(f"touch {directory}/pause-backup", "systemctl start --no-block cdk-mintd-backup")
         wait_for_backup(f"test -e {stage}/.next/data.tar")
-        machine.succeed(hold_setup_secrets, "systemctl restart --no-block setup-secrets")
+        assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
+        job = succeed("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start").split()[0]
+        machine.succeed(hold_setup_secrets)
+        succeed("systemctl stop setup-secrets")
+        assert_full_match("systemctl show -P ActiveState nix-bitcoin-secrets.target", "inactive\n")
+        succeed("systemctl start --no-block setup-secrets")
         # A finished setup-secrets leaves /secrets at 751
         wait_until("test $(stat -c %a /secrets) = 700 &&"
                    " systemctl list-jobs --no-legend setup-secrets.service | grep -q .",
                    timeout=30, active_unit="cdk-mintd-backup", debug_units=secrets_units)
         succeed(f"rm {directory}/pause-backup")
-        wait_until("test $(systemctl show -P ActiveState cdk-mintd-backup) != activating",
-                   timeout=30, debug_units=secrets_units)
+        # The snapshot's job ends after its postStop
+        wait_until("test $(systemctl show -P ActiveState cdk-mintd-backup) = inactive",
+                   timeout=30, active_unit="cdk-mintd-backup", debug_units=secrets_units)
         assert_full_match("systemctl show -P Result cdk-mintd-backup", "success\n")
+        # systemd tries the mint's start before or with the next new job. So once a new
+        # job has run, the mint must still wait.
+        succeed("systemd-run --wait --quiet true")
+        assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
+        assert succeed("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start").split()[0] == job
     finally:
         succeed(f"rm -f {barrier} {dropin} {directory}/pause-backup {polled}",
                 "systemctl daemon-reload")
     wait_until("test $(systemctl show -P ActiveState setup-secrets) = active", timeout=30,
                debug_units=secrets_units)
+    # Nothing else starts the target again here
+    succeed("systemctl start nix-bitcoin-secrets.target")
     assert succeed(f"sha256sum {current}/seed").split()[0] == seed_hash
     succeed(f"test -s {current}/data.tar")
     ready()
+    # A start from a job resets the count, and a failed start would raise it
+    assert_full_match("systemctl show -P NRestarts cdk-mintd", "0\n")
     assert_full_match("systemctl show -P ActiveState nix-bitcoin-secrets.target", "active\n")
 
     # An intentionally stopped mint stays stopped after a successful snapshot.

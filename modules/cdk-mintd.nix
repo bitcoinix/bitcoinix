@@ -221,7 +221,10 @@ in {
       bindsTo = [ "${cfg.backend}.service" ] ++ optional cfg.onchain.enable "bitcoind.service";
       # So that a switch runs setup-secrets before this (not `requires`, see ./bitcoind.nix)
       wants = [ "nix-bitcoin-secrets.target" ];
-      after = [ "${cfg.backend}.service" "nix-bitcoin-secrets.target" ]
+      # After setup-secrets too. The backup queues a restart of this behind a long copy,
+      # see ./backups.nix. krops can stop the target after that, and the switch then runs
+      # setup-secrets alone.
+      after = [ "${cfg.backend}.service" "nix-bitcoin-secrets.target" "setup-secrets.service" ]
         ++ optional cfg.onchain.enable "bitcoind.service";
       preStart = ''
         umask 077
