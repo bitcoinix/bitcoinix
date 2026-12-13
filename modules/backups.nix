@@ -428,11 +428,8 @@ in {
           ''}
 
           mkdir "$STATE_DIRECTORY/.next"
-          # The mint can write its data dir, so root must not traverse it.
-          # tar preserves symlinks without following them; the only files root
-          # writes have fixed names inside its own private staging directory.
-          ${asMint} \
-            tar --sparse -C ${escapeShellArg mint.dataDir} -cf - . > "$STATE_DIRECTORY/.next/data.tar"
+          # Read the secrets before the long copy below. A deploy can start during the
+          # copy, and setup-secrets then holds the secrets dir closed.
           ${asMint} \
             cat -- ${escapeShellArg mint.seedFile} > "$STATE_DIRECTORY/.next/seed"
           test -s "$STATE_DIRECTORY/.next/seed"
@@ -441,6 +438,11 @@ in {
               cat -- ${escapeShellArg mint.onchain.mnemonicFile} > "$STATE_DIRECTORY/.next/bdk-mnemonic"
             test -s "$STATE_DIRECTORY/.next/bdk-mnemonic"
           ''}
+          # The mint can write its data dir, so root must not traverse it.
+          # tar preserves symlinks without following them; the only files root
+          # writes have fixed names inside its own private staging directory.
+          ${asMint} \
+            tar --sparse -C ${escapeShellArg mint.dataDir} -cf - . > "$STATE_DIRECTORY/.next/data.tar"
           cp ${mintBackupManifest} "$STATE_DIRECTORY/.next/manifest.json"
           date --iso-8601=seconds > "$STATE_DIRECTORY/.next/created-at"
           mv -T "$STATE_DIRECTORY/.next" "$STATE_DIRECTORY/current"
