@@ -50,3 +50,8 @@ onion address, with at most one trailing newline. Once the
 Tor-generated hostname file and its permissions are correct, run
 `systemctl restart onion-addresses` as root, then retry `nodeinfo` and start the
 services that failed.
+
+With a public onion service, bitcoind, lnd and clightning read their onion address only
+when they start. If the address changes on a running node, for example after you supply
+another `secretKey`, restart the service once `onion-addresses` has published the new
+one. Until then it advertises the old address.
