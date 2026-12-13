@@ -480,6 +480,144 @@ def test_cdk_mintd_backup():
     succeed("systemctl reset-failed duplicity", "systemctl start duplicity")
     ready()
 
+    # A deploy that removes a secret: krops stops setup-secrets, and the old script
+    # fails on the removed file and leaves /secrets closed. The snapshot waits, with
+    # the mint running, until the switch has started the new setup-secrets.
+    removed = "/run/cdk-secret-removed"
+    waited = f"{stage}/polled-setup-secrets-active"
+    old_script = "/run/systemd/system/setup-secrets.service.d/cdk-secret-removed.conf"
+    secrets_units = ("cdk-mintd-backup", "cdk-mintd", "setup-secrets")
+    # A deploy that removes a secret, before the reload: systemd still has the old script
+    deploy_before_reload = (
+        f"touch {removed}\n"
+        "systemctl stop setup-secrets\n"
+        "mkdir -p /run/systemd/system/setup-secrets.service.d\n"
+        f"cat > {old_script} <<'EOF'\n"
+        "[Service]\nExecStartPre=+/bin/sh -c 'PATH=/run/current-system/sw/bin; chmod 0700 /secrets; exit 1'\n"
+        "EOF\n"
+        "systemctl daemon-reload"
+    )
+    machine.succeed(deploy_before_reload)
+    try:
+        succeed("systemctl start --no-block cdk-mintd-backup")
+        wait_until(f"test -e {waited}", timeout=30, active_unit="cdk-mintd-backup",
+                   debug_units=secrets_units)
+        assert_full_match("systemctl show -P ActiveState setup-secrets", "inactive\n")
+        assert_full_match("systemctl show -P ActiveState cdk-mintd", "active\n")
+        succeed(f"rm {old_script}", "systemctl daemon-reload", "systemctl start setup-secrets")
+        wait_until("test $(systemctl show -P ActiveState cdk-mintd-backup) != activating",
+                   timeout=30, debug_units=secrets_units)
+        assert_full_match("systemctl show -P Result cdk-mintd-backup", "success\n")
+    finally:
+        succeed(f"rm -f {removed} {old_script}", "systemctl daemon-reload")
+    assert_full_match("systemctl show -P ActiveState setup-secrets", "active\n")
+    assert succeed(f"sha256sum {current}/seed").split()[0] == seed_hash
+    succeed(f"test -s {current}/data.tar")
+    ready()
+    succeed(f"rm {waited}")
+
+    # krops can also stop setup-secrets after that wait. The mint's restart then runs
+    # the old script, which fails at once. The snapshot waits, with the mint stopped,
+    # until the switch has run the new setup-secrets.
+    try:
+        succeed(f"touch {stage}/pause-before-state-check",
+                "systemctl start --no-block cdk-mintd-backup")
+        wait_for_backup(f"test -e {stage}/before-state-checked")
+        machine.succeed(deploy_before_reload)
+        succeed(f"rm {stage}/pause-before-state-check")
+        wait_until(f"test -e {waited}", timeout=30, active_unit="cdk-mintd-backup",
+                   debug_units=secrets_units)
+        assert_full_match("systemctl show -P ActiveState setup-secrets", "failed\n")
+        assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
+        succeed(f"rm {old_script}", "systemctl daemon-reload",
+                "systemctl start setup-secrets nix-bitcoin-secrets.target")
+        wait_until("test $(systemctl show -P ActiveState cdk-mintd-backup) != activating",
+                   timeout=30, debug_units=secrets_units)
+        assert_full_match("systemctl show -P Result cdk-mintd-backup", "success\n")
+    finally:
+        succeed(f"rm -f {removed} {old_script} {stage}/pause-before-state-check",
+                "systemctl daemon-reload")
+    assert_full_match("systemctl show -P ActiveState setup-secrets", "active\n")
+    assert succeed(f"sha256sum {current}/seed").split()[0] == seed_hash
+    succeed(f"test -s {current}/data.tar")
+    ready()
+    succeed(f"rm {waited} {stage}/before-state-checked")
+
+    # The same in a deploy that removes no secret: the old script runs, and holds
+    # /secrets closed while it runs. The snapshot waits for its job before it reads
+    # the seed. A barrier holds setup-secrets until the snapshot polls its job.
+    barrier = "/run/cdk-secrets-barrier"
+    polled = f"{stage}/polled-setup-secrets"
+    dropin = "/run/systemd/system/setup-secrets.service.d/cdk-secrets-barrier.conf"
+    hold_setup_secrets = (
+        f"touch {barrier}\n"
+        "mkdir -p /run/systemd/system/setup-secrets.service.d\n"
+        f"cat > {dropin} <<'EOF'\n"
+        "[Service]\nExecStartPre=+/bin/sh -c 'PATH=/run/current-system/sw/bin; chmod 0700 /secrets;"
+        f" while test -e {barrier}; do sleep 0.1; done'\nEOF\n"
+        "systemctl daemon-reload"
+    )
+    try:
+        succeed(f"touch {stage}/pause-before-state-check",
+                "systemctl start --no-block cdk-mintd-backup")
+        wait_for_backup(f"test -e {stage}/before-state-checked")
+        machine.succeed(hold_setup_secrets)
+        succeed("systemctl stop setup-secrets")
+        assert_full_match("systemctl show -P ActiveState nix-bitcoin-secrets.target", "inactive\n")
+        succeed(f"rm {stage}/pause-before-state-check")
+        wait_until(f"test -e {polled}", timeout=30, active_unit="cdk-mintd-backup",
+                   debug_units=secrets_units)
+        succeed(f"rm {barrier}")
+        wait_until("test $(systemctl show -P ActiveState cdk-mintd-backup) != activating",
+                   timeout=30, debug_units=secrets_units)
+        assert_full_match("systemctl show -P Result cdk-mintd-backup", "success\n")
+    finally:
+        succeed(f"rm -f {barrier} {dropin} {stage}/pause-before-state-check", "systemctl daemon-reload")
+    assert_full_match("systemctl show -P ActiveState setup-secrets", "active\n")
+    assert succeed(f"sha256sum {current}/seed").split()[0] == seed_hash
+    ready()
+    succeed(f"rm {polled} {stage}/before-state-checked")
+
+    # A deploy can also start during the copy. krops stops setup-secrets, and so the
+    # target, and the switch then starts setup-secrets alone, which holds /secrets closed.
+    # The snapshot has already read the secrets, and the mint's queued restart must wait.
+    try:
+        succeed(f"touch {directory}/pause-backup", "systemctl start --no-block cdk-mintd-backup")
+        wait_for_backup(f"test -e {stage}/.next/data.tar")
+        assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
+        job = succeed("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start").split()[0]
+        machine.succeed(hold_setup_secrets)
+        succeed("systemctl stop setup-secrets")
+        assert_full_match("systemctl show -P ActiveState nix-bitcoin-secrets.target", "inactive\n")
+        succeed("systemctl start --no-block setup-secrets")
+        # A finished setup-secrets leaves /secrets at 751
+        wait_until("test $(stat -c %a /secrets) = 700 &&"
+                   " systemctl list-jobs --no-legend setup-secrets.service | grep -q .",
+                   timeout=30, active_unit="cdk-mintd-backup", debug_units=secrets_units)
+        succeed(f"rm {directory}/pause-backup")
+        # The snapshot's job ends after its postStop
+        wait_until("test $(systemctl show -P ActiveState cdk-mintd-backup) = inactive",
+                   timeout=30, active_unit="cdk-mintd-backup", debug_units=secrets_units)
+        assert_full_match("systemctl show -P Result cdk-mintd-backup", "success\n")
+        # systemd tries the mint's start before or with the next new job. So once a new
+        # job has run, the mint must still wait.
+        succeed("systemd-run --wait --quiet true")
+        assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")
+        assert succeed("systemctl list-jobs --no-legend cdk-mintd.service | grep -w start").split()[0] == job
+    finally:
+        succeed(f"rm -f {barrier} {dropin} {directory}/pause-backup {polled}",
+                "systemctl daemon-reload")
+    wait_until("test $(systemctl show -P ActiveState setup-secrets) = active", timeout=30,
+               debug_units=secrets_units)
+    # Nothing else starts the target again here
+    succeed("systemctl start nix-bitcoin-secrets.target")
+    assert succeed(f"sha256sum {current}/seed").split()[0] == seed_hash
+    succeed(f"test -s {current}/data.tar")
+    ready()
+    # A start from a job resets the count, and a failed start would raise it
+    assert_full_match("systemctl show -P NRestarts cdk-mintd", "0\n")
+    assert_full_match("systemctl show -P ActiveState nix-bitcoin-secrets.target", "active\n")
+
     # An intentionally stopped mint stays stopped after a successful snapshot.
     succeed("systemctl stop cdk-mintd", "systemctl start cdk-mintd-backup")
     assert_full_match("systemctl show -P ActiveState cdk-mintd", "inactive\n")

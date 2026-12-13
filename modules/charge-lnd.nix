@@ -101,8 +101,11 @@ in
 
     systemd.services.charge-lnd = {
       documentation = [ "https://github.com/accumulator/charge-lnd/blob/master/README.md" ];
-      after = [ "lnd.service" ];
-      requires = [ "lnd.service" ];
+      # It reads lnd's cert from the secrets dir. A timer starts it, also in a switch, so
+      # it neither starts lnd nor wants the target, which could start their old units.
+      # After setup-secrets too, see ./backups.nix
+      requisite = [ "lnd.service" ];
+      after = [ "lnd.service" "nix-bitcoin-secrets.target" "setup-secrets.service" ];
       serviceConfig = nbLib.defaultHardening // {
         ExecStart = ''
           ${config.nix-bitcoin.pkgs.charge-lnd}/bin/charge-lnd \

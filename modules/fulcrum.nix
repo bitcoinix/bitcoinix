@@ -116,7 +116,8 @@ in {
 
     systemd.services.fulcrum = {
       wantedBy = [ "multi-user.target" ];
-      wants = [ "bitcoind.service" ];
+      # So that a switch runs setup-secrets before this (not `requires`, see ./bitcoind.nix)
+      wants = [ "bitcoind.service" "nix-bitcoin-secrets.target" ];
       after = [ "bitcoind.service" "nix-bitcoin-secrets.target" ];
       preStart = ''
         # fulcrum.conf holds the public RPC password, so create it with mode 600

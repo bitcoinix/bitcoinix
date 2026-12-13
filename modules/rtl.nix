@@ -394,6 +394,8 @@ in {
       # instead of after its `RestartSec`.
       bindsTo = map (backend: "${backend}.service") backends;
       wantedBy = [ "multi-user.target" ];
+      # So that a switch runs setup-secrets before this (not `requires`, see ./bitcoind.nix)
+      wants = [ "nix-bitcoin-secrets.target" ];
       after = bindsTo ++ [ "nix-bitcoin-secrets.target" ];
       environment.RTL_CONFIG_PATH = cfg.dataDir;
       environment.DB_DIRECTORY_PATH = cfg.dataDir;

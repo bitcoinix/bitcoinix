@@ -252,6 +252,10 @@ let
 
   mint = config.services.cdk-mintd;
   mintBackupDir = "/var/lib/cdk-mintd-backup";
+  # A switch restarts a changed setup-secrets after its daemon-reload (up to 3 min), the
+  # user units and the reloads, but before slow units finish starting. 300 s leaves
+  # margin for that and the activation, and the snapshot keeps most of its start timeout.
+  setupSecretsWaitSec = 300;
   asMint = "setpriv --reuid=${escapeShellArg mint.user} --regid=${escapeShellArg mint.group} --init-groups --";
   mintBackupManifest = pkgs.writeText "cdk-mintd-backup-manifest.json" (builtins.toJSON {
     format = 1;
@@ -359,13 +363,35 @@ in {
 
       systemd.services.cdk-mintd-backup = mkIf mint.enable {
         description = "Stage consistent CDK mint data and signing secrets for backup";
-        after = [ "nix-bitcoin-secrets.target" ];
+        # It reads the mint seed as the mint user. krops stops setup-secrets, and so the
+        # target, and the switch then restarts setup-secrets alone. So start after both.
+        # A timer starts this, so it doesn't want the target, see ./charge-lnd.nix
+        after = [ "nix-bitcoin-secrets.target" "setup-secrets.service" ];
         path = [ config.systemd.package pkgs.util-linux pkgs.gnutar ];
         script = ''
           export HOME=/var/empty
           umask 077
           # A failed run must not leave yesterday's copy looking current.
           rm -rf -- "$STATE_DIRECTORY/current" "$STATE_DIRECTORY/.next"
+          ${optionalString config.nix-bitcoin.setupSecrets ''
+            # krops stops setup-secrets in a deploy, see ./deployment/krops.nix. Before the
+            # switch reloads systemd, a start of it runs the old script, which fails on a
+            # removed secret and leaves the secrets dir closed. So wait until the switch
+            # has run the new one. One deadline bounds both waits for an inactive or failed
+            # one, then go on as before. A job holds the dir closed, so wait for it in any case.
+            deadline=$((SECONDS + ${toString setupSecretsWaitSec}))
+            waitForSetupSecrets() {
+              local state
+              # Read the state first, so that a job starting in between shows in list-jobs
+              while state=$(systemctl is-active setup-secrets.service)
+                    [[ -n $(systemctl list-jobs --no-legend setup-secrets.service) ]] ||
+                    { [[ $state != active ]] && ((SECONDS < deadline)); }; do
+                sleep 0.1
+              done
+            }
+            # Before the mint's restart below can start the old script
+            waitForSetupSecrets
+          ''}
           # Recheck until all mint processes, including ExecStopPost, are gone.
           # A try-restart may become a no-op if the mint starts shutting down
           # between the state check and the transaction. Retry after transitions
@@ -394,13 +420,16 @@ in {
             esac
             sleep 0.1
           done
+          ${optionalString config.nix-bitcoin.setupSecrets ''
+            # krops can stop setup-secrets after the wait above, and then the mint's restart
+            # starts it. Wait while it holds the secrets dir closed and, if it ran the old
+            # script and failed, for the switch's new run.
+            waitForSetupSecrets
+          ''}
 
           mkdir "$STATE_DIRECTORY/.next"
-          # The mint can write its data dir, so root must not traverse it.
-          # tar preserves symlinks without following them; the only files root
-          # writes have fixed names inside its own private staging directory.
-          ${asMint} \
-            tar --sparse -C ${escapeShellArg mint.dataDir} -cf - . > "$STATE_DIRECTORY/.next/data.tar"
+          # Read the secrets before the long copy below. A deploy can start during the
+          # copy, and setup-secrets then holds the secrets dir closed.
           ${asMint} \
             cat -- ${escapeShellArg mint.seedFile} > "$STATE_DIRECTORY/.next/seed"
           test -s "$STATE_DIRECTORY/.next/seed"
@@ -409,6 +438,11 @@ in {
               cat -- ${escapeShellArg mint.onchain.mnemonicFile} > "$STATE_DIRECTORY/.next/bdk-mnemonic"
             test -s "$STATE_DIRECTORY/.next/bdk-mnemonic"
           ''}
+          # The mint can write its data dir, so root must not traverse it.
+          # tar preserves symlinks without following them; the only files root
+          # writes have fixed names inside its own private staging directory.
+          ${asMint} \
+            tar --sparse -C ${escapeShellArg mint.dataDir} -cf - . > "$STATE_DIRECTORY/.next/data.tar"
           cp ${mintBackupManifest} "$STATE_DIRECTORY/.next/manifest.json"
           date --iso-8601=seconds > "$STATE_DIRECTORY/.next/created-at"
           mv -T "$STATE_DIRECTORY/.next" "$STATE_DIRECTORY/current"

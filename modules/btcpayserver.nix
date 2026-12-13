@@ -246,8 +246,9 @@ in {
     in rec {
       wantedBy = [ "multi-user.target" ];
       requires = [ "postgresql.target" ];
-      wants = [ "bitcoind.service" ];
-      after = requires ++ wants ++ [ "nix-bitcoin-secrets.target" ];
+      # So that a switch runs setup-secrets before this (not `requires`, see ./bitcoind.nix)
+      wants = [ "bitcoind.service" "nix-bitcoin-secrets.target" ];
+      after = requires ++ [ "bitcoind.service" "nix-bitcoin-secrets.target" ];
       environment = dotnetNoReload;
       preStart = ''
         conf=$(
@@ -281,19 +282,22 @@ in {
       } // nbLib.allowedIPAddresses cfg.nbxplorer.tor.enforce;
     };
 
-    systemd.services.btcpayserver = rec {
+    systemd.services.btcpayserver = let
+      units = [ "nbxplorer.service" ]
+        ++ optional (cfg.btcpayserver.lightningBackend != null) "${cfg.btcpayserver.lightningBackend}.service";
+    in rec {
       wantedBy = [ "multi-user.target" ];
       environment = dotnetNoReload // optionalAttrs useProxy {
         # Kestrel then ignores `bind` and `port` in the config file
         ASPNETCORE_Kestrel__Endpoints__Http__Url = "http://unix:${socketPath}";
       };
       requires = [ "postgresql.target" ];
-      wants = [ "nbxplorer.service" ]
-              ++ optional (cfg.btcpayserver.lightningBackend != null) "${cfg.btcpayserver.lightningBackend}.service";
+      # With lnd, it reads lnd's cert from the secrets dir
+      wants = units ++ [ "nix-bitcoin-secrets.target" ];
       # Its config always sets `socksendpoint`. Connect to the Tor SOCKS port
       # only while systemd holds it.
       bindsTo = config.nix-bitcoin.torSocksUnits;
-      after = requires ++ wants ++ bindsTo;
+      after = requires ++ units ++ [ "nix-bitcoin-secrets.target" ] ++ bindsTo;
       serviceConfig = btcpayserverServiceConfig // {
         ExecStart = btcpayserverCmd cfg.btcpayserver.address;
         # Also restart after the program has exited successfully.
@@ -320,6 +324,7 @@ in {
       requiredBy = [ "btcpayserver.service" ];
       before = requiredBy;
       requires = [ "postgresql.target" ];
+      wants = [ "nix-bitcoin-secrets.target" ];
       after = requires ++ [ "nix-bitcoin-secrets.target" ];
       environment = dotnetNoReload;
       path = [ config.services.postgresql.package pkgs.curl pkgs.jq ];

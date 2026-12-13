@@ -197,6 +197,8 @@ in {
       # systemd holds it
       bindsTo = [ "cdk-mintd.service" ] ++ torSocksUnits;
       requires = [ "orchard-rpc-tls.service" ];
+      # So that a switch runs setup-secrets before this (not `requires`, see ./bitcoind.nix)
+      wants = [ "nix-bitcoin-secrets.target" ];
       after = [ "cdk-mintd.service" "orchard-rpc-tls.service" "nix-bitcoin-secrets.target" ] ++ torSocksUnits;
       environment = {
         DATABASE_DIR = cfg.dataDir;

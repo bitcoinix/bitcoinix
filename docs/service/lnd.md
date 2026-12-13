@@ -96,9 +96,9 @@ the root keys are in that database instead. Run as root:
    ```
    runuser -u lnd -- cp /var/lib/lnd/chain/bitcoin/mainnet/admin.macaroon /var/lib/lnd/old-admin.macaroon
    ```
-   Then stop lnd and the units that can start it, so that none starts lnd during the
-   next step: `charge-lnd.timer` and the services that require or want lnd.
-   `systemctl list-dependencies --reverse lnd.service` lists them. For example,
+   Then stop lnd, the services that require or want it, and `charge-lnd.timer`, so
+   that none starts lnd or cancels its stop during the next step.
+   `systemctl list-dependencies --reverse lnd.service` lists the services. For example,
    with charge-lnd, BTCPay Server and RTL (leave out the ones your node doesn't have):
    ```
    systemctl stop charge-lnd.timer charge-lnd btcpayserver rtl lnd

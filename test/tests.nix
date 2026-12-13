@@ -941,6 +941,14 @@ let
             mv -T "$statusFile.next" "$statusFile"
             exit "$status"
           fi
+          # Show the driver that the snapshot waits for a held setup-secrets.
+          if [[ $1 == list-jobs && $3 == setup-secrets.service && -e /run/cdk-secrets-barrier ]]; then
+            touch "$STATE_DIRECTORY/polled-setup-secrets"
+          fi
+          # Show the driver that the snapshot waits for setup-secrets to be active.
+          if [[ $1 == is-active && $2 == setup-secrets.service && -e /run/cdk-secret-removed ]]; then
+            touch "$STATE_DIRECTORY/polled-setup-secrets-active"
+          fi
           exec ${config.systemd.package}/bin/systemctl "$@"
         '')
         (pkgs.writeShellScriptBin "tar" ''

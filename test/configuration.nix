@@ -3343,6 +3343,91 @@ let
         map (lib.elem "nix-bitcoin-secrets.target") [ wants after ];
       expected = [ true true ];
     };
+    # A switch can start a service that is only ordered after the secrets target
+    # while setup-secrets runs. The secrets dir is then mode 700, and the service
+    # can't read its secrets. So each long-running service also wants the target.
+    testServicesWantSecretsTarget = let
+      target = "nix-bitcoin-secrets.target";
+      # Enables every module that uses the target
+      config = evaluate {
+        imports = [ ../modules/presets/wireguard.nix ];
+        nix-bitcoin = { generateSecrets = true; secretsSetupMethod = lib.mkForce "setup-secrets"; };
+        # Ports that don't clash with clightning and electrs
+        services.lnd = { enable = true; port = 9736; };
+        services.fulcrum = { enable = true; port = 50002; };
+        services.clightning = {
+          enable = true;
+          # Adds clightning-replication-mounts
+          replication = { enable = true; encrypt = true; local.directory = "/var/backup/clightning"; };
+        };
+        services.electrs.enable = true;
+        services.rtl = { enable = true; nodes = { lnd.enable = true; clightning.enable = true; }; };
+        services.btcpayserver = { enable = true; lightningBackend = "lnd"; };
+        services.mempool.enable = true;
+        services.charge-lnd.enable = true;
+        # Also enables cdk-mintd
+        services.orchard.enable = true;
+        services.unbeholden-lnurl = {
+          enable = true;
+          settings.addresses.test = { description = "Bitcoinix test"; min_sendable = 1000; max_sendable = 1000000; };
+        };
+        # With cdk-mintd, adds cdk-mintd-backup
+        services.backups.enable = true;
+        # Adds tor-socks-proxy
+        services.tor = { enable = true; client.enable = true; };
+      };
+      inherit (config.systemd) services;
+      wanted = [
+        "bitcoind" "btcpayserver" "btcpayserver-admin" "cdk-mintd" "clightning"
+        "clightning-replication-mounts" "electrs" "fulcrum" "lnd" "mempool" "nbxplorer" "orchard"
+        "rtl" "unbeholden-lnurl" "wireguard-wg-nb" "wireguard-wg-nb-peer-peer0"
+      ];
+      # These read secrets as another user than root. krops stops setup-secrets, and so
+      # the target, and the switch then restarts setup-secrets alone. So they also start
+      # after setup-secrets.
+      timerReaders = [ "cdk-mintd-backup" "charge-lnd" ];
+      # The backup queues the mint's restart behind a long copy. krops can stop the
+      # target in between, so the queued start also waits for setup-secrets.
+      queuedReaders = [ "cdk-mintd" ];
+      # Timers start these, also while krops has stopped setup-secrets in the activation.
+      # With `wants`, a tick would start the old setup-secrets.
+      timerUnits = timerReaders ++ [ "duplicity" ];
+      # The socket proxies of the web interfaces and of Tor's SOCKS port read no
+      # secrets. They only need the secrets dir to exist, so that they can mask it.
+      proxies = map (name: "${name}-proxy") [ "btcpayserver" "orchard" "rtl" "tor-socks" ];
+      listed = wanted ++ timerUnits ++ proxies;
+      has = deps: name: lib.elem target services.${name}.${deps};
+      usesTarget = name: lib.any (deps: has deps name) [ "after" "wants" "requires" "bindsTo" ];
+      present = lib.filter (name: services ? ${name});
+      failing = check: names: lib.filter check (present names);
+    in {
+      expr = {
+        unknown = lib.filter (name: !(lib.elem name listed) && usesTarget name) (lib.attrNames services);
+        stale = lib.filter (name: !(services ? ${name})) listed;
+        notAfter = failing (name: !(has "after" name)) listed;
+        notWanted = failing (name: !(has "wants" name)) wanted;
+        timerWants = failing (has "wants") timerUnits;
+        # Socket-activated, so a connection would start setup-secrets
+        proxyWants = failing (has "wants") proxies;
+        notAfterSetupSecrets = failing
+          (name: !(lib.elem "setup-secrets.service" services.${name}.after))
+          (timerReaders ++ queuedReaders);
+        # These would restart the unit with the target
+        requiresOrBindsTo = failing (name: has "requires" name || has "bindsTo" name) listed;
+        # A switch restarts a changed setup-secrets after the reload, see ../modules/secrets/secrets.nix
+        setupSecretsStopIfChanged = services.setup-secrets.stopIfChanged;
+      };
+      expected = {
+        unknown = []; stale = []; notAfter = []; notWanted = []; timerWants = []; proxyWants = [];
+        requiresOrBindsTo = []; notAfterSetupSecrets = []; setupSecretsStopIfChanged = false;
+      };
+    };
+    # Before 0.2.2, charge-lnd started a stopped lnd
+    testVersioningChargeLndStartsLnd = {
+      expr = map (enable: hasNotice "charge-lnd no longer starts lnd" { services.charge-lnd.enable = enable; })
+        [ true false ];
+      expected = [ true false ];
+    };
     testChargeLndCredentialMigration = {
       expr = map (case: !(hasNoticeAt case.version "charge-lnd now receives explicit" {
         services.charge-lnd = { inherit (case) enable; extraFlags = case.flags; };
