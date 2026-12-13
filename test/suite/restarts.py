@@ -220,7 +220,8 @@ def test_lnd_wallet_init():
     # Run the preStart script directly: a failed lnd unit would fail later checks
     # that lnd never failed
     pre_start = f"runuser -u {user} -- {data['preStart']}"
-    # charge-lnd `requires` lnd, so a timer tick would start lnd during the test
+    # A charge-lnd tick needs a running lnd (`requisite`). While lnd stops, a tick
+    # would cancel the stop, see docs/service/lnd.md
     timers = ["charge-lnd.timer"] if "charge-lnd" in enabled_tests else []
 
     def start_lnd():
@@ -304,7 +305,8 @@ def test_rtl_stops_with_backend():
         backend_ready = int(show(backend, "ActiveEnterTimestampMonotonic"))
         assert rtl_start >= backend_ready, f"RTL started before {backend} was ready"
 
-    # charge-lnd `requires` lnd, so a timer tick would start lnd, and RTL with it
+    # A charge-lnd tick needs a running lnd (`requisite`). While lnd stops, a tick
+    # would cancel the stop, see docs/service/lnd.md
     timers = ["charge-lnd.timer"] if "charge-lnd" in enabled_tests else []
     for unit in timers:
         succeed(f"systemctl stop {unit}")
@@ -611,10 +613,10 @@ def test_lnd_restart_on_clean_exit():
     # backend health check does when bitcoind stays unreachable. lnd must come
     # back on its own (`Restart = "always"`).
     #
-    # Pause the charge-lnd timer first: charge-lnd `requires` lnd, so a timer
-    # tick during this test would start lnd itself and hide a missing
-    # `Restart=`. RTL is bound to lnd and stops with it. Only lnd's own start
-    # starts RTL again, so RTL never starts lnd here.
+    # Pause the charge-lnd timer first. A tick needs a running lnd (`requisite`),
+    # so it fails if its requisite check runs while lnd's unit is deactivating.
+    # RTL is bound to lnd and stops with it. Only lnd's own start starts RTL
+    # again, so RTL never starts lnd here.
     timers = ["charge-lnd.timer"] if "charge-lnd" in enabled_tests else []
     for unit in timers:
         succeed(f"systemctl stop {unit}")
@@ -744,7 +746,8 @@ def test_lnd_macaroon_revocation():
 
     # The restart after deleting root keys must not undo a stop that came
     # first. A stop keeps the macaroons.
-    # charge-lnd `requires` lnd, so pause its timer.
+    # A charge-lnd tick would cancel that stop, see docs/service/lnd.md. So pause
+    # its timer.
     timers = ["charge-lnd.timer"] if "charge-lnd" in enabled_tests else []
     script = succeed(
         "systemctl show lnd -p ExecStartPost --value"

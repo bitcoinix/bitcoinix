@@ -64,7 +64,8 @@ def test_lndconnect_onion_lnd():
 # Impure: stops lnd, and starts it again with a socket left behind
 @test("lndconnect-onion-lnd-restart")
 def test_lndconnect_onion_lnd_restart():
-    # charge-lnd `requires` lnd, so a timer tick would start lnd during the test
+    # A charge-lnd tick needs a running lnd (`requisite`). While lnd stops, a tick
+    # would cancel the stop, see docs/service/lnd.md
     timers = ["charge-lnd.timer"] if "charge-lnd" in enabled_tests else []
     # The preceding tests use up the start limits of lnd and of RTL, which
     # lnd's start starts
