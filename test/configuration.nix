@@ -4779,6 +4779,78 @@ let
         { clightning = null; clightning-replication-mounts = null; }
       ];
     };
+    # SSHFS replication waits for the network and retries inside the mount
+    # unit's start up to `retryTimeout`, without setting TimeoutStartSec.
+    # Both SSHFS and local encrypted mounts lazily detach leftover FUSE mounts
+    # in script and postStop; local encrypted mounts don't add network ordering
+    # or retries.
+    testReplicationSshfsRetry = let
+      inspect = replication: let
+        services = replicationUnits replication;
+        unit = services.clightning-replication-mounts;
+        sc = unit.serviceConfig;
+      in {
+        wantsNetwork = lib.elem "network-online.target" unit.wants;
+        afterNetwork = lib.elem "network-online.target" unit.after;
+        timeoutStartSec = sc.TimeoutStartSec or null;
+        retryTimeout =
+          if lib.hasInfix "startMs + 300 * 1000" unit.script then 300
+          else if lib.hasInfix "startMs + 10 * 1000" unit.script then 10
+          else if lib.hasInfix "startMs + 0 * 1000" unit.script then 0
+          else null;
+        hasRetryLoop = lib.hasInfix "SSHFS mount failed" unit.script;
+        hasAttemptTimeout = lib.hasInfix "timeout -k 5s 55s" unit.script;
+        hasLazyUnmountInScript = lib.hasInfix "fusermount3 -u -z" unit.script;
+        hasLazyUnmountInPostStop = lib.hasInfix "fusermount3 -u -z" unit.postStop;
+        hasStartRequest = services ? clightning-replication-start-request;
+        restart = sc.Restart or null;
+        execStartPost = sc.ExecStartPost or null;
+        startLimit = unit.unitConfig.StartLimitIntervalSec or null;
+      };
+    in {
+      expr = {
+        sshfs = inspect { sshfs.destination = "user@host:dir"; };
+        sshfsEncrypted = inspect { sshfs.destination = "user@host:dir"; encrypt = true; };
+        sshfsShort = inspect { sshfs = { destination = "user@host:dir"; retryTimeout = 10; }; };
+        sshfsNoRetry = inspect { sshfs = { destination = "user@host:dir"; retryTimeout = 0; }; };
+        localEncrypted = inspect { local.directory = "/mnt/replica"; encrypt = true; };
+      };
+      expected = let
+        sshfsBase = {
+          wantsNetwork = true;
+          afterNetwork = true;
+          timeoutStartSec = null;
+          retryTimeout = 300;
+          hasRetryLoop = true;
+          hasAttemptTimeout = true;
+          hasLazyUnmountInScript = true;
+          hasLazyUnmountInPostStop = true;
+          hasStartRequest = false;
+          restart = null;
+          execStartPost = null;
+          startLimit = null;
+        };
+      in {
+        sshfs = sshfsBase;
+        sshfsEncrypted = sshfsBase;
+        sshfsShort = sshfsBase // { retryTimeout = 10; };
+        sshfsNoRetry = sshfsBase // { retryTimeout = 0; };
+        localEncrypted = {
+          wantsNetwork = false;
+          afterNetwork = false;
+          timeoutStartSec = null;
+          retryTimeout = null;
+          hasRetryLoop = false;
+          hasAttemptTimeout = false;
+          hasLazyUnmountInScript = true;
+          hasLazyUnmountInPostStop = true;
+          hasStartRequest = false;
+          restart = null;
+          execStartPost = null;
+          startLimit = null;
+        };
+      };
+    };
     # systemd splits these paths at whitespace and expands `%` specifiers, and `$`
     # in commands
     testReplicationQuotesLocalDirectory = let

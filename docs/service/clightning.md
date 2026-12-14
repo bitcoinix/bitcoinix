@@ -119,12 +119,45 @@ Also back up:
 
 2. Deploy. With `nix-bitcoin.generateSecrets`, this creates the SSH key
    `$secretsDir/clightning-replication-ssh-key`.
-   `clightning` starts only once the target accepts this key (step 3).
+   `clightning-replication-mounts` waits for `network-online.target` and retries
+   mounting the target with backoff (5 s up to 1 min, hard 60 s limit per
+   attempt) until `services.clightning.replication.sshfs.retryTimeout` (5
+   minutes by default) has passed. No new attempt starts after that deadline, so
+   on each start of the mount unit the SSHFS attempts can take up to
+   `retryTimeout` plus one attempt of up to 60 s while the target is unreachable
+   (the wait for `network-online.target` comes before it, and `gocryptfs` setup
+   with `encrypt` comes after it). A boot or a deploy that starts or restarts
+   the mount unit waits for that time, so the first deploy waits for step 3;
+   authorize the key in step 3 while it waits, or start `clightning` by hand
+   afterwards.
 
 3. To allow SSH access from the bitcoinix node to the target node, either
    use the remote node config below, or copy the contents of `$secretsDir/clightning-replication-ssh-key.pub`
    to the `authorized_keys` file of `user` (or use `ssh-copy-id`).
-   Then run `systemctl restart clightning` as root.
+   While `clightning-replication-mounts` is retrying, `clightning`'s start stays
+   queued and starts once a retry mounts the target. `systemctl stop clightning`
+   cancels the pending start, but a later deploy or `bitcoind` start queues it
+   again. Because NixOS installs units in `/etc/systemd/system`, which outranks
+   `systemctl mask --runtime`, mask `clightning.service` in
+   `/run/systemd/system.control` as root to keep it down:
+
+   ```bash
+   install -d -m 0755 /run/systemd/system.control
+   ln -s /dev/null /run/systemd/system.control/clightning.service
+   systemctl daemon-reload
+   systemctl show -p LoadState clightning
+   systemctl stop clightning.service
+   ```
+
+   Confirm `LoadState=masked` before continuing. This mask lasts until reboot,
+   so keep the node running until you are done, or set
+   `services.clightning.enable = false` and
+   `services.clightning.replication.enable = false`, then deploy before
+   rebooting. To undo it,
+   remove `/run/systemd/system.control/clightning.service` and run
+   `systemctl daemon-reload`. If the target stays unreachable past the retry
+   deadline, `clightning`'s start fails on the mount dependency, so after a
+   longer outage run `systemctl start clightning` as root.
 
 4. You can restrict the bitcoinix node's capabilities on the SSHFS target
    to SFTP access in a chroot.
