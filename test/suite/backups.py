@@ -108,6 +108,8 @@ def test_backups():
         ("btcpayserver", "var/backup/postgresql/nbxplorer.sql.gz"),
         # Holds RTL's 2FA secret
         ("rtl", "var/lib/rtl/RTL-Config.json"),
+        # The test wallet has no mnemonic, see the barkd test
+        ("barkd", "var/lib/barkd/auth_token"),
     ]
     actual_files = backup_files()
 
@@ -149,3 +151,135 @@ def test_backups():
         succeed("systemctl start duplicity")
         actual_files = backup_files()
         assert_file_exists("var/backup/postgresql/btcpaydb.sql.gz")
+
+    if "barkd" in enabled_tests:
+        check_barkd_backup(backup_files, run_duplicity)
+
+
+def check_barkd_backup(backup_files, run_duplicity):
+    """barkd writes its SQLite database while the backup runs. The backup has a
+    consistent copy instead, together with the mnemonic that belongs to it, and
+    never the live database, its journal or the live mnemonic."""
+    data = test_data["barkd"]
+    data_dir = data["dataDir"]
+    db = f"{data_dir}/db.sqlite"
+    db_q, journal_q = shlex.quote(db), shlex.quote(f"{db}-journal")
+    mnemonic = shlex.quote(f"{data_dir}/mnemonic")
+    current = "/var/lib/barkd-backup/current"
+    copy, mnemonic_copy = f"{current}/db.sqlite", f"{current}/mnemonic"
+    as_barkd = f"runuser -u {data['user']} --"
+    # The test VMs have no Ark server, so barkd has no wallet. Stand in for it with
+    # the BIP39 test mnemonic and a database with Bark's table of wallet properties.
+    words = " ".join(["abandon"] * 11 + ["about"])
+    succeed(f"printf %s '{words}' | {as_barkd} tee {mnemonic} > /dev/null")
+    fingerprint = succeed(f"{data['fingerprintTool']} < {mnemonic}").strip()
+    # The key at m/350' of the test mnemonic, see `fingerprintTool` in modules/barkd.nix
+    assert fingerprint == "53bdf6b1", fingerprint
+    properties = f"INSERT INTO bark_properties VALUES (1, '{fingerprint}')"
+    succeed(f"""{as_barkd} sqlite3 {db_q} "CREATE TABLE bark_properties(id, fingerprint)" "{properties}" """)
+    # A writer that dies inside a transaction leaves a hot journal behind
+    status, _ = machine.execute(
+        f"{as_barkd} sqlite3 {db_q} 'PRAGMA cache_size=1' 'BEGIN' 'CREATE TABLE big(x)'"
+        " 'WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<5000)"
+        " INSERT INTO big SELECT randomblob(500) FROM c' '.shell kill -9 $PPID'"
+    )
+    assert status != 0
+    succeed(f"test -e {journal_q}")
+    # Left by a wallet creation that barkd moved into place, see modules/barkd.nix
+    staged = shlex.quote(f"{data_dir}/wallet-create.done")
+    succeed(f"{as_barkd} mkdir {staged}", f"{as_barkd} touch {staged}/test-file")
+    # NWC connections, which can belong to another wallet than the copy, and the
+    # temp file of an atomic write of them
+    nwc, nwc_temp = f"{data_dir}/nwc.json", f"{data_dir}/.nwc.json.temp.1.0.tmp"
+    succeed(f"{as_barkd} touch {shlex.quote(nwc)} {shlex.quote(nwc_temp)}")
+
+    succeed("systemctl start duplicity")
+    files = backup_files()
+    for path in [db, f"{db}-journal", f"{data_dir}/mnemonic", f"{data_dir}/wallet-create.done", nwc, nwc_temp]:
+        if path.lstrip("/") in files:
+            raise Exception(f"Backup includes '{path}'.")
+    for path in [copy, mnemonic_copy]:
+        if path.lstrip("/") not in files:
+            raise Exception(f"Backup has no '{path}': {files}")
+    for path in [copy, mnemonic_copy]:
+        assert_file_metadata(path, owner=data["user"], mode="600")
+    succeed(f"cmp {mnemonic} {mnemonic_copy}")
+    # The copy has only the committed data
+    assert_full_match(f"sqlite3 {copy} 'SELECT name FROM sqlite_master'", "bark_properties\n")
+
+    # The wallet changes after the copy, before duplicity reads the files: the backup
+    # keeps the pair of the copy. The drop-in runs after the module's preStart, which
+    # starts barkd-backup.
+    other_words = " ".join(["zoo"] * 11 + ["wrong"])
+    swap = "/run/barkd-backup-test-swap"
+    swap_script = "\n".join([
+        "#!/bin/sh",
+        "set -e",
+        # The unit's PATH has neither runuser nor sqlite3
+        "PATH=/run/current-system/sw/bin",
+        f"{as_barkd} cp {swap}.mnemonic {mnemonic}",
+        f"{as_barkd} sqlite3 {db_q} \"UPDATE bark_properties SET fingerprint = 'swapped'\"",
+    ]) + "\n"
+    drop_in = f"[Service]\nExecStartPre=+{swap}\n"
+    succeed(
+        f"printf %s '{other_words}' > {swap}.mnemonic",
+        f"printf %s {shlex.quote(swap_script)} > {swap}",
+        f"chmod +x {swap}",
+        "mkdir -p /run/systemd/system/duplicity.service.d",
+        f"printf %s {shlex.quote(drop_in)} > /run/systemd/system/duplicity.service.d/barkd-swap.conf",
+        "systemctl daemon-reload",
+        "systemctl start duplicity",
+        "rm -r /run/systemd/system/duplicity.service.d",
+        "systemctl daemon-reload",
+    )
+    succeed(f"cmp {swap}.mnemonic {mnemonic}")
+    restored = "/tmp/barkd-backup-restored"
+    for name in ["mnemonic", "db.sqlite"]:
+        succeed(f"{run_duplicity} restore --path-to-restore {current.lstrip('/')}/{name}"
+                f" file:///var/lib/localBackups {restored}-{name}")
+    assert_full_match(f"cat {restored}-mnemonic", re.escape(words))
+    assert_full_match(f"sqlite3 {restored}-db.sqlite 'SELECT fingerprint FROM bark_properties'", f"{fingerprint}\n")
+    succeed(
+        f"rm -r {swap} {swap}.mnemonic {restored}-mnemonic {restored}-db.sqlite {shlex.quote(nwc)} {shlex.quote(nwc_temp)}",
+        f"printf %s '{words}' | {as_barkd} tee {mnemonic} > /dev/null",
+        f"""{as_barkd} sqlite3 {db_q} "UPDATE bark_properties SET fingerprint = '{fingerprint}'" """,
+    )
+
+    def assert_backup_fails(error):
+        machine.fail("systemctl start duplicity")
+        assert_full_match("systemctl show -P Result barkd-backup", "exit-code\n")
+        succeed(f"journalctl -u barkd-backup -g {shlex.quote(error)}")
+        # A failed backup leaves no copy behind
+        machine.fail(f"test -e {current} || test -e /var/lib/barkd-backup/.next")
+
+    # A data dir that barkd can't search hides the wallet from the checks, unlike an
+    # empty one (see below)
+    data_dir_q = shlex.quote(data_dir)
+    succeed(f"chmod 600 {data_dir_q}")
+    try:
+        assert_backup_fails("barkd can't access its data dir")
+    finally:
+        succeed(f"chmod 700 {data_dir_q}")
+    # A database without wallet properties, e.g. one that Bark created for a mnemonic alone
+    succeed(f"{as_barkd} sqlite3 {db_q} 'DELETE FROM bark_properties'")
+    assert_backup_fails("has no wallet properties")
+    # A database of another wallet, e.g. while a restore replaces the wallet
+    succeed(f"""{as_barkd} sqlite3 {db_q} "INSERT INTO bark_properties VALUES (1, 'deadbeef')" """)
+    assert_backup_fails("doesn't belong to the database")
+    succeed(f"{as_barkd} sqlite3 {db_q} 'DELETE FROM bark_properties' \"{properties}\"")
+    # barkd stopped between moving a new wallet's database and its mnemonic into place
+    succeed(f"mv {mnemonic} {staged}/mnemonic")
+    assert_backup_fails("hasn't finished moving a new Bark wallet")
+    # A database without a mnemonic, or with an empty one
+    succeed(f"rm -r {staged}")
+    assert_backup_fails("has a database, but no readable mnemonic")
+    succeed(f"{as_barkd} touch {mnemonic}")
+    assert_backup_fails("has a database, but no readable mnemonic")
+    # Without a wallet, the backup has no copy
+    succeed(f"rm -f {mnemonic} {db_q} {journal_q}", "systemctl start duplicity")
+    if any(path.lstrip("/") in backup_files() for path in [copy, mnemonic_copy]):
+        raise Exception("Backup has a barkd wallet copy although there is no wallet.")
+    # A mnemonic without its database
+    succeed(f"{as_barkd} touch {mnemonic}")
+    assert_backup_fails("has a mnemonic, but no database")
+    succeed(f"rm {mnemonic}", "systemctl start duplicity")

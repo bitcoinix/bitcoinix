@@ -49,6 +49,9 @@ def test_regtest():
 
     if enabled("btcpayserver"):
         machine.wait_until_succeeds(log_has_string("nbxplorer", f"At height: {num_blocks}"))
+        # Test `tor-socks-proxy` restarts BTCPay with Tor's SOCKS socket
+        machine.wait_until_succeeds(current_run_log_has_string("btcpayserver", "Now listening on"))
+        wait_for_open_port(ip("btcpayserver"), 23000)
         # BTCPay 2.4.5 blocks outbound requests to private addresses by default
         # and the internal lnd REST API is one. The `btcpayserver` test curls lnd
         # itself, so only a Greenfield request exercises BTCPay's own HTTP client.

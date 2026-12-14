@@ -327,6 +327,12 @@ let
 
   optionalAttr = cond: name: if cond then name else null;
 
+  # A path for systemd path lists like `ReadWritePaths` and for tmpfiles rules.
+  # Both split at whitespace, unquote the words and expand `%` specifiers, so
+  # quote the path to keep it one word. Exec lines also expand `$`, see
+  # `utils.escapeSystemdExecArg`.
+  unitPath = path: ''"${replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] path}"'';
+
   # The path that the kernel opens for the absolute `path`. The kernel drops
   # empty parts and `.`, applies `..`, and follows the /var/run -> /run link
   # that NixOS always has where the walk reaches it. Other links stay as they are.

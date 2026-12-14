@@ -205,6 +205,14 @@
   #   onchain.enable = false;
   # };
 
+  ### Bark
+  # Set this to enable barkd, the REST daemon of Bark, a wallet for the Ark protocol.
+  # By default, it uses signet with Second's public Ark server and Esplora server.
+  # On mainnet, set `services.barkd.chainSource = "bitcoind";`.
+  # The wallet mnemonic is created in /var/lib/barkd/mnemonic. Back it up.
+  # See https://docs.bitcoinix.net/service/barkd.html
+  # services.barkd.enable = true;
+
   ### Hardware wallets
   # Enable the following to allow using hardware wallets.
   # See https://github.com/bitcoin-core/HWI for more information.

@@ -773,6 +773,138 @@ def test_unbeholden_wallet():
     )
 
 
+@test("barkd")
+def test_barkd():
+    data = test_data["barkd"]
+    user, data_dir = data["user"], data["dataDir"]
+    assert_running("barkd")
+    url = f"http://{ip('barkd')}:{data['port']}"
+    wait_for_open_port(ip("barkd"), data["port"])
+    assert_full_match(f"curl -fsS {url}/ping", "pong")
+    # All other endpoints require the auth token
+    assert_full_match(f"curl -sS -o /dev/null -w '%{{http_code}}' {url}/api/v1/wallet", "401")
+    # Bark requires a data dir that is accessible by its owner only
+    assert_file_metadata(data_dir, owner=user, mode="700")
+    # config.toml can hold the bitcoind RPC password
+    assert_file_metadata(f"{data_dir}/config.toml", owner=user, mode="600")
+    # barkd logs to the journal only
+    machine.fail(f"test -e {shlex.quote(data_dir + '/debug.log')}")
+    # A wallet creation that barkd's preStart didn't finish leaves its staging dir
+    # behind. barkd removes it on start, so that Bark accepts the data dir again.
+    staging = shlex.quote(f"{data_dir}/wallet-create.tmp")
+    succeed(
+        f"runuser -u {user} -- mkdir {staging}",
+        f"runuser -u {user} -- touch {staging}/mnemonic {staging}/db.sqlite",
+        "systemctl restart barkd",
+    )
+    assert_running("barkd")
+    wait_for_open_port(ip("barkd"), data["port"])
+    machine.fail(f"test -e {staging}")
+    # Wallet creation gets the proxy from the environment, see modules/barkd.nix
+    env = succeed("systemctl show -p Environment --value barkd")
+    if data["torProxy"] != ("ALL_PROXY=socks5h://" in env):
+        raise Exception(f"Unexpected barkd environment: {env}")
+    # The operator can call the API via barkd-cli
+    assert_full_match("runuser -u operator -- barkd-cli wallet", re.escape('{"fingerprint":null}'))
+    if "netns-isolation" not in enabled_tests:
+        # barkd-cli doesn't send the token to another user who listens on barkd's port
+        spoof = "barkd-test-spoof"
+        spoof_out = f"/run/{spoof}.out"
+        succeed(
+            "systemctl stop barkd",
+            f"systemd-run --unit={spoof} --uid=nobody --property=StandardOutput=file:{spoof_out}"
+            f" $(command -v nc) -lk {ip('barkd')} {data['port']}",
+        )
+        wait_for_open_port(ip("barkd"), data["port"])
+        status, out = machine.execute("runuser -u operator -- barkd-cli wallet 2>&1")
+        if status == 0 or "Not sending the auth token" not in out:
+            raise Exception(f"Unexpected barkd-cli result: {out}")
+        # The listener records what it receives
+        machine.execute(f"curl -sS -m 2 -H 'X-Probe: 1' http://{ip('barkd')}:{data['port']}/")
+        succeed(f"systemctl stop {spoof}", f"grep -q X-Probe {spoof_out}", "systemctl start barkd")
+        machine.fail(f"grep -q Authorization {spoof_out}")
+        assert_running("barkd")
+        wait_for_open_port(ip("barkd"), data["port"])
+
+    # Without `auth_token`, barkd creates a new token, and the old one stops working.
+    # The restores in docs/service/barkd.md rely on this.
+    token_file = shlex.quote(f"{data_dir}/auth_token")
+    old_token = succeed(f"cat {token_file}").strip()
+    succeed("systemctl stop barkd", f"rm {token_file}", "systemctl start barkd")
+    assert_running("barkd")
+    wait_for_open_port(ip("barkd"), data["port"])
+    if succeed(f"cat {token_file}").strip() in ("", old_token):
+        raise Exception("barkd didn't create a new auth token.")
+    assert_full_match(
+        f"curl -sS -o /dev/null -w '%{{http_code}}' -H {shlex.quote(f'Authorization: Bearer {old_token}')} {url}/api/v1/wallet",
+        "401",
+    )
+    assert_full_match("runuser -u operator -- barkd-cli wallet", re.escape('{"fingerprint":null}'))
+
+    # Run barkd's preStart on its own, because a failed start of barkd would fail
+    # later `assert_running` checks
+    match = re.search(r"path=(\S+/barkd-pre-start) ", succeed("systemctl show -P ExecStartPre barkd"))
+    assert match
+    pre_start = match.group(1)
+
+    def assert_pre_start_fails(error):
+        status, out = machine.execute(f"runuser -u {user} -- {pre_start} 2>&1")
+        if status == 0 or error not in out:
+            raise Exception(f"Unexpected barkd preStart result: {out}")
+
+    # barkd doesn't start with a mnemonic but no database, for which Bark would
+    # create an empty one
+    mnemonic, db = shlex.quote(f"{data_dir}/mnemonic"), shlex.quote(f"{data_dir}/db.sqlite")
+    succeed(f"runuser -u {user} -- touch {mnemonic}")
+    assert_pre_start_fails("Not starting barkd: the Bark wallet has a mnemonic, but no database")
+    machine.fail(f"test -e {db}")
+    succeed(f"rm {mnemonic}")
+
+    if data["chainSource"] == "bitcoind":
+        machine.wait_until_succeeds("bitcoin-cli getindexinfo txindex | jq -e '.txindex.synced'")
+        # Wallet creation passes the checks of the chain source (bitcoind RPC
+        # auth, txindex) and then fails because no Ark server runs in the test VM
+        status, out = machine.execute(
+            "runuser -u operator -- barkd-cli wallet/create"
+            f""" --json '{{"network":"{data["network"]}"}}' 2>&1"""
+        )
+        if status == 0 or "Failed to connect to Ark server" not in out:
+            raise Exception(f"Unexpected wallet creation result: {out}")
+        # The failed creation leaves no wallet files behind, but keeps the config
+        machine.fail(f"test -e {mnemonic}")
+        config = shlex.quote(f"{data_dir}/config.toml")
+        succeed(f"test -e {config}")
+
+        # barkd doesn't start, and keeps its config, if it can't read the RPC password
+        password = "/secrets/bitcoin-rpcpassword-barkd"
+        mode = succeed(f"stat -c %a {password}").strip()
+        config_hash = succeed(f"sha256sum {config}")
+        succeed(f"chmod 400 {password}")
+        try:
+            assert_pre_start_fails("Can't read the bitcoind RPC password")
+        finally:
+            succeed(f"chmod {mode} {password}")
+        assert_full_match(f"sha256sum {config}", re.escape(config_hash))
+
+        # The backup checks for Bark's table of wallet properties, see
+        # modules/backups.nix. `--force` creates a wallet without the Ark server.
+        wallet = "/var/lib/barkd-schema-test"
+        netns = "ip netns exec nb-barkd " if "netns-isolation" in enabled_tests else ""
+        succeed(
+            f"install -d -o {user} -m 700 {wallet}",
+            f"install -o {user} -m 600 {config} {wallet}/config.toml",
+            f"{netns}runuser -u {user} -- bark --datadir {wallet} --no-logfile"
+            f" create --{data['network']} --force",
+        )
+        assert_full_match(f"sqlite3 {wallet}/db.sqlite 'SELECT count(*) FROM bark_properties'", "1\n")
+        # The backup also checks that the mnemonic belongs to the database with the
+        # fingerprint that Bark stores
+        fingerprint = succeed(f"sqlite3 {wallet}/db.sqlite 'SELECT fingerprint FROM bark_properties'")
+        assert re.fullmatch(r"[0-9a-f]{8}\n", fingerprint), fingerprint
+        assert_full_match(f"{data['fingerprintTool']} < {wallet}/mnemonic", re.escape(fingerprint))
+        succeed(f"rm -rf {wallet}")
+
+
 @test("nodeinfo")
 def test_nodeinfo():
     status, _ = machine.execute("systemctl is-enabled --quiet onion-addresses 2> /dev/null")
