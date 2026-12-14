@@ -53,8 +53,8 @@ hash=$(nix flake prefetch --json "git+$repo?ref=refs/tags/v$latest" | jq -r .has
 [[ $hash == sha256-* ]]
 sed -i -E \
     -e "s|^( *version = )\"[^\"]+\";$|\1\"$latest\";|" \
-    -e "s|^( *hash = )\"[^\"]+\";$|\1\"$hash\";|" \
+    -e "s|^( *srcHash = )\"[^\"]+\";$|\1\"$hash\";|" \
     "$file"
 grep -q "version = \"$latest\";" "$file"
-grep -q "hash = \"$hash\";" "$file"
+grep -q "srcHash = \"$hash\";" "$file"
 echo "Updated $file. Review $changelog"

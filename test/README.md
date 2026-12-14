@@ -125,7 +125,8 @@ of `examples/krops/deploy.nix`, checks that it doesn't pipe `nixos-rebuild` thro
 runs [../examples/deploy-krops.sh](../examples/deploy-krops.sh), which deploys a node to a QEMU
 VM twice, the second time with a `TMPDIR` too long for an SSH control socket, and requires KVM.
 It also checks that other users can't access populate's state directory `/var/src/.populate`
-or block deployments with its lock, and that populate refuses a `TMPDIR` with a space. The examples pin a release and its
+or take its lock, that activation keeps a lock another user took while the directory was
+public and populate replaces it, and that populate works with a `TMPDIR` with a space. The examples pin a release and its
 `configVersion`; the script locks them to the checkout and uses root `version.nix` for
 `configVersion`, retaining unreleased migration warnings.
 The `lint` matrix runs one job per linter of [lint.nix](./lint.nix), reported as
