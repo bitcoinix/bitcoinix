@@ -374,15 +374,20 @@ def test_clightning():
 
 def check_lightning_cli_config(data_dir, user):
     """Root runs lightning-cli as the clightning user, which owns the config that
-    lightning-cli reads. So an include in that config can't open a file of root."""
+    lightning-cli reads. So an include in that config can't open a file of root.
+    lightning-cli gets a copy of the config with the include. With the include in
+    the live config, clightning's clients would fail too, like RTL when it starts."""
     config = f"{data_dir}/config"
     canary = "/run/lightning-cli-test-canary"
+    copy_dir = "/run/lightning-cli-test"
+    copy = f"{copy_dir}/config"
     succeed(
         f"install -m 600 <(echo '# lightning-cli-test-canary') {canary}",
-        f"runuser -u {user} -- sh -c 'cp -p {config} {config}.orig && echo include {canary} >> {config}'",
+        f"install -d -o {user} -m 700 {copy_dir}",
+        f"runuser -u {user} -- sh -c 'cp {config} {copy} && echo include {canary} >> {copy}'",
     )
-    status, output = machine.execute("lightning-cli getinfo 2>&1")
-    succeed(f"runuser -u {user} -- mv -T {config}.orig {config}", f"rm {canary}")
+    status, output = machine.execute(f"lightning-cli --conf={copy} getinfo 2>&1")
+    succeed(f"rm -r {canary} {copy_dir}")
     assert status != 0 and f"Opening and reading {canary}: Permission denied" in output, output
 
 
