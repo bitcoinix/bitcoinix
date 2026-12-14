@@ -10,10 +10,14 @@
 #
 # The build fails when `PrivateNetwork`, `NetworkNamespacePath`,
 # `BindNetworkInterface` or `BindToDevice` may give tor.service or the socket
-# unit a network of its own. The socket would open the port in the host
+# unit a network of its own, or when `BindNetworkInterface` is set on the
+# socket's slice or a parent slice. The socket would open the port in the host
 # namespace, and systemd doesn't order a socket unit after the namespace that
 # it joins. Set `unix = null` instead, and Tor binds the port in its namespace
-# itself.
+# itself. The build also fails when `SocketBindDeny` or a `BPFProgram` hook
+# that runs when a socket is created, configured or bound is set on one of
+# these slices, because it can block the socket's own bind and leave the port
+# free.
 { config, lib, pkgs, utils, ... }:
 
 with lib;
@@ -46,6 +50,7 @@ let
   # applies to the socket when it opens it.
   proxy = "tor-socks-proxy";
   socket = "${proxy}-${nbLib.listenerHash listenAddress listenerSettings}";
+  sliceCheck = nbLib.listenerSliceCheck (config.systemd.sockets.${socket}.socketConfig.Slice or null);
 
   # Tor's slice and network filters applied to its own listener
   listenerSettings = nbLib.listenerSettings config.systemd.services.tor.serviceConfig;
@@ -127,6 +132,46 @@ in {
           or "" for the others. To run Tor in a network of its own, set
           `services.tor.client.socksListenAddress.unix = null;`, so that Tor
           binds the port there itself.
+        '';
+      } {
+        assertion = !(sliceCheck ? invalidSlice);
+        message = ''
+          bitcoinix checks the slice of ${socket}.socket for
+          `BindNetworkInterface` and bind policies, but its `Slice` value
+          ${builtins.toJSON (sliceCheck.invalidSlice or null)}
+          is not a plain, well-formed slice name. Set one plain slice name
+          (like `nb-tor.slice` or `-.slice`), or omit `Slice` to use
+          `system.slice`.
+        '';
+      } {
+        assertion = !(sliceCheck ? boundSlice);
+        message = ''
+          bitcoinix holds Tor's SOCKS port with ${socket}.socket in the host
+          network namespace, and `BindNetworkInterface` on
+          ${toString (sliceCheck.boundSlice or "")} binds the held socket to one
+          interface, which breaks reaching the port on the other interfaces
+          (loopback included). bitcoinix reads only a missing setting or one
+          plain `""` as unset, and refuses other spellings such as `[ "eth0" "" ]`. Move
+          `systemd.services.tor` to another slice, set
+          `BindNetworkInterface = ""` on ${toString (sliceCheck.boundSlice or "")},
+          or set `services.tor.client.socksListenAddress.unix = null;`.
+        '';
+      } {
+        assertion = !(sliceCheck ? bindPolicySlice);
+        message = ''
+          systemd creates the socket that holds Tor's SOCKS port in the slice
+          of ${socket}.socket, which bitcoinix copies from `systemd.services.tor`.
+          A bind policy on that slice or a parent slice can block the socket
+          unit's own bind and leave the port unheld for another local user. So
+          bitcoinix refuses the bind policy on ${toString (sliceCheck.bindPolicySlice or "")}.
+          It refuses each `SocketBindDeny` entry after the last `""`, also one
+          for another address family, protocol or port, or one that a
+          `SocketBindAllow` entry covers. It also refuses `BPFProgram` hooks
+          that run when a socket is created, configured or bound, like `bind4`,
+          `post_bind4`, `sock_create` and `setsockopt`. Put the bind policy on
+          `systemd.services.tor`, which bitcoinix doesn't copy to the socket
+          unit, move `systemd.services.tor` to another slice, or set
+          `services.tor.client.socksListenAddress.unix = null;`.
         '';
       } {
         assertion = nbLib.listenerSettingsArePlain config.systemd.services.tor.serviceConfig;

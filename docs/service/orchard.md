@@ -64,7 +64,10 @@ Without network namespace isolation, a systemd socket reserves the HTTP port
 even while Orchard is stopped and proxies connections to its private Unix socket.
 `services.orchard.address` must be a numeric IP address without a zone ID, with or
 without network namespace isolation. With a host name, a zone ID or a socket path,
-evaluation fails.
+evaluation fails. The socket unit (`orchard-proxy-*.socket`) also takes the `Slice` and
+network filters of `orchard.service`. A switch that changes the address, port, slice or
+network filters frees the port for a moment, so deploy such a change with
+`nixos-rebuild boot` and reboot.
 
 Management operations use CDK's gRPC API with mutual TLS. The RPC
 listener stays on loopback, or the mint's private namespace address, independently
