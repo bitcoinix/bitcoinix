@@ -44,6 +44,7 @@ systemctl show bitcoind
 - [Unbeholden Wallet](service/unbeholden-wallet.md): connect the watch-only browser wallet.
 - [Cashu mint](service/cdk-mint.md): issue ecash backed by Lightning or optional on-chain payments.
 - [Orchard](service/orchard.md): manage the Cashu mint in a web dashboard.
+- [Bark](service/barkd.md): hold and send bitcoin off-chain with an Ark wallet.
 - [ZEUS](service/zeus.md): connect to LND or Core Lightning over Tor or WireGuard.
 - [Trezor](service/trezor.md): initialize and use a hardware wallet with HWI.
 

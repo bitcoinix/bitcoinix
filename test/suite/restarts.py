@@ -16,6 +16,9 @@ def test_restart_bitcoind():
     dependents = [
         unit for unit in ["lnd", "clightning", "electrs", "unbeholden-lnurl", "cdk-mintd"] if unit in enabled_tests
     ]
+    # barkd only depends on bitcoind when it is its chain source
+    if "barkd" in enabled_tests and test_data["barkd"]["chainSource"] == "bitcoind":
+        dependents.append("barkd")
 
     def state(unit):
         return succeed(f"systemctl show -P ActiveState {unit}").strip()

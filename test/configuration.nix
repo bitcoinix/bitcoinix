@@ -2259,6 +2259,7 @@ let
             imports = [ ../modules/presets/enable-tor.nix ];
             services.mempool.enable = true;
             services.orchard.enable = true;
+            services.barkd.enable = true;
           })
           # trustedcoin uses the SOCKS port also when Core Lightning doesn't, and
           # BTCPay Server always does
@@ -2340,7 +2341,7 @@ let
         clients = [
           [ "bitcoind" ]
           [ "bitcoind" "lnd" ]
-          [ "bitcoind" "clightning" "lnd" "mempool" "orchard" "unbeholden-lnurl" ]
+          [ "barkd" "bitcoind" "clightning" "lnd" "mempool" "orchard" "unbeholden-lnurl" ]
           [ "btcpayserver" "clightning" ]
           [ "bitcoind" ]
           [ "clightning" "lnd" "mempool" "unbeholden-lnurl" ]
@@ -3379,6 +3380,10 @@ let
         services.charge-lnd.enable = true;
         # Also enables cdk-mintd
         services.orchard.enable = true;
+        # Reads the RPC password with the bitcoind chain source
+        services.barkd = {
+          enable = true; network = "mainnet"; chainSource = "bitcoind"; arkServer = "https://ark.example.com";
+        };
         services.unbeholden-lnurl = {
           enable = true;
           settings.addresses.test = { description = "Bitcoinix test"; min_sendable = 1000; max_sendable = 1000000; };
@@ -3390,7 +3395,7 @@ let
       };
       inherit (config.systemd) services;
       wanted = [
-        "bitcoind" "btcpayserver" "btcpayserver-admin" "cdk-mintd" "clightning"
+        "barkd" "bitcoind" "btcpayserver" "btcpayserver-admin" "cdk-mintd" "clightning"
         "clightning-replication-mounts" "electrs" "fulcrum" "lnd" "mempool" "nbxplorer" "orchard"
         "rtl" "unbeholden-lnurl" "wireguard-wg-nb" "wireguard-wg-nb-peer-peer0"
       ];
@@ -4793,6 +4798,39 @@ let
         localDirMode = lib.hasPrefix "-:" localDirMode && lib.hasSuffix "/bin/chmod ug-s,go-w ${quoted}" localDirMode;
       };
       expected = { requiresMountsFor = [ quoted ]; readWritePaths = true; localDirMode = true; };
+    };
+    # Like testReplicationQuotesLocalDirectory, for barkd and its backup unit.
+    # With the bitcoind chain source, a switch runs setup-secrets before barkd,
+    # which reads its RPC password.
+    # barkd's tmpfiles rule takes over its data dir, so it must not be a shared one
+    testBarkdRejectsSharedDataDir = {
+      expr = map (dataDir: failsWith "must be a directory of barkd's own" (evaluate {
+        services.barkd = { enable = true; inherit dataDir; };
+      })) [ "/" "/var/lib" "//var//lib/." "/var/lib/barkd/.." "/var/lib/barkd" "/var/lib/barkd/./" ];
+      expected = [ true true true true false false ];
+    };
+    testBarkdQuotesDataDir = let
+      config = evaluate {
+        services.bitcoind.network = "regtest";
+        services.barkd = {
+          enable = true;
+          network = "regtest";
+          chainSource = "bitcoind";
+          arkServer = "http://127.0.0.1:3535";
+          dataDir = ''/var/lib/Bark Wallet's "a" \b %c $d'';
+        };
+        services.backups.enable = true;
+      };
+      inherit (config.systemd.services) barkd barkd-backup;
+      quoted = ''"/var/lib/Bark Wallet's \"a\" \\b %%c $d"'';
+    in {
+      expr = {
+        execStart = lib.hasInfix ''--datadir "/var/lib/Bark Wallet's \"a\" \\b %%c $$d" \'' barkd.serviceConfig.ExecStart;
+        readWritePaths = map (unit: lib.elem quoted unit.serviceConfig.ReadWritePaths) [ barkd barkd-backup ];
+        tmpfiles = lib.elem "d ${quoted} 0700 barkd barkd - -" config.systemd.tmpfiles.rules;
+        startsAfterSecrets = map (builtins.elem "nix-bitcoin-secrets.target") [ barkd.wants barkd.after ];
+      };
+      expected = { execStart = true; readWritePaths = [ true true ]; tmpfiles = true; startsAfterSecrets = [ true true ]; };
     };
     # Before 0.2.0, clightning started without the mount of its local replica
     testVersioningReplicationLocalMounts = let
