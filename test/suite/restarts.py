@@ -622,11 +622,19 @@ def test_lnd_restart_on_clean_exit():
         succeed(f"systemctl stop {unit}")
     assert_running("lnd")
     before = succeed("systemctl show -P InvocationID lnd").strip()
-    succeed("runuser -u operator -- lncli stop")
+    # lnd starts shutting down before it sends the reply to `lncli stop` and
+    # can close the connection before lncli has read the reply. lncli then
+    # fails with "code = Unavailable desc = error reading from server: EOF".
+    # Accept only that error. The restart and the clean exit are checked below.
+    status, output = machine.execute("runuser -u operator -- lncli stop 2>&1")
+    assert status == 0 or "code = Unavailable desc = error reading from server: EOF" in output, output
     # Right after `lncli stop`, lnd may still be active (shutting down).
     # Poll for a new invocation instead of polling `is-active`.
     machine.wait_until_succeeds(f"[[ $(systemctl show -P InvocationID lnd) != '{before}' ]]")
     machine.wait_for_unit("lnd")
+    # The stopped invocation exited with status 0. A failed exit would log
+    # "Failed with result" before systemd started the new invocation.
+    assert_no_failure("lnd")
     machine.wait_until_succeeds("runuser -u operator -- lncli getinfo")
     for unit in timers:
         succeed(f"systemctl start {unit}")
