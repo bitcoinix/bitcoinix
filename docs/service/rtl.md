@@ -17,8 +17,11 @@ fake login page and collect the password. So without `netns-isolation`, RTL list
 a unix socket, and systemd holds `services.rtl.address` and `port` with a socket unit,
 `rtl-proxy-*.socket`, also while RTL is stopped. The address must be a numeric IP
 address without a zone ID, with or without `netns-isolation`. With a host name, a zone
-ID or a socket path, evaluation fails. A switch that changes the address or port frees
-the port for a moment. In the tunnel, use the address and port that systemd holds.
+ID or a socket path, evaluation fails. The socket unit also takes the `Slice` and
+network filters of `rtl.service`. A switch that changes the address, port, slice or
+network filters frees the port for a moment, so deploy such a change with
+`nixos-rebuild boot` and reboot. In the tunnel, use the address and port that systemd
+holds.
 By default that's `127.0.0.1:3000`, as above. If you set another address or port, use
 those, with `127.0.0.1` for `0.0.0.0` and `[::1]` for `::`. With `localhost`, sshd may
 connect to `[::1]:3000`, which systemd doesn't hold with the default address.

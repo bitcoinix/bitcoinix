@@ -21,9 +21,11 @@ the admin password. So without `netns-isolation`, BTCPay Server listens on a uni
 and systemd holds `services.btcpayserver.address` and `port` with a socket unit,
 `btcpayserver-proxy-*.socket`, also while BTCPay Server is stopped. The address must be a
 numeric IP address without a zone ID, with or without `netns-isolation`. With a host name
-or a zone ID, evaluation fails. A switch that changes the address or port frees
-the port for a moment, so deploy such a change with `nixos-rebuild boot` and reboot. In the tunnel, use the address and port that systemd holds, as
-above, and not `localhost`.
+or a zone ID, evaluation fails. The socket unit also takes the `Slice` and network
+filters of `btcpayserver.service`. A switch that changes the address, port, slice or
+network filters frees the port for a moment, so deploy such a change with
+`nixos-rebuild boot` and reboot. In the tunnel, use the address and port that systemd
+holds, as above, and not `localhost`.
 
 BTCPay Server makes the first account that registers the server admin, which can use the
 internal Lightning node. So when BTCPay Server has no admin, the unit `btcpayserver-admin`

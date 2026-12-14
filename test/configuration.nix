@@ -98,7 +98,9 @@ let
   };
   # The generated file that a unit's script or command names. It keeps only the
   # file's own string context, so reading or using the file builds nothing else.
-  storePathIn = suffix: text: let
+  storePathIn = suffix: command: let
+    # A command can also be a list, one line each
+    text = toString command;
     strip = s: lib.removePrefix "--conf=" (lib.removePrefix "'" (lib.removeSuffix "'" s));
     path = strip (lib.findFirst (s: lib.hasSuffix suffix (strip s))
       (throw "No file ending in ${suffix}")
@@ -2575,6 +2577,41 @@ let
           systemd.sockets.${lib.removeSuffix ".socket" (lib.head config.nix-bitcoin.torSocksUnits)}
             = { inherit socketConfig; };
         }))) [ { PrivateNetwork = true; } { BindToDevice = "wg0"; } ];
+        # BindNetworkInterface on the socket's slice or a parent slice fails,
+        # and invalid Slice values on the service or socket are refused. A
+        # one-element list counts as the name and `[]` as unset.
+        sliceBindFail = [
+          (failsWith "nb.slice" (withTorService { Slice = "nb-tor.slice"; } {
+            systemd.slices.nb.sliceConfig.BindNetworkInterface = "eth0";
+          }))
+          (failsWith "nb.slice" (withTorService { Slice = [ "nb-tor.slice" ]; } {
+            systemd.slices.nb.sliceConfig.BindNetworkInterface = "eth0";
+          }))
+          (failsWith "well-formed" (withTorService { Slice = []; } {}))
+          (failsWith "nb.slice" (withTorService { Slice = "nb-tor.slice"; } (unixOff // {
+            systemd.slices.nb.sliceConfig.BindNetworkInterface = "eth0";
+          })))
+          (failsWith "not a plain, well-formed slice name" (withTorService { Slice = "nb--tor.slice"; } {}))
+          (failsWith "not a plain, well-formed slice name" (withTor ({ config, ... }: {
+            systemd.sockets.${lib.removeSuffix ".socket" (lib.head config.nix-bitcoin.torSocksUnits)}
+              = { socketConfig.Slice = "%p.slice"; };
+          })))
+        ];
+        # A bind policy on the socket's slice or a parent slice fails. Tor's own
+        # bind policy and `unix = null` pass. testWebProxyListeners checks how
+        # bitcoinix reads these settings.
+        bindPolicyFail = [
+          (failsWith "bind policy on nb.slice." (withTorService { Slice = "nb-tor.slice"; } {
+            systemd.slices.nb.sliceConfig.SocketBindDeny = "any";
+          }))
+          (failsWith "bind policy on nb-tor.slice." (withTorService { Slice = "nb-tor.slice"; } {
+            systemd.slices.nb-tor.sliceConfig.BPFProgram = "bind6:/sys/fs/bpf/nb-bind";
+          }))
+          (failedAssertions (withTorService { Slice = "nb-tor.slice"; SocketBindDeny = "any"; } {}) == [])
+          (failsWith "bind policy on nb.slice." (withTorService { Slice = "nb-tor.slice"; } (unixOff // {
+            systemd.slices.nb.sliceConfig.SocketBindDeny = "any";
+          })))
+        ];
         # netns-isolation runs Tor in the host namespace on nb-br
         netnsUnits = torEnforcedNetns.nix-bitcoin.torSocksUnits != [];
       };
@@ -2584,6 +2621,8 @@ let
         ownNetnsOptOut = [ false null false [] [] ];
         hostNetns = [ true "/run/tor-socks/socks" true [ "127.0.0.1:9050" ] [] ];
         socketNetnsFail = [ true true ];
+        sliceBindFail = [ true true false false true true ];
+        bindPolicyFail = [ true true true false ];
         netnsUnits = true;
       };
     };
@@ -2809,6 +2848,36 @@ let
               = { socketConfig.BindToDevice = "wg0"; };
           }))
         ];
+        sliceBindFail = [
+          (failsWith "nb.slice" (i2p {
+            systemd.services.i2pd.serviceConfig.Slice = "nb-i2p.slice";
+            systemd.slices.nb.sliceConfig.BindNetworkInterface = "eth0";
+          }))
+          (failsWith "nb.slice" (i2p {
+            systemd.services.i2pd.serviceConfig.Slice = [ "nb-i2p.slice" ];
+            systemd.slices.nb.sliceConfig.BindNetworkInterface = "eth0";
+          }))
+          (failsWith "well-formed" (withI2pdService { Slice = []; }))
+          (failsWith "not a plain, well-formed slice name" (withI2pdService { Slice = "nb--i2p.slice"; }))
+          (failsWith "not a plain, well-formed slice name" (i2p ({ config, ... }: {
+            systemd.sockets.${lib.removeSuffix ".socket" (lib.head config.nix-bitcoin.i2pdSamUnits)}
+              = { socketConfig.Slice = "%p.slice"; };
+          })))
+        ];
+        # A bind policy on the socket's slice or a parent slice fails, and
+        # i2pd's own bind policy passes. testWebProxyListeners checks how
+        # bitcoinix reads these settings.
+        bindPolicyFail = [
+          (failsWith "bind policy on nb.slice." (i2p {
+            systemd.services.i2pd.serviceConfig.Slice = "nb-i2p.slice";
+            systemd.slices.nb.sliceConfig.SocketBindDeny = "any";
+          }))
+          (failsWith "bind policy on nb-i2p.slice." (i2p {
+            systemd.services.i2pd.serviceConfig.Slice = "nb-i2p.slice";
+            systemd.slices.nb-i2p.sliceConfig.BPFProgram = "bind4:/sys/fs/bpf/nb-bind";
+          }))
+          (failedAssertions (withI2pdService { Slice = "nb-i2p.slice"; SocketBindDeny = "any"; }) == [])
+        ];
         localAssertions = failedAssertions local;
         # bitcoind's I2P needs the SAM port that the socket holds
         samOffFails = failsWith "bitcoind's I2P uses i2pd's SAM port" (i2p { services.i2pd.settings.sam.enabled = lib.mkForce false; });
@@ -2862,6 +2931,8 @@ let
         bitcoindBinds = [ true true true ];
         disabledUnits = [ [] [] ];
         ownNetnsFail = [ true true ];
+        sliceBindFail = [ true true false true true ];
+        bindPolicyFail = [ true true true ];
         localAssertions = [];
         samOffFails = true;
         remote = [ [] [] true ];
@@ -3507,7 +3578,7 @@ let
         (failedAssertions (evaluate { services.bitcoind = bitcoind; services.lnd.enable = true; }));
     in {
       expr = with ipv6; [
-        (lib.hasInfix "server=https://[::1]:8080/;" systemd.services.btcpayserver.serviceConfig.ExecStart)
+        (lib.hasInfix "server=https://[::1]:8080/;" (toString systemd.services.btcpayserver.serviceConfig.ExecStart))
         (lib.head services.tor.relay.onionServices.lnd.map).target.addr
       ] ++ clnrest "::1" "[::1]" ++ clnrest "[::1]" "[::1]" ++ clnrest "::" "[::]" ++ clnrest "[::]" "[::]"
         ++ map zmqRefused [
@@ -4830,6 +4901,341 @@ let
         (inspect { dataDir = ""; } { IPAddressDeny = "any"; })
       ];
       expected = [ [ null null true ] [ "localhost" null true ] [ null "any" true ] ];
+    };
+    # Dashboard proxy sockets copy the dashboard's slice and network filters,
+    # exclude hooks that block binding, order after nftables when needed, reject
+    # non-plain spellings, and rename the socket when copied settings change.
+    testWebProxyListeners = let
+      listenerKeys = [ "Slice" "IPAddressAllow" "IPAddressDeny" "IPIngressFilterPath" "IPEgressFilterPath"
+        "RestrictNetworkInterfaces" "BPFProgram" "NFTSet" "SocketBindAllow" "SocketBindDeny" ];
+      socketsOf = prefix: cfg: lib.filterAttrs (name: _: lib.hasPrefix prefix name) cfg.systemd.sockets;
+      socketOf = prefix: cfg: lib.head (lib.attrValues (socketsOf prefix cfg));
+      socketNameOf = prefix: cfg: lib.head (lib.attrNames (socketsOf prefix cfg));
+      rtl = extra: evaluate {
+        imports = [ extra ];
+        services.rtl = { enable = true; nodes.lnd.enable = true; };
+      };
+      btcpay = extra: evaluate { imports = [ extra ]; services.btcpayserver.enable = true; };
+      orchard = extra: evaluate { imports = [ extra ]; services.orchard.enable = true; };
+      filteredConfig = {
+        Slice = "nb-dash.slice";
+        IPAddressAllow = lib.mkForce "10.1.0.0/16";
+        IPAddressDeny = lib.mkForce "any";
+        IPIngressFilterPath = "/sys/fs/bpf/nb-in";
+        IPEgressFilterPath = "/sys/fs/bpf/nb-out";
+        RestrictNetworkInterfaces = "lo";
+        SocketBindAllow = "ipv4:tcp:3000";
+        SocketBindDeny = "any";
+        BPFProgram = [ "ingress:/sys/fs/bpf/nb-in" "egress:/sys/fs/bpf/nb-out" "bind4:/sys/fs/bpf/nb-bind" ];
+        NFTSet = "cgroup:inet:nb:dash";
+      };
+      dashFilters = prefix: cfg: let s = socketOf prefix cfg; in
+        [ (map (key: s.socketConfig.${key} or null) listenerKeys) s.after ];
+    in {
+      expr = {
+        # Default RTL socket has no nftables ordering and only RTL's IP allow/deny
+        defaultAfter = (socketOf "rtl-proxy-" (rtl {})).after;
+        # Copied settings, dropped bind4/SocketBindDeny, and nftables ordering
+        rtlFiltered = dashFilters "rtl-proxy-" (rtl {
+          systemd.services.rtl.serviceConfig = filteredConfig;
+          networking.nftables.enable = true;
+        });
+        # Without nftables enabled, NFTSet doesn't add nftables.service to `after`
+        nftablesOff = (socketOf "rtl-proxy-" (rtl {
+          systemd.services.rtl.serviceConfig.NFTSet = "cgroup:inet:nb:dash";
+          networking.nftables.enable = false;
+        })).after;
+        # With nftables enabled and no NFTSet, the socket doesn't order after nftables.service
+        nftablesNoSet = (socketOf "rtl-proxy-" (rtl {
+          networking.nftables.enable = true;
+        })).after;
+        # SocketBindAllow and SocketBindDeny stay on the dashboard service and don't rename the socket
+        socketBindDropped = let
+          baseName = socketNameOf "rtl-proxy-" (rtl {});
+          cfg = rtl {
+            systemd.services.rtl.serviceConfig = {
+              SocketBindAllow = "ipv4:tcp:3000";
+              SocketBindDeny = "any";
+            };
+          };
+          sc = (socketOf "rtl-proxy-" cfg).socketConfig;
+        in [ (sc.SocketBindAllow or null) (sc.SocketBindDeny or null)
+             (socketNameOf "rtl-proxy-" cfg == baseName) ];
+        # Plain non-IP BPF hooks pass the assertion, are omitted from the socket,
+        # and don't rename the socket unit.
+        bindOnlyBpf = let
+          baseName = socketNameOf "rtl-proxy-" (rtl {});
+          cfg = rtl {
+            systemd.services.rtl.serviceConfig.BPFProgram = "bind4:/sys/fs/bpf/nb-bind";
+          };
+        in [ (failedAssertions cfg) ((socketOf "rtl-proxy-" cfg).socketConfig.BPFProgram or null)
+             (socketNameOf "rtl-proxy-" cfg == baseName) ];
+        # All three dashboards copy their slice and network filters to their proxy socket
+        btcpayAndOrchard = let
+          b = btcpay { systemd.services.btcpayserver.serviceConfig = { Slice = "nb-btc.slice"; RestrictNetworkInterfaces = "lo"; }; };
+          o = orchard { systemd.services.orchard.serviceConfig = { Slice = "nb-orc.slice"; RestrictNetworkInterfaces = "lo"; }; };
+        in [
+          (socketOf "btcpayserver-proxy-" b).socketConfig.Slice
+          (socketOf "btcpayserver-proxy-" b).socketConfig.RestrictNetworkInterfaces
+          (socketOf "orchard-proxy-" o).socketConfig.Slice
+          (socketOf "orchard-proxy-" o).socketConfig.RestrictNetworkInterfaces
+        ];
+        # Non-plain spellings fail the assertion on every dashboard, but not under netns-isolation
+        unplainFail = [
+          (failsWith "must not use % specifiers" (rtl { systemd.services.rtl.serviceConfig.Slice = "net-%p.slice"; }))
+          (failsWith "must not use % specifiers" (rtl { systemd.services.rtl.serviceConfig.Slice = "nb.slice\\"; }))
+          (failsWith "must not use % specifiers" (rtl { systemd.services.rtl.serviceConfig.BPFProgram = " ingress:/x"; }))
+          (failsWith "must not use % specifiers" (btcpay { systemd.services.btcpayserver.serviceConfig.Slice = "net-%p.slice"; }))
+          (failsWith "must not use % specifiers" (orchard { systemd.services.orchard.serviceConfig.Slice = "net-%p.slice"; }))
+          (failsWith "must not use % specifiers" (rtl {
+            nix-bitcoin.netns-isolation.enable = true;
+            systemd.services.rtl.serviceConfig.Slice = "net-%p.slice";
+          }))
+        ];
+        # Giving the dashboard or its socket unit a network of their own fails without netns-isolation
+        ownNetnsFail = let
+          baseName = socketNameOf "rtl-proxy-" (rtl {});
+        in [
+          (failsWith "breaks reaching the port" (rtl { systemd.services.rtl.serviceConfig.PrivateNetwork = true; }))
+          (failsWith "breaks reaching the port" (rtl { systemd.services.rtl.serviceConfig.NetworkNamespacePath = "/run/netns/rtl"; }))
+          (failsWith "breaks reaching the port" (rtl { systemd.services.rtl.serviceConfig.BindNetworkInterface = "wg0"; }))
+          (failsWith "breaks reaching the port" (rtl { systemd.sockets.${baseName}.socketConfig.PrivateNetwork = true; }))
+          (failsWith "breaks reaching the port" (rtl { systemd.sockets.${baseName}.socketConfig.BindToDevice = "wg0"; }))
+          (failsWith "breaks reaching the port" (rtl { systemd.services.rtl.serviceConfig.PrivateNetwork = lib.mkForce false; }))
+          (failsWith "breaks reaching the port" (rtl {
+            nix-bitcoin.netns-isolation.enable = true;
+            systemd.services.rtl.serviceConfig.BindNetworkInterface = "wg0";
+          }))
+        ];
+        # BindNetworkInterface on the socket's slice, its dash-prefix drop-ins,
+        # or any parent slice fails and names that unit (including slices
+        # matched via `name` or `aliases`, and non-plain spellings such as
+        # `[ "eth0" "" ]`); an unrelated bound slice, plain "" or
+        # netns-isolation passes.
+        sliceBindFail = [
+          (failsWith "nb.slice" (rtl {
+            systemd.services.rtl.serviceConfig.Slice = "nb-dash.slice";
+            systemd.slices.nb.sliceConfig.BindNetworkInterface = "eth0";
+          }))
+          (failsWith "nb.slice" (rtl {
+            systemd.services.rtl.serviceConfig.Slice = "nb-dash.slice";
+            systemd.slices.alias = {
+              name = lib.mkForce "nb.slice";
+              sliceConfig.BindNetworkInterface = "eth0";
+            };
+          }))
+          (failsWith "nb-.slice" (rtl {
+            systemd.services.rtl.serviceConfig.Slice = "nb-dash.slice";
+            systemd.slices."nb-" = {
+              overrideStrategy = "asDropin";
+              sliceConfig.BindNetworkInterface = "eth0";
+            };
+          }))
+          (failsWith "nb.slice" (rtl {
+            systemd.services.rtl.serviceConfig.Slice = "nb.slice";
+            systemd.slices.real = {
+              aliases = [ "nb.slice" ];
+              sliceConfig.BindNetworkInterface = "eth0";
+            };
+          }))
+          (failsWith "one plain" (rtl {
+            systemd.services.rtl.serviceConfig.Slice = "nb-dash.slice";
+            systemd.slices.nb.sliceConfig.BindNetworkInterface = [ "eth0" "" ];
+          }))
+          (failsWith "system.slice" (rtl {
+            systemd.slices.system.sliceConfig.BindNetworkInterface = "eth0";
+          }))
+          (failsWith "-.slice" (rtl {
+            systemd.services.rtl.serviceConfig.Slice = "nb-dash.slice";
+            systemd.slices."-".sliceConfig.BindNetworkInterface = "eth0";
+          }))
+          (failsWith "nb.slice" (rtl {
+            systemd.services.rtl.serviceConfig.Slice = "nb-dash.slice";
+            systemd.slices.nb.sliceConfig.BindNetworkInterface = "";
+          }))
+          (failedAssertions (rtl {
+            systemd.services.rtl.serviceConfig.Slice = "nb-dash.slice";
+            systemd.slices.other.sliceConfig.BindNetworkInterface = "eth0";
+          }) == [])
+          (failsWith "nb.slice" (rtl {
+            nix-bitcoin.netns-isolation.enable = true;
+            systemd.services.rtl.serviceConfig.Slice = "nb-dash.slice";
+            systemd.slices.nb.sliceConfig.BindNetworkInterface = "eth0";
+          }))
+        ];
+        # `SocketBindDeny` or a BPF hook that runs when a socket is created,
+        # configured or bound, on the socket's slice, its dash-prefix drop-ins
+        # or a parent slice, can block the socket's own bind. Only the entries
+        # after the last "" count, and an entry with a line continuation counts
+        # anywhere. The service's own bind policy and other BPF hooks on the
+        # slice pass. With BindNetworkInterface on the same slice, only that
+        # message shows.
+        bindPolicyFail = let
+          dash = module: rtl {
+            imports = [ module ];
+            systemd.services.rtl.serviceConfig.Slice = "nb-dash.slice";
+          };
+          blocks = slice: failsWith "bind policy on ${slice}.";
+          denyOn = slice: SocketBindDeny: dash { systemd.slices.${slice}.sliceConfig = { inherit SocketBindDeny; }; };
+          bpfOn = slice: BPFProgram: dash { systemd.slices.${slice}.sliceConfig = { inherit BPFProgram; }; };
+          bothOnNb = dash {
+            systemd.slices.nb.sliceConfig = { BindNetworkInterface = "eth0"; SocketBindDeny = "any"; };
+          };
+        in [
+          (blocks "nb.slice" (denyOn "nb" "any"))
+          (blocks "nb-dash.slice" (denyOn "nb-dash" "any"))
+          (blocks "nb-.slice" (dash {
+            systemd.slices."nb-" = {
+              overrideStrategy = "asDropin";
+              sliceConfig.SocketBindDeny = "any";
+            };
+          }))
+          (blocks "system.slice" (rtl { systemd.slices.system.sliceConfig.SocketBindDeny = "ipv4:tcp:3000"; }))
+          (blocks "nb-dash.slice" (denyOn "nb-dash" [ "" "any" ]))
+          (blocks "nb-dash.slice" (denyOn "nb-dash" [ "any" "\\" "" ]))
+          (blocks "nb-dash.slice" (bpfOn "nb-dash" "bind4:/sys/fs/bpf/nb-bind"))
+          (blocks "nb.slice" (bpfOn "nb" [ "ingress:/sys/fs/bpf/nb-in" "post_bind6:/sys/fs/bpf/nb-bind" ]))
+          (blocks "nb-dash.slice" (bpfOn "nb-dash" "setsockopt:/sys/fs/bpf/nb-opt"))
+          (blocks "nb-dash.slice" (bpfOn "nb-dash" "sock_create:/sys/fs/bpf/nb-create"))
+          (failedAssertions (bpfOn "nb-dash" [ "ingress:/sys/fs/bpf/nb-in" "egress:/sys/fs/bpf/nb-out" ]) == [])
+          (failedAssertions (bpfOn "nb-dash" "connect4:/sys/fs/bpf/nb-connect") == [])
+          (failedAssertions (bpfOn "nb-dash" "sendmsg6:/sys/fs/bpf/nb-send") == [])
+          (failedAssertions (bpfOn "nb-dash" [ "bind4:/sys/fs/bpf/nb-bind" "" ]) == [])
+          (failedAssertions (denyOn "nb-dash" "") == [])
+          (failedAssertions (denyOn "nb-dash" []) == [])
+          (failedAssertions (denyOn "nb-dash" [ "any" "" ]) == [])
+          (failedAssertions (dash { systemd.services.rtl.serviceConfig.SocketBindDeny = "any"; }) == [])
+          (failedAssertions (dash { systemd.slices.other.sliceConfig.SocketBindDeny = "any"; }) == [])
+          (blocks "nb.slice" (rtl {
+            nix-bitcoin.netns-isolation.enable = true;
+            systemd.services.rtl.serviceConfig.Slice = "nb-dash.slice";
+            systemd.slices.nb.sliceConfig.SocketBindDeny = "any";
+          }))
+          (failsWith "nb.slice binds the held socket" bothOnNb)
+          (blocks "nb.slice" bothOnNb)
+        ];
+        # NixOS writes a one-element list like its string and no `Slice=` line
+        # for an empty list, so these count as the name and as unset
+        sliceListForms = [
+          (failsWith "nb.slice" (rtl {
+            systemd.services.rtl.serviceConfig.Slice = [ "nb-dash.slice" ];
+            systemd.slices.nb.sliceConfig.BindNetworkInterface = "eth0";
+          }))
+          (failedAssertions (rtl { systemd.services.rtl.serviceConfig.Slice = [ "nb-dash.slice" ]; }) == [])
+          (failsWith "system.slice binds the held socket" (rtl {
+            systemd.services.rtl.serviceConfig.Slice = [];
+            systemd.slices.system.sliceConfig.BindNetworkInterface = "eth0";
+          }))
+          (failedAssertions (rtl { systemd.services.rtl.serviceConfig.Slice = lib.optional false "nb-dash.slice"; }) == [])
+          (failedAssertions (rtl { systemd.services.rtl.serviceConfig.Slice = lib.optional true "nb-dash.slice"; }) == [])
+        ];
+        # Invalid, multi-element list, or socket-level specifier Slice values
+        # are refused
+        invalidSliceFail = let
+          baseName = socketNameOf "rtl-proxy-" (rtl {});
+        in [
+          (failsWith "not a plain, well-formed slice name" (rtl { systemd.services.rtl.serviceConfig.Slice = "nb dash.slice"; }))
+          (failsWith "not a plain, well-formed slice name" (rtl { systemd.services.rtl.serviceConfig.Slice = "nb@dash.slice"; }))
+          (failsWith "not a plain, well-formed slice name" (rtl { systemd.services.rtl.serviceConfig.Slice = "nb--tor.slice"; }))
+          (failsWith "not a plain, well-formed slice name" (rtl { systemd.services.rtl.serviceConfig.Slice = "nb-tor"; }))
+          (failsWith "not a plain, well-formed slice name" (rtl { systemd.services.rtl.serviceConfig.Slice = [ "nb-a.slice" "nb-b.slice" ]; }))
+          (failsWith "not a plain, well-formed slice name" (rtl { systemd.sockets.${baseName}.socketConfig.Slice = "%p.slice"; }))
+        ];
+        # Copied settings rename the socket and update the proxy's unit deps;
+        # unrelated settings like Nice don't.
+        renamed = let
+          baseName = socketNameOf "rtl-proxy-" (rtl {});
+          sliceCfg = rtl { systemd.services.rtl.serviceConfig.Slice = "nb-rtl.slice"; };
+          sliceName = socketNameOf "rtl-proxy-" sliceCfg;
+          bpfPathName = socketNameOf "rtl-proxy-" (rtl { systemd.services.rtl.serviceConfig.IPIngressFilterPath = "/sys/fs/bpf/nb-in"; });
+          enforceName = socketNameOf "rtl-proxy-" (rtl { services.rtl.tor.enforce = true; });
+          niceName = socketNameOf "rtl-proxy-" (rtl { systemd.services.rtl.serviceConfig.Nice = 5; });
+        in [
+          (sliceName != baseName)
+          (bpfPathName != baseName)
+          (enforceName != baseName)
+          (niceName == baseName)
+          (sliceCfg.systemd.services.rtl-proxy.requires == [ "${sliceName}.socket" ])
+          (builtins.elem "${sliceName}.socket" sliceCfg.systemd.services.rtl-proxy.after)
+        ];
+      };
+      expected = {
+        defaultAfter = [];
+        rtlFiltered = [
+          [ "nb-dash.slice" "10.1.0.0/16" "any" "/sys/fs/bpf/nb-in" "/sys/fs/bpf/nb-out" "lo"
+            [ "ingress:/sys/fs/bpf/nb-in" "egress:/sys/fs/bpf/nb-out" ] "cgroup:inet:nb:dash" null null ]
+          [ "nftables.service" ]
+        ];
+        nftablesOff = [];
+        nftablesNoSet = [];
+        socketBindDropped = [ null null true ];
+        bindOnlyBpf = [ [] null true ];
+        btcpayAndOrchard = [ "nb-btc.slice" "lo" "nb-orc.slice" "lo" ];
+        unplainFail = [ true true true true true false ];
+        ownNetnsFail = [ true true true true true false false ];
+        sliceBindFail = [ true true true true true true true false true false ];
+        bindPolicyFail = lib.replicate 19 true ++ [ false true false ];
+        sliceListForms = [ true true true true true ];
+        invalidSliceFail = [ true true true true true true ];
+        renamed = [ true true true true true true ];
+      };
+    };
+    # Before 0.2.3, the RTL, Orchard and BTCPay Server proxy sockets hashed only the
+    # address and copied only IPAddressAllow/Deny
+    testVersioningDashboardProxySocketFilters = let
+      # From released 0.2.2, so a notice left in 0.2.2 doesn't count
+      upgrade = phrase: module: hasNoticeAt "0.2.2" phrase {
+        imports = [ module ];
+        nix-bitcoin.versioning.releasedVersion = "0.2.2";
+      };
+      rtlOnly = { services.rtl = { enable = true; nodes.lnd.enable = true; }; };
+      orchardOnly = { services.orchard.enable = true; };
+    in {
+      expr = {
+        rtl = upgrade "The socket unit `rtl-proxy-*.socket` now takes" rtlOnly;
+        orchard = upgrade "The socket unit `orchard-proxy-*.socket` now takes" orchardOnly;
+        both = upgrade "The socket units `rtl-proxy-*.socket` and `orchard-proxy-*.socket` now take"
+          { imports = [ rtlOnly orchardOnly ]; };
+        netns = upgrade "now takes the `Slice`"
+          { imports = [ rtlOnly ]; nix-bitcoin.netns-isolation.enable = true; };
+        btcpayOnly = upgrade "now takes the `Slice`" { services.btcpayserver.enable = true; };
+        acknowledged = hasNoticeAt "0.2.3" "The socket unit `rtl-proxy-*.socket` now takes" {
+          imports = [ rtlOnly ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = {
+        rtl = true;
+        orchard = true;
+        both = true;
+        netns = false;
+        btcpayOnly = true;
+        acknowledged = false;
+      };
+    };
+    # Before 0.2.3, the Tor and i2pd socket units hashed a `BPFProgram` without
+    # `ingress` or `egress` entries as an empty list
+    testVersioningHeldSocketsSkipOtherBpfHooks = let
+      # From released 0.2.2, so a notice left in 0.2.2 doesn't count
+      upgrade = phrase: module: hasNoticeAt "0.2.2" phrase {
+        imports = [ module ];
+        nix-bitcoin.versioning.releasedVersion = "0.2.2";
+      };
+      phrase = "no longer copy a";
+      tor = bpf: { imports = [ ../modules/presets/enable-tor.nix ]; systemd.services.tor.serviceConfig.BPFProgram = bpf; };
+      i2p = bpf: { services.bitcoind = { enable = true; i2p = true; }; systemd.services.i2pd.serviceConfig.BPFProgram = bpf; };
+    in {
+      expr = {
+        tor = upgrade phrase (tor [ "bind4:/sys/fs/bpf/nb-bind" ]);
+        torIngress = upgrade phrase (tor [ "ingress:/sys/fs/bpf/nb-in" "bind4:/sys/fs/bpf/nb-bind" ]);
+        torUnset = upgrade phrase { imports = [ ../modules/presets/enable-tor.nix ]; };
+        i2pd = upgrade phrase (i2p [ "bind4:/sys/fs/bpf/nb-bind" ]);
+        acknowledged = hasNoticeAt "0.2.3" phrase {
+          imports = [ (tor [ "bind4:/sys/fs/bpf/nb-bind" ]) ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = { tor = true; torIngress = false; torUnset = false; i2pd = true; acknowledged = false; };
     };
     # The proxy runs as RTL's user, which alone can reach RTL's socket. It has no
     # network of its own and can't see RTL's files, the secrets or the local resolvers.
