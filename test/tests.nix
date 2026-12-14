@@ -116,7 +116,11 @@ let
       };
 
       tests.clightning = cfg.clightning.enable;
-      test.data.clightning = { inherit (cfg.clightning) dataDir networkDir user group; };
+      test.data.clightning = {
+        inherit (cfg.clightning) dataDir networkDir user group;
+      } // optionalAttrs cfg.clightning.enable {
+        cliBin = "${cfg.clightning.package}/bin/lightning-cli";
+      };
       test.data.clightning-replication = with cfg.clightning.replication; optionalAttrs enable {
         inherit (cfg.clightning) wallet;
         encryptedLocalDir = if encrypt then local.directory else null;
