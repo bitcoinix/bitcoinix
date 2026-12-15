@@ -32,7 +32,8 @@ its own list entry.
   TCP port and numeric address with brackets around IPv6 (e.g.
   `{ addr = "[::1]"; port = 9150; }`), since NixOS writes the address into
   `SOCKSPort` verbatim. The `torify` wrapper used by CLBOSS with Tor requires
-  an **IPv4** SOCKS listener, such as `{ addr = "127.0.0.1"; port = 9150; }`.
+  an **IPv4** SOCKS proxy in `services.clightning.proxy`. By default, that's the
+  Tor SOCKS listener, so use an IPv4 one, such as `{ addr = "127.0.0.1"; port = 9150; }`.
   The pinned torsocks cannot redirect IPv4 sockets to an IPv6 proxy, even
   with `TORSOCKS_ENABLE_IPV6=1`; IPv6 now fails evaluation when this wrapper
   is used. Native SOCKS clients such as Mempool can still use IPv6.

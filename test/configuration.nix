@@ -10,7 +10,11 @@ let
   };
   evaluate = module: (base.extendModules { modules = [ module ]; }).config;
   customTorClient = evaluate {
-    services.tor.client.socksListenAddress = lib.mkForce { addr = "127.0.0.2"; port = 19150; };
+    services.tor = {
+      enable = true;
+      client.enable = true;
+      client.socksListenAddress = lib.mkForce { addr = "127.0.0.2"; port = 19150; };
+    };
   };
   failedAssertions = config:
     map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
@@ -1583,7 +1587,8 @@ let
         [ (listeningWith "onlynet=ONION") true ]
         [ (listeningWith "onlynet=ipv4") false ]
         [ (bitcoind { listen = true; extraConfig = "onlynet=onion"; proxy = "127.0.0.1:9050"; }) false ]
-        [ (bitcoind { listen = true; extraConfig = "onlynet=onion"; tor.proxy = true; }) false ]
+        [ { imports = [ (bitcoind { listen = true; extraConfig = "onlynet=onion"; tor.proxy = true; }) ];
+            services.tor = { enable = true; client.enable = true; }; } false ]
         [ (listeningWith "onlynet=onion\nonion=127.0.0.1:9050") false ]
         [ (listeningWith "onlynet=onion\nproxy=127.0.0.1:9050=onion") false ]
         [ (listeningWith "onlynet=onion\nproxy=127.0.0.1:9050=ipv4") true ]
@@ -1972,6 +1977,310 @@ let
         recovery = true; otherKey = true; swap = true;
       };
     };
+    # Before 0.2.2, BTCPay Server used `services.tor.client.socksListenAddress`
+    # without the Tor client
+    testVersioningBtcpaySocksEndpoint = let
+      phrase = "BTCPay Server's `socksendpoint` is now the closed port";
+      btcpay = { services.btcpayserver.enable = true; };
+      # Pin the release, so these cases hold after version.nix advances
+      notices = release: version: let
+        cfg = evaluate {
+          imports = [ btcpay ];
+          nix-bitcoin = { configVersion = version; versioning.releasedVersion = release; };
+        };
+      in {
+        warning = lib.any (lib.hasInfix phrase) cfg.warnings;
+        error = lib.any (lib.hasInfix phrase) (versioningErrors cfg);
+      };
+    in {
+      expr = {
+        conditions = map (hasNoticeAt "0.2.1" phrase) [
+          btcpay
+          { imports = [ btcpay ]; services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; }; }
+          { imports = [ btcpay ]; nix-bitcoin.netns-isolation.enable = true; }
+          { imports = [ btcpay ]; services.tor.enable = true; }
+          { imports = [ btcpay ../modules/presets/enable-tor.nix ]; }
+          { services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; }; }
+        ];
+        unreleased = notices "0.2.1" "0.2.1";
+        released = notices "0.2.2" "0.2.1";
+        acknowledged = notices "0.2.2" "0.2.2";
+      };
+      expected = {
+        conditions = [ true true true true false false ];
+        unreleased = { warning = true; error = false; };
+        released = { warning = false; error = true; };
+        acknowledged = { warning = false; error = false; };
+      };
+    };
+    # Before 0.2.2, CLBOSS's torify used Tor's SOCKS port, whatever Core Lightning's proxy was
+    testVersioningClbossTorifyProxy = let
+      clboss = proxy: { services.clightning = { enable = true; tor.proxy = true; inherit proxy; plugins.clboss.enable = true; }; };
+      tor = ../modules/presets/enable-tor.nix;
+      # Tor disabled, with a SOCKS proxy outside `services.tor` on 0.0.0.0:9050
+      wildcard = proxy: {
+        imports = [ (clboss proxy) ];
+        services.tor.client.socksListenAddress = { addr = "0.0.0.0"; port = 9050; unix = null; };
+      };
+    in {
+      expr = map (hasNoticeAt "0.2.1" "CLBOSS's torify wrapper now connects through") [
+        { imports = [ tor (clboss "127.0.0.2:9150") ]; }
+        (clboss "127.0.0.2:9150")
+        { imports = [ tor (clboss "127.0.0.1:9050") ]; }
+        { imports = [ tor (clboss null) ]; }
+        { imports = [ tor ]; services.clightning = { enable = true; tor.proxy = true; proxy = "127.0.0.2:9150"; }; }
+        { imports = [ tor (clboss "127.0.0.2:9150") ]; services.clightning.tor.proxy = lib.mkForce false; }
+        # The old wrapper connected to loopback in place of Tor's wildcard bind address
+        (wildcard "127.0.0.2:9050")
+        (wildcard "127.0.0.1:9050")
+      ];
+      expected = [ true true false false false false true false ];
+    };
+    # Before 0.2.2, lnd with `tor.proxy` and `tor-socks = null` used localhost:9050
+    testVersioningLndTorSocksNull = let
+      tor = ../modules/presets/enable-tor.nix;
+    in {
+      expr = map (hasNoticeAt "0.2.1" "`services.lnd.tor-socks = null;` used lnd's") [
+        { services.lnd = { enable = true; tor.proxy = true; tor-socks = null; }; }
+        { imports = [ tor ]; services.lnd = { enable = true; tor-socks = null; }; }
+        { imports = [ tor ]; services.lnd.enable = true; }
+        # Without the Tor client, the default of `tor-socks` throws
+        { services.lnd = { enable = true; tor.proxy = true; }; }
+        { services.lnd = { enable = true; tor-socks = null; }; }
+      ];
+      expected = [ true true false false false ];
+    };
+    # Before 0.2.2, services used Tor's SOCKS port also when Tor didn't listen there
+    testVersioningTorProxyNeedsTheTorClient = let
+      phrase = "These settings use Tor's SOCKS port";
+      tor = ../modules/presets/enable-tor.nix;
+      # A SOCKS proxy outside `services.tor` at Tor's SOCKS address
+      external = { services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; unix = null; }; };
+      # Tor binds its SOCKS port itself, with the forced SOCKSPort entries `ports`
+      direct = ports: {
+        imports = [ tor ];
+        services.tor.client.socksListenAddress.unix = null;
+        services.tor.settings.SOCKSPort = lib.mkForce ports;
+      };
+      bitcoind = { services.bitcoind = { enable = true; tor.proxy = true; }; };
+      clboss = proxy: { services.clightning = {
+        enable = true; tor.proxy = true; inherit proxy; always-use-proxy = false; plugins.clboss.enable = true;
+      }; };
+      trustedcoin = { services.clightning = { enable = true; plugins.trustedcoin = { enable = true; tor.proxy = true; }; }; };
+      # The settings that the notice names, if it applies
+      users = module: let
+        system = base.extendModules { modules = [ module ]; };
+        notice = import ../modules/versioning/0.2.2/tor-proxy-needs-the-tor-client.nix {
+          inherit lib; inherit (system) config options;
+        };
+      in lib.optionals notice.condition notice.users;
+      # Pin the release, so these cases hold after version.nix advances.
+      # The services' warnings evaluate the proxy, so read versioning's own.
+      notices = release: version: let
+        module = {
+          imports = [ bitcoind ];
+          nix-bitcoin = { configVersion = version; versioning.releasedVersion = release; };
+        };
+        system = base.extendModules { modules = [ module ]; };
+        versioning = (import ../modules/versioning.nix { inherit lib; inherit (system) config options; }).config;
+      in {
+        warning = lib.any (lib.hasInfix phrase) versioning.warnings;
+        error = lib.any (lib.hasInfix phrase) (versioningErrors (evaluate module));
+      };
+    in {
+      expr = {
+        users = map users [
+          { imports = [ external ]; services.orchard = { enable = true; tor.proxy = true; }; }
+          # Orchard migrated as the upgrade notes describe
+          { imports = [ external ];
+            services.orchard.enable = true;
+            systemd.services.orchard.environment.TOR_PROXY_SERVER = "socks5h://127.0.0.1:19150";
+          }
+          bitcoind
+          { imports = [ bitcoind external ]; services.bitcoind.proxy = "127.0.0.1:19150"; }
+          { imports = [ bitcoind ]; services.bitcoind.proxy = null; }
+          { imports = [ bitcoind ]; nix-bitcoin.netns-isolation.enable = true; }
+          { imports = [ bitcoind tor ]; }
+          { services.clightning = { enable = true; tor.proxy = true; plugins.clboss.enable = true; }; }
+          (clboss null)
+          (clboss "127.0.0.1:19150")
+          trustedcoin
+          { imports = [ trustedcoin ]; services.clightning.proxy = "127.0.0.1:19150"; }
+          { services.lnd = { enable = true; tor.proxy = true; }; }
+          { services.lnd = { enable = true; tor.proxy = true; tor-socks = "127.0.0.1:19150"; }; }
+          # Only the lnd-tor-socks-null.nix notice applies
+          { services.lnd = { enable = true; tor.proxy = true; tor-socks = null; }; }
+          { services.mempool = { enable = true; tor.proxy = true; }; }
+          { services.mempool = { enable = true; settings.SOCKS5PROXY = { ENABLED = true; HOST = "127.0.0.1"; PORT = 19150; }; }; }
+          { services.unbeholden-lnurl = { enable = true; tor.proxy = true; }; }
+          { services.unbeholden-lnurl = { enable = true; tor.proxy = true; settings.outbound_proxy = "socks5://127.0.0.1:19150"; }; }
+          # With the Tor client, Tor doesn't listen on its SOCKS address
+          { imports = [ bitcoind (direct [ 19151 ]) ]; }
+          # Without SOCKSPort entries, Tor listens on 127.0.0.1:9050
+          { imports = [ bitcoind (direct []) ]; }
+          { imports = [ bitcoind (direct []) ]; services.tor.client.socksListenAddress.port = 19150; }
+          # A SOCKS address without a TCP port fails on its own, before and after 0.2.2
+          { imports = [ bitcoind tor ]; services.tor.client.socksListenAddress = lib.mkForce { unix = "/run/tor/socks"; }; }
+          # A SocksPort line from another key of `services.tor.settings`
+          { imports = [ bitcoind (direct []) ]; services.tor.settings.SocksPort = "127.0.0.1:9150"; }
+          { imports = [ bitcoind (direct []) ];
+            services.tor.settings.SocksPort = "127.0.0.1:9150"; services.tor.client.socksListenAddress.port = 9150; }
+          # BTCPay Server with the Tor client. Without it, btcpayserver-socks-endpoint.nix applies.
+          { imports = [ (direct [ 19151 ]) ]; services.btcpayserver.enable = true;
+            services.tor.client.socksListenAddress.port = 19150; }
+          { imports = [ tor ]; services.btcpayserver.enable = true; }
+          { services.btcpayserver.enable = true; }
+          # Overrides of the settings that have no option of their own. To find
+          # `mkForce`, the module system evaluates each definition to its top
+          # level, which fails for the strings of Orchard and trustedcoin.
+          { services.mempool = { enable = true; tor.proxy = true;
+            settings.SOCKS5PROXY = lib.mkForce { ENABLED = true; USE_ONION = true; HOST = "127.0.0.1"; PORT = 19150; }; }; }
+          { services.mempool = { enable = true; tor.proxy = true; settings.SOCKS5PROXY.HOST = lib.mkForce "127.0.0.1"; }; }
+          { services.orchard = { enable = true; tor.proxy = true; };
+            systemd.services.orchard.environment.TOR_PROXY_SERVER = lib.mkForce "socks5h://127.0.0.1:19150"; }
+          { services.orchard = { enable = true; tor.proxy = true; };
+            systemd.services.orchard.environment = lib.mkForce { TOR_PROXY_SERVER = "socks5h://127.0.0.1:19150"; }; }
+          { imports = [ trustedcoin ];
+            systemd.services.clightning.environment.HTTPS_PROXY = lib.mkForce "socks5://127.0.0.1:19150"; }
+          # With the client's SocksPort line, an included file, a value that
+          # bitcoinix can't read, or port 0, which Tor refuses next to it
+          { imports = [ bitcoind (direct [ 9050 ]) ]; services.tor.settings."%include" = "/etc/tor/socks.conf"; }
+          { imports = [ bitcoind (direct [ 9050 ]) ]; services.tor.settings.SocksPort = "localhost:9051"; }
+          { imports = [ bitcoind (direct [ 9050 0 ]) ]; }
+          { imports = [ bitcoind (direct [ 9050 ]) ]; services.tor.settings.SocksPort = "9051 GroupWritable"; }
+          # A value for SocksPortLines, which Tor refuses
+          { imports = [ bitcoind (direct [ 9050 ]) ]; services.tor.settings.SocksPortLines = "9150"; }
+          # barkd, on its own so that no other service shows the notice
+          { services.barkd = { enable = true; tor.proxy = true; }; }
+          { imports = [ tor ]; services.barkd = { enable = true; tor.proxy = true; }; }
+          { services.barkd.enable = true; }
+        ];
+        unreleased = notices "0.2.1" "0.2.1";
+        released = notices "0.2.2" "0.2.1";
+        acknowledged = notices "0.2.2" "0.2.2";
+      };
+      expected = {
+        users = [
+          [ "systemd.services.orchard.environment.TOR_PROXY_SERVER" ]
+          []
+          [ "services.bitcoind.proxy" ]
+          []
+          []
+          [ "services.bitcoind.proxy" ]
+          []
+          [ "services.clightning.proxy" "services.clightning.plugins.clboss.torify" ]
+          [ "services.clightning.plugins.clboss.torify" ]
+          []
+          [ "systemd.services.clightning.environment.HTTPS_PROXY" ]
+          []
+          [ "services.lnd.tor-socks" ]
+          []
+          []
+          [ "services.mempool.settings.SOCKS5PROXY" ]
+          []
+          [ "services.unbeholden-lnurl.settings.outbound_proxy" ]
+          []
+          [ "services.bitcoind.proxy" ]
+          []
+          [ "services.bitcoind.proxy" ]
+          []
+          [ "services.bitcoind.proxy" ]
+          []
+          [ "services.bitcoind.proxy" "BTCPay Server's `socksendpoint`" ]
+          []
+          []
+          []
+          [ "services.mempool.settings.SOCKS5PROXY" ]
+          [ "systemd.services.orchard.environment.TOR_PROXY_SERVER" ]
+          []
+          [ "systemd.services.clightning.environment.HTTPS_PROXY" ]
+          [ "services.bitcoind.proxy" ]
+          [ "services.bitcoind.proxy" ]
+          [ "services.bitcoind.proxy" ]
+          [ "services.bitcoind.proxy" ]
+          [ "services.bitcoind.proxy" ]
+          [ "barkd's `socks5_proxy` and `ALL_PROXY`" ]
+          []
+          []
+        ];
+        unreleased = { warning = true; error = false; };
+        released = { warning = false; error = true; };
+        acknowledged = { warning = false; error = false; };
+      };
+    };
+    # Once 0.2.2 is released, upgrading operators see why Tor's SOCKS port
+    # doesn't work, not an error from evaluating the services that use it.
+    # Malformed explicit proxies are still reported as such.
+    testVersioningTorProxyReleasedUpgrade = let
+      released = module: let
+        errors = versioningErrors (evaluate {
+          imports = [ module ];
+          nix-bitcoin = { configVersion = "0.2.1"; versioning.releasedVersion = "0.2.2"; };
+        });
+      in {
+        tor = lib.any (lib.hasInfix "These settings use Tor's SOCKS port") errors;
+        ip = lib.any (lib.hasInfix "Network option validation now rejects") errors;
+      };
+      # Every service that derives a setting from Tor's SOCKS port
+      all = {
+        services.bitcoind = { enable = true; tor.proxy = true; };
+        services.clightning = {
+          enable = true; tor.proxy = true; plugins.clboss.enable = true; plugins.trustedcoin.enable = true;
+        };
+        services.lnd = { enable = true; tor.proxy = true; port = 9736; };
+        services.mempool = { enable = true; tor.proxy = true; };
+        services.orchard = { enable = true; tor.proxy = true; };
+        services.unbeholden-lnurl = { enable = true; tor.proxy = true; };
+        services.barkd = { enable = true; tor.proxy = true; };
+      };
+    in {
+      expr = map released [
+        { services.clightning = { enable = true; tor.proxy = true; }; }
+        all
+        { imports = [ all ]; nix-bitcoin.netns-isolation.enable = true; }
+        # With the Tor client, Tor doesn't listen on its SOCKS address
+        { imports = [ ../modules/presets/enable-tor.nix ];
+          services.clightning = { enable = true; tor.proxy = true; };
+          services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; unix = null; };
+          services.tor.settings.SOCKSPort = lib.mkForce [ 19151 ];
+        }
+        { imports = [ all ../modules/presets/enable-tor.nix ];
+          services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; unix = null; };
+          services.tor.settings.SOCKSPort = lib.mkForce [ 19151 ];
+        }
+        { services.clightning = { enable = true; tor.proxy = true; proxy = "localhost:9050"; }; }
+        { services.unbeholden-lnurl = { enable = true; tor.proxy = true; settings.outbound_proxy = "socks5://localhost:9050"; }; }
+        # BTCPay Server with the Tor client, while Tor doesn't listen on its SOCKS
+        # address. bitcoind doesn't use Tor's SOCKS port here.
+        { imports = [ ../modules/presets/enable-tor.nix ];
+          services.btcpayserver.enable = true;
+          services.bitcoind.tor.proxy = false;
+          services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; unix = null; };
+          services.tor.settings.SOCKSPort = lib.mkForce [ 19151 ];
+        }
+        # Mempool's SOCKS settings replaced as a whole don't use Tor's SOCKS port
+        { services.mempool = { enable = true; tor.proxy = true;
+          settings.SOCKS5PROXY = lib.mkForce { ENABLED = true; USE_ONION = true; HOST = "127.0.0.1"; PORT = 19150; }; }; }
+        # Tor listens on its SOCKS address, but bitcoinix can't check an included
+        # file, and Tor refuses port 0 next to it
+        { imports = [ all ../modules/presets/enable-tor.nix ];
+          services.tor.client.socksListenAddress.unix = null;
+          services.tor.settings."%include" = "/etc/tor/socks.conf";
+        }
+        { imports = [ all ../modules/presets/enable-tor.nix ];
+          services.tor.client.socksListenAddress.unix = null;
+          services.tor.settings.SOCKSPort = [ 0 ];
+        }
+        # Tor refuses a value for SocksPortLines
+        { imports = [ all ../modules/presets/enable-tor.nix ];
+          services.tor.client.socksListenAddress.unix = null;
+          services.tor.settings.SocksPortLines = "9150";
+        }
+        { services.barkd = { enable = true; tor.proxy = true; }; }
+      ];
+      expected = lib.replicate 5 { tor = true; ip = false; } ++ lib.replicate 2 { tor = false; ip = true; }
+        ++ [ { tor = true; ip = false; } { tor = false; ip = false; } ] ++ lib.replicate 4 { tor = true; ip = false; };
+    };
     # Before 0.2.1, group bitcoin could write the bitcoind data dir
     testVersioningBitcoindDataDir = {
       expr = map (hasNotice "bitcoind data dir (`services.bitcoind.dataDir`) is no longer") [
@@ -2276,13 +2585,13 @@ let
           (withTor { services.bitcoind = { enable = true; tor.proxy = false; proxy = "127.0.0.1:9050"; }; })
           # The SOCKS settings of Mempool and unbeholden-lnurl without `tor.proxy`,
           # Mempool with its default SOCKS address, Tor's address as IPv4-mapped
-          # IPv6, lnd with Tor's default SOCKS port, and CLBOSS, whose torify uses
-          # the SOCKS port also when Core Lightning's own proxy doesn't
+          # IPv6, lnd with its default proxy, and CLBOSS, whose torify uses the
+          # SOCKS port also when Core Lightning's own proxy doesn't
           (lnurlConfig "clightning" {
             imports = [ ../modules/presets/enable-tor.nix ];
             services.bitcoind.tor.proxy = false;
             services.clightning = { proxy = null; always-use-proxy = false; plugins.clboss.enable = true; };
-            services.lnd = { enable = true; tor-socks = null; };
+            services.lnd = { enable = true; port = 9736; };
             services.mempool = {
               enable = true;
               tor.proxy = false;
@@ -2744,7 +3053,7 @@ let
     testTorClient = let
       evalTor = listen: let
         cfg = evaluate {
-          services.tor.client.socksListenAddress = lib.mkForce listen;
+          services.tor = { enable = true; client.enable = true; client.socksListenAddress = lib.mkForce listen; };
           services.mempool = { enable = true; tor.proxy = true; };
         };
         res = {
@@ -2774,6 +3083,284 @@ let
         ipv6 = { endpoint = "[::1]:9150"; mempoolHost = "::1"; mempoolPort = 9150; torify = false; };
         ipv6Any = { endpoint = "[::1]:9150"; mempoolHost = "::1"; mempoolPort = 9150; torify = false; };
         rejected = [ false false false false false ];
+      };
+    };
+    # Services only use Tor's SOCKS port while the Tor client is enabled
+    testTorClientRequired = let
+      tor = { imports = [ ../modules/presets/enable-tor.nix ]; };
+      btcpaySocks = module: let
+        cfg = evaluate { imports = [ module ]; services.btcpayserver.enable = true; };
+        lines = lib.splitString "\n" (builtins.readFile
+          (storePathIn "btcpayserver-config" cfg.systemd.services.btcpayserver.serviceConfig.ExecStart));
+      in builtins.filter (lib.hasPrefix "socksendpoint=") lines;
+      succeeds = module: path: (builtins.tryEval (builtins.deepSeq
+        (lib.getAttrFromPath path (evaluate module)) true)).success;
+      proxies = [
+        [ { services.bitcoind = { enable = true; tor.proxy = true; }; } [ "services" "bitcoind" "proxy" ] ]
+        [ { services.clightning = { enable = true; tor.proxy = true; }; } [ "services" "clightning" "proxy" ] ]
+        [ { services.lnd = { enable = true; tor.proxy = true; }; } [ "services" "lnd" "tor-socks" ] ]
+        [ { services.mempool = { enable = true; tor.proxy = true; }; } [ "services" "mempool" "settings" ] ]
+        [ { services.orchard = { enable = true; tor.proxy = true; }; } [ "systemd" "services" "orchard" "environment" ] ]
+        [ { services.unbeholden-lnurl = { enable = true; tor.proxy = true; }; } [ "services" "unbeholden-lnurl" "settings" "outbound_proxy" ] ]
+      ];
+      withProxies = extra: map (entry: succeeds { imports = [ (lib.head entry) extra ]; } (lib.last entry)) proxies;
+      # The client address `addr` on port 19150, with Tor binding it itself, and a
+      # forced SOCKSPort entry `listen` (null: the same) on that port
+      direct = addr: listen: {
+        services.tor.client.socksListenAddress = lib.mkForce { inherit addr; port = 19150; unix = null; };
+        services.tor.settings.SOCKSPort = lib.mkForce [ { addr = if listen == null then addr else listen; port = 19150; } ];
+      };
+      # The client port `port` on 127.0.0.1, with SOCKSPort forced empty and
+      # SocksPort lines from other keys of `settings`
+      freeform = port: settings: {
+        services.tor.client.socksListenAddress.port = port;
+        services.tor.settings = { SOCKSPort = lib.mkForce []; } // settings;
+      };
+      # A socket next to the client's SOCKSPort entry, with these flags
+      unixFlags = flags: { services.tor.settings.SOCKSPort = [ { unix = "/run/tor/socks-extra"; inherit flags; } ]; };
+    in {
+      expr = {
+        btcpayWithoutClient = btcpaySocks {};
+        btcpayTorServiceOnly = btcpaySocks { services.tor.enable = true; };
+        btcpay = btcpaySocks tor;
+        btcpayNetns = btcpaySocks { imports = [ tor ]; nix-bitcoin.netns-isolation.enable = true; };
+        btcpayNetnsWithoutClient = btcpaySocks { nix-bitcoin.netns-isolation.enable = true; };
+        withoutClient = withProxies {};
+        torServiceOnly = withProxies { services.tor.enable = true; };
+        clientOnly = withProxies { services.tor.client.enable = true; };
+        withClient = withProxies tor;
+        # A proxy set explicitly doesn't need the Tor client
+        explicit = [
+          (succeeds { services.bitcoind = { enable = true; tor.proxy = true; proxy = "127.0.0.1:9150"; }; }
+            [ "services" "bitcoind" "proxy" ])
+          (succeeds { services.clightning = { enable = true; tor.proxy = true; proxy = "127.0.0.1:9150"; }; }
+            [ "services" "clightning" "proxy" ])
+          (succeeds { services.lnd = { enable = true; tor.proxy = true; tor-socks = "127.0.0.1:9150"; }; }
+            [ "services" "lnd" "tor-socks" ])
+          (succeeds {
+            services.unbeholden-lnurl = { enable = true; tor.proxy = true; settings.outbound_proxy = "socks5://127.0.0.1:9150"; };
+          } [ "services" "unbeholden-lnurl" "settings" "outbound_proxy" ])
+          # Without `tor.proxy`, as the upgrade notes describe for Mempool and Orchard
+          (succeeds {
+            services.mempool = { enable = true; settings.SOCKS5PROXY = { ENABLED = true; HOST = "127.0.0.1"; PORT = 9150; }; };
+          } [ "services" "mempool" "settings" ])
+          (succeeds {
+            services.orchard.enable = true;
+            systemd.services.orchard.environment.TOR_PROXY_SERVER = "socks5h://127.0.0.1:9150";
+          } [ "systemd" "services" "orchard" "environment" ])
+        ];
+        # CLBOSS's torify uses Core Lightning's proxy, with or without the Tor client
+        clbossTorify = map (extra: let
+          cfg = evaluate {
+            imports = [ extra ];
+            services.clightning = { enable = true; tor.proxy = true; proxy = "127.0.0.2:9150"; plugins.clboss.enable = true; };
+          };
+        in lib.hasInfix "--address 127.0.0.2 --port 9150" cfg.services.clightning.plugins.clboss.torify.content)
+          [ {} tor ];
+        # lnd with `tor.proxy` and no `tor-socks` uses localhost:9050, also when
+        # Tor listens elsewhere: on another port or, with netns-isolation, on nb-br
+        lndDefaultSocks = map (extra: lib.any (lib.hasInfix "services.lnd.tor-socks is null")
+          (failedAssertions (evaluate {
+            imports = [ extra ];
+            services.lnd = { enable = true; tor.proxy = true; tor-socks = null; };
+          }))) [
+            {}
+            tor
+            { imports = [ tor ]; services.tor.client.socksListenAddress.port = 19150; }
+            { imports = [ tor ]; nix-bitcoin.netns-isolation.enable = true; }
+          ];
+        clbossIPv6Proxy = succeeds {
+          services.clightning = { enable = true; tor.proxy = true; proxy = "[::1]:9150"; plugins.clboss.enable = true; };
+        } [ "services" "clightning" "plugins" "clboss" "torify" "drvPath" ];
+        # With bitcoinix's relay, the check-tor-socks-torrc build check covers Tor's listener
+        relay = map (module: succeeds { imports = [ tor module ]; services.bitcoind.enable = true; }
+          [ "services" "bitcoind" "proxy" ]) [ {} { nix-bitcoin.netns-isolation.enable = true; } ];
+        # Binding its TCP port itself, Tor must listen on `socksListenAddress`
+        listeners = map (module: succeeds {
+          imports = [ tor module ];
+          services.bitcoind.enable = true;
+          services.tor.client.socksListenAddress.unix = null;
+        } [ "services" "bitcoind" "proxy" ]) [
+          { services.tor.settings.SOCKSPort = lib.mkForce [ { addr = "127.0.0.1"; port = 9150; } ]; }
+          { services.tor.settings.SOCKSPort = lib.mkForce [ 0 ]; }
+          { services.tor.settings.SOCKSPort = [ 9150 { unix = "/run/tor/socks"; } ]; }
+          { services.tor.settings.SOCKSPort = lib.mkForce [ 9050 ]; }
+          { services.tor.client.socksListenAddress = lib.mkForce 9150; }
+          (direct "0.0.0.0" null)
+          # Another spelling of the same address
+          (direct "[::1]" "[0:0:0:0:0:0:0:1]")
+          # The wildcard address of the client's family
+          (direct "127.0.0.2" "0.0.0.0")
+          (direct "[::1]" "[::]")
+          # An IPv4-mapped IPv6 client address connects over IPv4
+          (direct "[::ffff:127.0.0.1]" "127.0.0.1")
+          (direct "[::ffff:7f00:1]" "127.0.0.1")
+          (direct "[::ffff:127.0.0.1]" "0.0.0.0")
+          # Tor fails to bind an IPv4-mapped address (EINVAL) and doesn't start
+          (direct "[::ffff:127.0.0.1]" null)
+          # A wildcard on another port, IPv6 wildcard for an IPv4 client, another address
+          { services.tor.client.socksListenAddress = lib.mkForce { addr = "127.0.0.2"; port = 19150; unix = null; };
+            services.tor.settings.SOCKSPort = lib.mkForce [ { addr = "0.0.0.0"; port = 19151; } ]; }
+          (direct "127.0.0.1" "[::]")
+          (direct "[::ffff:127.0.0.1]" "[::]")
+          (direct "127.0.0.2" "127.0.0.1")
+          # Without SOCKSPort entries, NixOS writes no SocksPort line, and Tor
+          # listens on 127.0.0.1:9050 only
+          { services.tor.settings.SOCKSPort = lib.mkForce []; }
+          { services.tor.settings.SOCKSPort = lib.mkForce []; services.tor.client.socksListenAddress.port = 9150; }
+          { services.tor.settings.SOCKSPort = lib.mkForce [];
+            services.tor.client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9050; unix = null; }; }
+          # SocksPort lines from other keys, which Tor reads ignoring case and
+          # as a prefix of the option name, also as the alias __SocksPort
+          (freeform 9050 { SocksPort = "127.0.0.1:9150"; })
+          (freeform 9150 { SocksPort = "127.0.0.1:9150"; })
+          (freeform 9150 { socksport = " 9150 IsolateDestAddr"; })
+          (freeform 9150 { SocksPor = [ "unix:/run/tor/socks" "0.0.0.0:9150" ]; })
+          (freeform 9150 { __SocksPort = 9150; })
+          (freeform 9150 { "+SocksPort" = "+09150"; })
+          # Tor ends a value at `#`. bitcoinix doesn't read quoted values.
+          (freeform 9150 { SocksPort = "9150 # comment"; })
+          (freeform 9150 { SocksPort = "\"9150\""; })
+          { imports = [ (freeform 9150 {}) ];
+            services.tor.relay.onionServices.test = { path = "/var/lib/tor/onion/test"; settings.SocksPort = "9150"; }; }
+          # A host name, which bitcoinix doesn't resolve, and a port that Tor picks
+          (freeform 9150 { SocksPort = "localhost:9150"; })
+          (freeform 9150 { SocksPort = "auto"; })
+          # "/SocksPort" clears the line of "+SocksPort", which sorts before it.
+          # Without a SocksPort line, Tor listens on 127.0.0.1:9050.
+          (freeform 9150 { "+SocksPort" = "9150"; "/SocksPort" = "1"; })
+          (freeform 9050 { "+SocksPort" = "9150"; "/SocksPort" = "1"; })
+          # An empty list writes no line, so it clears nothing
+          (freeform 9150 { "+SocksPort" = "9150"; "/SocksPort" = []; })
+          # Tor takes "SocksP" as SocksPolicy, and an empty value isn't a line
+          (freeform 9150 { SocksP = "9150"; })
+          (freeform 9150 { SocksPort = [ "" ]; })
+          (freeform 9050 { SocksPort = [ "" ]; })
+          # bitcoinix can't check the SocksPort lines of an included file, which
+          # Tor reads also with a leading `+`. An empty list writes no line.
+          { services.tor.settings."%include" = "/etc/tor/socks.conf"; }
+          { services.tor.settings."+%include" = "/etc/tor/socks.conf"; }
+          { services.tor.relay.onionServices.test = {
+              path = "/var/lib/tor/onion/test"; settings."%include" = "/etc/tor/socks.conf"; }; }
+          { services.tor.settings."%include" = []; }
+          # A value that bitcoinix can't read next to the client's line: Tor
+          # refuses some of them, and resolves a host name
+          { services.tor.settings.SocksPort = "127.0.0.1:90x50"; }
+          { services.tor.settings.SocksPort = "localhost:9051"; }
+          { services.tor.settings.SOCKSPort = [ { addr = "127.0.0.1"; port = 0; } ]; }
+          (freeform 9050 { SocksPort = "UNIX:/run/tor/socks"; __SocksPort = 9050; })
+          (freeform 9050 { SocksPort = "9050 \\\n"; })
+          (freeform 9050 { SocksPort = "9050\nSocksPort 0"; })
+          # Tor refuses port 0 next to a SocksPort that listens, also a socket,
+          # unless a line starting with `/` cleared it
+          { services.tor.settings.SOCKSPort = [ 0 ]; }
+          { services.tor.settings.SocksPort = false; }
+          (freeform 9050 { SocksPort = "0"; __SocksPort = "9050"; })
+          (freeform 9050 { "+SocksPort" = "0"; "/SocksPort" = "1"; __SocksPort = "9050"; })
+          # Sockets and ports that Tor picks listen next to the client's line
+          (freeform 9150 { SocksPort = [ "unix:/run/tor@x/socks" "9150" ]; })
+          (freeform 9050 { SocksPort = "127.0.0.1:auto"; __SocksPort = 9050; })
+          # Tor only warns about flags it doesn't know, and a value ends at the
+          # newline, without trailing whitespace
+          (freeform 9050 { SocksPort = "9050 SessionGroup=+1 Foo-Bar.baz"; })
+          (freeform 9050 { SocksPort = "9050 IsolateDestAddr\n"; })
+          (freeform 9050 { SocksPort = "9050 IsolateDestAddr\r\n"; })
+          # Flags that Tor refuses: an invalid or second SessionGroup, a flag for
+          # sockets on a TCP port, IPv4 and IPv6 traffic off with DNS requests on,
+          # and KeepAliveIsolateSOCKSAuth without IsolateSOCKSAuth
+          (freeform 9050 { SocksPort = "9050 SessionGroup=x"; })
+          (freeform 9050 { SocksPort = "9050 SessionGroup=1 sessiongroup=2"; })
+          (freeform 9050 { SocksPort = "9050 GroupWritable"; })
+          { services.tor.settings.SOCKSPort = [ { unix = "/run/tor/socks"; GroupWritable = true; } ]; }
+          (freeform 9050 { SOCKSPort = lib.mkForce [ { port = 9050; GroupWritable = true; } ]; })
+          (freeform 9050 { SocksPort = "9050 NoIPv4Traffic NoIPv6Traffic"; })
+          (freeform 9050 { SocksPort = "9050 OnionTrafficOnly"; })
+          (freeform 9050 { SocksPort = "9050 NoIsolateSOCKSAuths KeepAliveIsolateSOCKSAuth"; })
+          (freeform 9050 { SocksPort = "9050 SessionGroup=2147483647 KeepAliveIsolateSOCKSAuth"; })
+          # Quotes and backslashes after `#`, or quotes in a flag, which Tor doesn't know
+          (freeform 9050 { SocksPort = "9050 IsolateDestAddr # listener for \"node 1\""; })
+          (freeform 9050 { SocksPort = "9050 # node 1\\"; })
+          (freeform 9050 { SocksPort = "9050 node\"1\""; })
+          # NixOS joins a socket's flags with spaces, and Tor splits the line at
+          # whitespace and ends it at `#`, so flags in one string or in several
+          # write the same line
+          (unixFlags [ "SessionGroup=1 IsolateDestAddr" ])
+          (unixFlags [ "SessionGroup=1" "IsolateDestAddr" ])
+          (unixFlags [ "NoIPv4Traffic NoIPv6Traffic" ])
+          (unixFlags [ "NoIPv4Traffic" "NoIPv6Traffic" ])
+          (unixFlags [ "#" "SessionGroup=x" ])
+          # Tor refuses a value for SocksPortLines, also from another key, also
+          # when a line clears SocksPort or SocksPortLines, and skips an empty one
+          { services.tor.settings.SocksPortLines = "9150"; }
+          { services.tor.settings.SocksPortL = [ "9050" ]; }
+          { services.tor.relay.onionServices.test = {
+              path = "/var/lib/tor/onion/test"; settings."+SocksPortLines" = "9150"; }; }
+          { services.tor.settings = { "+SocksPortLines" = "9150"; "/SocksPort" = "1"; SocksPort = "9050"; }; }
+          { services.tor.settings = { "+SocksPortLines" = "9150"; "/SocksPortLines" = "1"; SocksPort = "9050"; }; }
+          { services.tor.settings.SocksPortLines = [ "" " " "# 9150" "\"\" # 9150" ]; }
+          # "/SocksPortLines" clears SocksPort. Without a SocksPort line, Tor
+          # listens on 127.0.0.1:9050.
+          (freeform 9050 { "+SocksPort" = "9150"; "/SocksPortLines" = "1"; })
+          (freeform 9150 { "+SocksPort" = "9150"; "/SocksPortLines" = "1"; })
+          # Tor takes a backslash as it is unless it continues the line
+          { services.tor.settings.SOCKSPort = [ { unix = "/run/tor/a\\b"; } ]; }
+          (freeform 9050 { SocksPort = "9050 Foo\\Bar"; })
+          (freeform 9050 { SocksPort = "9050 IsolateDestAddr \\"; })
+          # Tor drops every CR before it reads the torrc, also in keys, so a
+          # backslash before CRLF continues the line
+          (freeform 9050 { SocksPort = [ "9150 \\\r" "9050\r" ]; })
+          (freeform 9150 { SocksPort = "91\r50"; })
+          (freeform 9150 { "Socks\rPort" = "9150"; })
+          { services.tor.settings."%incl\rude" = "/etc/tor/socks.conf"; }
+          # A continued line takes in the next line, whatever its key, also when
+          # a later line clears it, unless a `#` comes before the backslash
+          (freeform 9050 { "+SocksPort" = "0 \\"; "/SocksPort" = "1"; SocksPort = "9050\n"; })
+          (freeform 9150 { "+ContactInfo" = "x \\"; "+SocksPort" = "9150"; })
+          (freeform 9150 { "+ContactInfo" = "x # \\"; "+SocksPort" = "9150"; })
+          { services.tor.relay.onionServices.test = { path = "/var/lib/tor/onion/test\\"; map = [ 80 ]; }; }
+          # Each line of a value counts, and a value that NixOS writes from an
+          # attribute set counts by its strings
+          (freeform 9150 { "+ContactInfo" = "x # c\nContactInfo y \\"; "+SocksPort" = "9150"; })
+          { services.tor.settings.ServerTransportPlugin = { transports = [ "obfs4" ]; exec = "/x \\"; }; }
+          { services.tor.settings.ServerTransportPlugin = { transports = [ "obfs4" ]; exec = "/x"; }; }
+          # NixOS writes no value for ServerTransportPlugin without transports
+          # and doesn't read `exec` then
+          { services.tor.settings.ServerTransportPlugin.transports = []; }
+        ];
+        btcpayWrongListener = (builtins.tryEval (builtins.deepSeq (btcpaySocks {
+          imports = [ tor ];
+          services.tor.client.socksListenAddress.unix = null;
+          services.tor.settings.SOCKSPort = lib.mkForce [ 9150 ];
+        }) true)).success;
+        btcpayFreeformListener = btcpaySocks {
+          imports = [ tor ];
+          services.tor.client.socksListenAddress = { port = 9150; unix = null; };
+          services.tor.settings = { SOCKSPort = lib.mkForce []; SocksPort = "127.0.0.1:9150"; };
+        };
+      };
+      expected = {
+        btcpayWithoutClient = [ "socksendpoint=127.0.0.1:1" ];
+        btcpayTorServiceOnly = [ "socksendpoint=127.0.0.1:1" ];
+        btcpay = [ "socksendpoint=127.0.0.1:9050" ];
+        btcpayNetns = [ "socksendpoint=169.254.1.10:9050" ];
+        btcpayNetnsWithoutClient = [ "socksendpoint=127.0.0.1:1" ];
+        withoutClient = lib.replicate 6 false;
+        torServiceOnly = lib.replicate 6 false;
+        clientOnly = lib.replicate 6 false;
+        withClient = lib.replicate 6 true;
+        explicit = lib.replicate 6 true;
+        clbossTorify = [ true true ];
+        lndDefaultSocks = [ true true true true ];
+        clbossIPv6Proxy = false;
+        relay = [ true true ];
+        listeners = [ false false true true true true true true true true true true false false false false false true false false
+          false true true true true true true false true false false false true true false false true
+          false false false true false false false false false false false false false true true true true true true
+          false false false true false false true false true true true true
+          true true false false true false false false false false true true false true true false
+          false true true false false false true false false false true true ];
+        btcpayWrongListener = false;
+        btcpayFreeformListener = [ "socksendpoint=127.0.0.1:9150" ];
       };
     };
     testBitcoindNetworkOptions = let

@@ -154,8 +154,11 @@ let
 
   cfg = config.services.lnd;
   nbLib = config.nix-bitcoin.lib;
-  # With `tor.active` and no `tor.socks`, lnd uses Tor's default port
-  torSocksUnits = if cfg.tor-socks != null then nbLib.torSocksUnitsFor cfg.tor-socks
+  # With `tor.active` and no `tor.socks`, lnd uses Tor's default port.
+  # Without the units, this doesn't read `tor-socks`, whose default throws
+  # while Tor doesn't listen on its SOCKS port.
+  torSocksUnits = if config.nix-bitcoin.torSocksUnits == [] then []
+    else if cfg.tor-socks != null then nbLib.torSocksUnitsFor cfg.tor-socks
     else optionals cfg.tor.proxy config.nix-bitcoin.torSocksUnits;
   secretsDir = config.nix-bitcoin.secretsDir;
   runAsUser = config.nix-bitcoin.runAsUserCmd;
@@ -226,6 +229,17 @@ in {
       # TODO-EXTERNAL: Recheck the --network choices in lndinit's cmd_init_wallet.go.
       { assertion = elem bitcoind.network [ "mainnet" "regtest" ];
         message = "services.lnd cannot use ${bitcoind.network}: lndinit does not support wallet initialization on this network.";
+      }
+      # With `tor.active` and no `tor.socks`, lnd connects to localhost:9050,
+      # whether or not Tor listens there. The default of `tor-socks` throws
+      # while Tor doesn't listen on its SOCKS port, which is reported elsewhere.
+      { assertion = !cfg.tor.proxy || (builtins.tryEval cfg.tor-socks).value != null;
+        message = ''
+          services.lnd.tor.proxy is enabled and services.lnd.tor-socks is null, so lnd
+          would use its default SOCKS proxy localhost:9050, which isn't necessarily
+          Tor's SOCKS port. Remove the null setting to use Tor's SOCKS port, or set
+          services.lnd.tor-socks to the proxy, such as "127.0.0.1:9050".
+        '';
       }
       { assertion =
           !(config.services ? clightning)

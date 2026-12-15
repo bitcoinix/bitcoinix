@@ -24,6 +24,16 @@ let
       btcpayserver.enable = true;
     };
   };
+  # The settings that derive from Tor's SOCKS port and that this migration checks
+  torClientUsers = {
+    services = {
+      bitcoind = { enable = true; tor.proxy = true; };
+      clightning = { enable = true; tor.proxy = true; plugins.clboss.enable = true; };
+      lnd = { enable = true; tor.proxy = true; port = 9736; };
+      mempool = { enable = true; tor.proxy = true; };
+      unbeholden-lnurl = { enable = true; tor.proxy = true; };
+    };
+  };
   mask = { services.bitcoind = { enable = true; rpc.allowip = [ "192.0.2.0/255.255.255.0" ]; }; };
   phrase = "Network option validation now rejects";
 in {
@@ -52,13 +62,16 @@ in {
       { imports = [ ../modules/presets/wireguard.nix ]; nix-bitcoin.wireguard.subnet = "10.256.0"; }
       { services.bitcoind.enable = true; nix-bitcoin.onionServices.bitcoind = { enable = true; externalPort = 0; }; }
       { services.mempool = { enable = true; tor.proxy = true; };
-        services.tor.client.socksListenAddress = lib.mkForce { unix = "/run/tor/socks"; };
+        services.tor = { enable = true; client.enable = true; client.socksListenAddress = lib.mkForce { unix = "/run/tor/socks"; }; };
       }
       { services.clightning = { enable = true; tor.proxy = true; plugins.clboss.enable = true; };
-        services.tor.client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9050; };
+        services.tor = { enable = true; client.enable = true; client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9050; }; };
       }
+      # Explicit proxies without the Tor client
+      { services.clightning = { enable = true; tor.proxy = true; proxy = "localhost:9050"; }; }
+      { services.unbeholden-lnurl = { enable = true; tor.proxy = true; settings.outbound_proxy = "socks5://localhost:9050"; }; }
     ];
-    expected = lib.replicate 16 true;
+    expected = lib.replicate 18 true;
   };
   testAddressMigrationUnaffected = {
     expr = map check [
@@ -75,10 +88,17 @@ in {
       { imports = [ mask ]; services.bitcoind.rpc.allowip = lib.mkForce [ "192.0.2.0/24" ]; }
       { services.bitcoind = { enable = true; rpc.allowip = lib.mkIf false [ "invalid" ]; }; }
       { services.mempool = { enable = true; tor.proxy = true; };
-        services.tor.client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9150; };
+        services.tor = { enable = true; client.enable = true; client.socksListenAddress = lib.mkForce { addr = "[::1]"; port = 9150; }; };
+      }
+      # tor-proxy-needs-the-tor-client.nix reports these: Tor doesn't listen on
+      # its SOCKS port, without the Tor client or without a matching SOCKSPort
+      torClientUsers
+      { imports = [ torClientUsers ../modules/presets/enable-tor.nix ];
+        services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; unix = null; };
+        services.tor.settings.SOCKSPort = lib.mkForce [ 19151 ];
       }
     ];
-    expected = lib.replicate 9 false;
+    expected = lib.replicate 11 false;
   };
   testAddressMigrationReleaseTransition = let
     eval = configVersion: releasedVersion: base.extendModules { modules = [ mask {

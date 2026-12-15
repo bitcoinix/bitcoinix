@@ -105,11 +105,96 @@ let
     then self.allowLocalIPAddresses
     else self.allowAllIPAddresses;
 
+  # Whether the Tor client is enabled, so Tor listens on its SOCKS ports
+  torClientEnabled = config.services.tor.enable && config.services.tor.client.enable;
+  # Why Tor doesn't listen on its SOCKS port `torClient`, or why bitcoinix can't
+  # check that it does, as `{ reason; fix; }`, or null while it does. Throws if
+  # `socksListenAddress` isn't usable at all.
+  torClientProblem = let
+    socksPorts = self.torSocksPorts;
+    includes = self.torIncludes;
+    continued = self.torContinuedLines;
+    portLines = self.torSocksPortLines;
+    unreadable = filter (value: value ? unreadable) socksPorts;
+    refused = filter (value: value ? refused) socksPorts;
+    # The SocksPort values `entries` hold under `name`
+    values = name: entries: "SocksPort value${optionalString (length entries > 1) "s"} "
+      + concatMapStringsSep ", " (entry: builtins.toJSON entry.${name}) entries;
+    endpoint = self.bindAddressWithPort self.torClient.addr self.torClient.port;
+    torrc = "the torrc that NixOS generates from `services.tor.settings`";
+  in if !self.torClientEnabled then {
+      reason = "the Tor client is disabled, so Tor doesn't listen on it.";
+      fix = ''
+        Enable it with `services.tor = { enable = true; client.enable = true; };` (the
+        `enable-tor` and `secure-node` presets do this), or set `tor.proxy = false;` for the
+        service. To use a Tor SOCKS proxy outside `services.tor`, set the service's proxy option
+        explicitly, such as `services.bitcoind.proxy`, `services.clightning.proxy`,
+        `services.lnd.tor-socks` or `services.unbeholden-lnurl.settings.outbound_proxy`.'';
+    }
+    # With bitcoinix's relay, systemd holds the TCP port, and the check-tor-socks-torrc
+    # build check makes sure that Tor listens on the relay's socket.
+    else if config.nix-bitcoin.torSocksUnits != [] then null
+    # `seq` makes an unusable `socksListenAddress` throw here, not in the
+    # returned message.
+    else builtins.seq self.torClient (
+      if includes != [] then {
+        reason = "${torrc} has a `%include` line (${concatStringsSep ", " includes}), and bitcoinix can't check the SocksPort lines of included files.";
+        fix = "Remove that setting and set Tor's SocksPort lines in `services.tor.settings`.";
+      }
+      else if continued != [] then {
+        reason = "a value of ${torrc} continues its line with a backslash before the newline (${concatStringsSep ", " continued}), so Tor also reads the next lines as part of it, and bitcoinix can't check which SocksPort lines Tor reads.";
+        fix = "Remove the backslash before the end of the line or before a newline in these values.";
+      }
+      else if portLines != [] then {
+        reason = "${torrc} assigns a value to SocksPortLines (${concatStringsSep ", " portLines}), which Tor refuses, so Tor doesn't start.";
+        fix = "Remove that setting and set Tor's SocksPort lines with `services.tor.settings.SOCKSPort`.";
+      }
+      # Tor refuses a SocksPort value that it can't parse, and then doesn't
+      # start. It resolves a host name, which bitcoinix can't check.
+      else if unreadable != [] then {
+        reason = "bitcoinix can't read the ${values "unreadable" unreadable} of ${torrc}, so it can't check that Tor listens on it (${endpoint}). Tor refuses some such values and then doesn't start.";
+        fix = ''
+          Write each SocksPort value as a port or as a numeric address and port, such as 127.0.0.1:9150, without
+          quotes and optionally followed by flags, or remove it.'';
+      }
+      else if refused != [] then {
+        reason = "Tor refuses the flags of the ${values "refused" refused} of ${torrc}, so Tor doesn't start.";
+        fix = "Fix or remove these flags, as SocksPort in the tor(1) manual describes.";
+      }
+      # Like port_parse_config in Tor's src/app/config/config.c
+      else if elem 0 socksPorts && any (value: value != 0) socksPorts then {
+        reason = "${torrc} has a SocksPort line with port 0 next to SocksPort lines that listen, which Tor refuses, so Tor doesn't start.";
+        fix = "Remove the SocksPort line with port 0.";
+      }
+      # Without a SocksPort line in the torrc, Tor listens on its default port
+      # 127.0.0.1:9050.
+      else if !any (self.torSocksAccepts self.torClient) (if socksPorts == [] then [ 9050 ] else socksPorts) then {
+        reason = if socksPorts == []
+          then "${torrc} has no SocksPort line, so Tor listens only on its default port 127.0.0.1:9050, not on ${endpoint}."
+          else "no SocksPort line of ${torrc} listens on it (${endpoint}), so Tor doesn't accept connections there.";
+        fix = ''
+          Add that address to `services.tor.settings.SOCKSPort`, set `services.tor.client.socksListenAddress` to the address of
+          a SocksPort line, or drop `services.tor.client.socksListenAddress.unix = null;` and a `lib.mkForce` on
+          `services.tor.settings.SOCKSPort`, which removes the socket of bitcoinix's relay, so that bitcoinix holds the port.'';
+      }
+      else null);
+  # Returns `value`, a client setting derived from Tor's SOCKS port, only while
+  # Tor listens there, as far as bitcoinix can check. Otherwise, the proxy can't work.
+  requireTorClient = value: let problem = self.torClientProblem; in
+    if problem == null then value else throw ''
+      A service is configured to use Tor's SOCKS port (`services.tor.client.socksListenAddress`),
+      but ${problem.reason}
+      ${problem.fix} See docs/upgrading/0.2.2.md.'';
+
   tor = {
     proxy = mkOption {
       type = types.bool;
       default = false;
-      description = "Whether to proxy outgoing connections with Tor.";
+      description = ''
+        Whether to proxy outgoing connections with Tor. This needs the Tor client
+        (`services.tor.enable` and `services.tor.client.enable`), which the
+        `enable-tor` and `secure-node` presets enable.
+      '';
     };
     enforce = mkOption {
       type = types.bool;
@@ -198,8 +283,9 @@ let
 
   # NixOS renders the SOCKSPort address verbatim, so IPv6 needs brackets on
   # input. A port on its own tells Tor to listen on IPv4 loopback.
-  torClient = let
-    listen = config.services.tor.client.socksListenAddress;
+  # Returns the bare bind address and port of a SOCKSPort entry, or null for
+  # entries that aren't a fixed TCP port with a numeric address.
+  torSocksListener = listen: let
     addr = if (listen.addr or null) == null then "127.0.0.1" else listen.addr;
     port = if isInt listen then listen else listen.port or null;
     bareAddr = removePrefix "[" (removeSuffix "]" addr);
@@ -208,9 +294,217 @@ let
       ++ optional (config.services.tor.enable && config.services.tor.client.enable) self.torSocksRelaySocket)
     && (self.isIPv4 addr || (isString addr && hasPrefix "[" addr && hasSuffix "]" addr && self.isIPv6 bareAddr))
     && self.types.nonZeroPort.check port
+  then { addr = bareAddr; inherit port; }
+  else null;
+  # The SocksPort values that Tor uses from the torrc that NixOS generates from
+  # `services.tor.settings` and its onion services' settings, in that order,
+  # read like modules/tor-socks-proxy/check-torrc.py reads them: Tor takes a
+  # key for the option whose name it matches or starts, ignoring case, and a key
+  # with a leading `/` clears the option. An empty list means that the torrc has
+  # no SocksPort line. Lines that a newline in a value or key adds, and keys
+  # that whitespace in a key adds, aren't covered. `torContinuedLines` covers
+  # lines that a continued line takes in. Each value is an entry for
+  # `torSocksAccepts`.
+  torSocksPorts = let
+    tor = config.services.tor;
+    # NixOS writes no line for null or "", and a line for each list element
+    lines = settings: concatLists (mapAttrsToList (key: value: let option = self.torSocksOption key; in
+      optionals (elem option [ "socksport" "socksportlines" "__socksport" ] && !(value == null || value == ""))
+        (if hasPrefix "/" (self.torWithoutCRs key) then optional (toList value != []) { clear = true; }
+        # torSocksPortLines covers a value for SocksPortLines, which Tor refuses
+        else optionals (option != "socksportlines") (map (value: { inherit value; }) (toList value)))
+    ) settings);
+    values = foldl' (values: line: if line ? clear then [] else values ++ [ line.value ]) []
+      (lines tor.settings ++ concatLists (mapAttrsToList (_: onion: lines onion.settings) tor.relay.onionServices));
+  in concatMap self.torSocksValue values;
+  # The options of `services.tor.settings` and its onion services' settings that
+  # write a `%include` line, which Tor takes with a leading `+` or `/` too
+  # (config_get_lines_aux in src/lib/encoding/confline.c)
+  torIncludes = let
+    tor = config.services.tor;
+    includes = prefix: settings: map (key: "${prefix}.${builtins.toJSON key}") (filter (key: let value = settings.${key}; in
+      elem (self.torWithoutCRs key) [ "%include" "+%include" "/%include" ] && !(value == null || value == "" || value == []))
+      (attrNames settings));
+  in includes "services.tor.settings" tor.settings ++ concatLists (mapAttrsToList (name: onion:
+    includes "services.tor.relay.onionServices.${name}.settings" onion.settings) tor.relay.onionServices);
+  # The settings of `services.tor.settings` and its onion services, and the
+  # onion services' paths, whose value continues its line: Tor joins a line that
+  # ends with a backslash, unless a `#` comes before it, with the next one, and
+  # after that also joins the line after a comment. So it can take in the
+  # lines of the next settings. A value that `torValueText` doesn't render
+  # counts if one of its strings does. ServerTransportPlugin is rendered like
+  # NixOS does, which reads `exec` only when `transports` isn't empty.
+  torContinuedLines = let
+    tor = config.services.tor;
+    strings = value: if isString value then [ value ]
+      else if isList value then concatMap strings value
+      else if isAttrs value && !isDerivation value then concatMap strings (attrValues value)
+      else [];
+    continues = key: value: let
+      text = if key == "ServerTransportPlugin" && isAttrs value && value ? transports
+        then self.torWithoutCRs (optionalString (value.transports != [])
+          "${concatStringsSep "," value.transports} exec ${value.exec}")
+        else self.torValueText value;
+    in if text != null then self.torContinues text
+      else any (string: self.torContinues (self.torWithoutCRs string)) (strings value);
+    continued = prefix: settings: map (key: "${prefix}.${builtins.toJSON key}")
+      (filter (key: any (continues key) (toList settings.${key})) (attrNames settings));
+  in continued "services.tor.settings" tor.settings ++ concatLists (mapAttrsToList (name: onion:
+    optional (continues "" (toString onion.path)) "services.tor.relay.onionServices.${name}.path"
+    ++ continued "services.tor.relay.onionServices.${name}.settings" onion.settings) tor.relay.onionServices);
+  # Whether Tor continues a line of the value `text` (without CRs) onto the next
+  # line, like parse_config_line_from_str_verbose in src/lib/encoding/confline.c:
+  # a backslash right before a newline, including the one that NixOS writes
+  # after the value, on a line without `#`
+  torContinues = text: any (line: !hasInfix "#" line && hasSuffix "\\" line) (splitString "\n" text);
+  # Tor drops every CR of the torrc before it reads it (read_file_to_str in
+  # src/lib/fs/files.c), also in keys
+  torWithoutCRs = replaceStrings [ "\r" ] [ "" ];
+  # The lowercase SOCKS option that Tor takes the key of a torrc line for, like
+  # check-torrc.py's OPTIONS: the option whose name the key, without a leading
+  # `+` or `/`, matches or starts, ignoring case, or null for other options
+  torSocksOption = rawKey: let
+    key = self.torWithoutCRs rawKey;
+    # With the shortest key that Tor takes for each
+    options = [ [ "sockspolicy" "socksp" ] [ "socksport" "sockspor" ]
+      [ "socksportlines" "socksportl" ] [ "__socksport" "__so" ] ];
+    name = toLower (if hasPrefix "/" key || hasPrefix "+" key then substring 1 (stringLength key) key else key);
+    matching = filter (option: stringLength name >= stringLength (last option) && hasPrefix name (head option)) options;
+  in if matching == [] then null else head (head matching);
+  # The options of `services.tor.settings` and its onion services' settings that
+  # assign a value to SocksPortLines, which Tor refuses ("Cannot assign directly
+  # to virtual option"), also when a later line clears SocksPort. A key with a
+  # leading `/` clears the option, and Tor skips an empty value: whitespace, a
+  # comment or "". check-torrc.py skips these lines.
+  torSocksPortLines = let
+    tor = config.services.tor;
+    assigns = prefix: settings: map (key: "${prefix}.${builtins.toJSON key}") (filter (key: let value = settings.${key}; in
+      self.torSocksOption key == "socksportlines" && !hasPrefix "/" (self.torWithoutCRs key) && value != null
+      && any (value: let text = self.torValueText value; in
+        text == null || builtins.match "[ \t]*(\"\"[ \t]*)?(#.*)?[ \t\n\r]*" text == null) (toList value))
+      (attrNames settings));
+  in assigns "services.tor.settings" tor.settings ++ concatLists (mapAttrsToList (name: onion:
+    assigns "services.tor.relay.onionServices.${name}.settings" onion.settings) tor.relay.onionServices);
+  # The text of a torrc value as NixOS writes it (mkValueString in
+  # nixos/modules/services/security/tor.nix), as Tor reads it, without CRs: a
+  # socket as `unix:path flags` and an attribute set with a port as
+  # `[addr:]port flags`, or null for a value that this doesn't render
+  torValueText = value: let
+    flagsList = isList (value.flags or []) && all isString (value.flags or []);
+    flagsText = optionalString ((value.flags or []) != []) (" " + concatStringsSep " " value.flags);
+    text = if isInt value then toString value
+      else if isBool value then (if value then "1" else "0")
+      else if isString value then value
+      else if isAttrs value && (value.unix or null) != null && flagsList then
+        "unix:${toString value.unix}" + flagsText
+      else if isAttrs value && (value.port or null) != null && flagsList
+        && ((value.addr or null) == null || isString value.addr) then
+        optionalString ((value.addr or null) != null) "${value.addr}:" + toString value.port + flagsText
+      else null;
+  in if text == null then null else self.torWithoutCRs text;
+  # A SocksPort value as entries for `torSocksAccepts`, like check-torrc.py's
+  # `listener` and Tor's port_parse_config: none for an empty value, which Tor
+  # skips, the port for a port on 127.0.0.1, where 0 disables Tor's SOCKS port,
+  # `{ addr; port; }` for a numeric address, `{ unix; }` or `{ auto; }` for a
+  # socket or a port that Tor picks, `{ unreadable; }` for a value that this
+  # doesn't read, such as a host name, which no endpoint matches, or
+  # `{ refused; }` for a value whose flags Tor refuses. These hold the text that
+  # NixOS writes for an attribute set, which is read like a string, as Tor reads
+  # the line.
+  torSocksValue = value: let
+    text = self.torValueText value;
+    # tor_parse_long in base 10
+    parseLong = low: high: text: let
+      parts = builtins.match "([+-]?)0*([0-9]{1,5})" text;
+      number = toIntBase10 (last parts) * (if head parts == "-" then -1 else 1);
+    in if parts != null && number >= low && number <= high then number else null;
+    # Tor's line ends at a newline, without trailing whitespace. A value with a
+    # newline before other text adds lines.
+    line = builtins.match "([^\n\r]*[^ \t\n\r])?[ \t\n\r]*" text;
+    trimmed = if head line == null then "" else head line;
+    # Tor ends a value without quotes at `#`
+    uncommented = head (builtins.match "([^#]*).*" trimmed);
+    # The address and port, then the flags, which Tor splits at whitespace
+    addrPortFlags = builtins.match "[ \t]*([^ \t]*)(.*)" uncommented;
+    addrPort = head addrPortFlags;
+    # Tor splits flags at any whitespace. Others than space and tab aren't read.
+    flags = filter (flag: isString flag && flag != "") (builtins.split "[ \t]+" (last addrPortFlags));
+    lower = toLower addrPort;
+    numeric = host: self.isIPv4 host
+      || (hasPrefix "[" host && hasSuffix "]" host && self.isIPv6 (removePrefix "[" (removeSuffix "]" host)));
+    port = parseLong 0 65535 addrPort;
+    hostPort = builtins.match "(.*):([^:]*)" addrPort;
+    host = head hostPort;
+    hostPortNumber = parseLong 1 65535 (last hostPort);
+    unreadable = if text == null then value else text;
+    refused = unreadable;
+  in
+    # A value that starts with a quote is quoted, with escapes. A backslash
+    # right before the newline that ends the line, unless a `#` comes first,
+    # continues the line. Tor takes other backslashes as they are.
+    if text == null || line == null || builtins.match "[ \t]*(unix:)?\".*" trimmed != null
+      || self.torContinues text then [ { inherit unreadable; } ]
+    else if addrPort == "" then []
+    else if builtins.match "[ \t!-~]*" (last addrPortFlags) == null then [ { inherit unreadable; } ]
+    else if self.torSocksFlagsRefused (hasPrefix "unix:" addrPort) flags then [ { inherit refused; } ]
+    else if hasPrefix "unix:" addrPort then
+      (if addrPort == "unix:" then [ { inherit unreadable; } ] else [ { unix = removePrefix "unix:" addrPort; } ])
+    else if lower == "auto" || (hasSuffix ":auto" lower && numeric (removeSuffix ":auto" lower)) then [ { auto = value; } ]
+    else if port != null then [ port ]
+    else if hostPort != null && hostPortNumber != null && numeric host then [ { addr = host; port = hostPortNumber; } ]
+    else [ { inherit unreadable; } ];
+  # Whether Tor refuses a SocksPort line, on a Unix socket if `unix`, with these
+  # flags, like port_parse_config in Tor's src/app/config/config.c, starting
+  # from port_cfg_new. Tor ignores flags that it doesn't know, and takes a flag
+  # with the prefix "No" to unset it.
+  torSocksFlagsRefused = unix: flags: let
+    step = state: flag: let
+      lower = toLower flag;
+      group = builtins.match "sessiongroup=([+-]?)0*([0-9]{1,10})" lower;
+      groupNumber = toIntBase10 (last group);
+      groupValid = group != null && groupNumber <= 2147483647 && (head group != "-" || groupNumber == 0);
+      no = hasPrefix "no" lower;
+      name = if no then substring 2 (stringLength lower) lower else lower;
+      # Tor drops a trailing "s" of an isolation flag
+      singular = if hasSuffix "s" name then substring 0 (stringLength name - 1) name else name;
+    in if hasPrefix "sessiongroup=" lower then
+        state // { refused = state.refused || !groupValid || state.group; group = true; }
+      else if elem name [ "groupwritable" "worldwritable" "relaxdirmodecheck" ] then state // { unixOnly = true; }
+      else if name == "ipv4traffic" then state // { ipv4 = !no; }
+      else if name == "ipv6traffic" then state // { ipv6 = !no; }
+      else if name == "dnsrequest" then state // { dns = !no; }
+      else if name == "oniontraffic" then state // { onion = !no; }
+      else if name == "oniontrafficonly" then (if no then state else state // { ipv4 = false; ipv6 = false; dns = false; })
+      else if name == "keepaliveisolatesocksauth" then state // { keepAlive = !no; }
+      else if singular == "isolatesocksauth" then state // { socksAuth = !no; }
+      else state;
+    result = foldl' step { refused = false; group = false; unixOnly = false; ipv4 = true; ipv6 = true;
+      dns = true; onion = true; keepAlive = false; socksAuth = true; } flags;
+  in result.refused
+    || (!result.ipv4 && !result.ipv6 && !result.onion)
+    || (result.dns && !result.ipv4 && !result.ipv6)
+    || (result.unixOnly && !unix)
+    || (result.keepAlive && !result.socksAuth);
+  # Whether the SOCKSPort entry `listen`, with Tor binding its TCP port itself,
+  # accepts connections to `endpoint` (`{ addr; port; }` with a bare numeric
+  # address): on the same port, at the same address or at the wildcard address
+  # of its family. Tor sets IPV6_V6ONLY on IPv6 listeners, so `[::]` doesn't
+  # accept IPv4, and a connection to an IPv4-mapped IPv6 address is IPv4.
+  torSocksAccepts = endpoint: listen: let
+    listener = if isAttrs listen && (listen.unix or null) != null then null
+      else self.torSocksListener listen;
+    listenerBits = self.ipAddressBits listener.addr;
+    bits = self.ipAddressBits endpoint.addr;
+    endpointBits = if hasPrefix (concatStrings (replicate 80 "0" ++ replicate 16 "1")) bits
+      then substring 96 32 bits else bits;
+  in listener != null && listener.port == endpoint.port
+    && (listenerBits == endpointBits
+      || (stringLength listenerBits == stringLength endpointBits && builtins.match "0+" listenerBits != null));
   # Tor's port listens on `bindAddr`. Clients connect to `addr`, which is
   # loopback in place of 0.0.0.0 or ::.
-  then { addr = self.address bareAddr; bindAddr = bareAddr; inherit port; }
+  torClient = let
+    listener = self.torSocksListener config.services.tor.client.socksListenAddress;
+  in if listener != null then { addr = self.address listener.addr; bindAddr = listener.addr; inherit (listener) port; }
   else throw "Set services.tor.client.socksListenAddress to a fixed TCP port and a numeric address, with brackets around IPv6 (for example [::1]).";
 
   # The socket units that hold Tor's SOCKS port, for a service with this SOCKS
@@ -318,6 +612,21 @@ let
   in all (value: plain (toString value)) (concatMap toList (attrValues (self.listenerSettings serviceConfig)))
     && all (program: plain program && builtins.match "[a-z][a-z0-9_]*:[^[:space:]]+" program != null)
       (toList (serviceConfig.BPFProgram or []));
+
+  # torify wrapper for the SOCKS proxy `proxy` (`ip:port`).
+  # Related issue: https://github.com/NixOS/nixpkgs/issues/94236
+  # torsocks reuses the application's socket when connecting to Tor, so
+  # an IPv4 socket cannot connect to an IPv6 SOCKS listener. This also
+  # affects its DNS requests, even with TORSOCKS_ENABLE_IPV6=1.
+  mkTorify = proxy: let
+    parts = builtins.match "([0-9.]+):([0-9]+)" proxy;
+  in if parts == null || !self.isIPv4 (head parts) then
+    throw "The torify wrapper (used by CLBOSS with Tor) requires an IPv4 SOCKS proxy, not ${proxy}: set services.clightning.proxy to an IPv4 address and port such as 127.0.0.1:9050, or, if it isn't set, services.tor.client.socksListenAddress.addr to an IPv4 address. Native SOCKS clients can still use IPv6. See docs/upgrading/0.2.2.md."
+  else pkgs.writers.writeBashBin "torify" ''
+    exec ${pkgs.tor}/bin/torify \
+      --address ${head parts} --port ${last parts} \
+      "$@"
+  '';
 
   # Predicates and option types for network addresses, ranges, hosts and ports.
   inherit (addressTypes) mkAddressType ipAddressBits isIPv4 isIPv6 isIPAddress;
