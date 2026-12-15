@@ -153,8 +153,9 @@ in {
         # Tor sees every client as the relay, so a SocksPolicy can't filter them.
         # Check the torrc that tor.service reads for one, and for `%include`.
         # Tor must also listen on the relay's socket and must not bind the TCP
-        # port that systemd holds, for example with a forced `SOCKSPort`. This
-        # also covers the lines that a newline in a setting adds.
+        # port that systemd holds, for example with a forced `SOCKSPort`, and it
+        # refuses a value for SocksPortLines. This also covers the lines that a
+        # newline in a setting adds.
         (pkgs.runCommand "check-tor-socks-torrc" {
           # Keep the string context, so the check depends on the torrc
           execStart = config.systemd.services.tor.serviceConfig.ExecStart;

@@ -17,7 +17,8 @@ when a newline in a setting adds it. A `%include` fails too, because bitcoinix c
 check the included files for a policy. The build also fails when no `SocksPort` listens on
 the relay's socket, or when one binds the port that systemd holds, like a forced
 `SOCKSPort` on `127.0.0.1:9050`. Without any `SocksPort`, Tor binds `127.0.0.1:9050`
-too. With netns-isolation, each service had its own
+too. A line that assigns a value to `SocksPortLines` also fails the build, because Tor
+refuses it and doesn't start. With netns-isolation, each service had its own
 address. Now services that send no SOCKS credentials, like lnd, Core Lightning and BTCPay
 Server, can share circuits to the same destination address. bitcoind still gets its own
 circuits. `IsolateDestAddr` stays enabled by default. To opt out and let Tor bind TCP
