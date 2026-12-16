@@ -13,8 +13,8 @@ krops.pkgs.krops.writeDeploy "deploy" {
 
   source = import ./sources.nix { inherit extraSources krops; };
 
-  # Avoid having to create a sentinel file.
-  # Otherwise /var/src/.populate must be created on the target node to signal krops
-  # that it is allowed to deploy.
+  # Avoid having to create the sentinel.
+  # Otherwise /var/src/.populate (a directory, or a file that krops turns into one)
+  # must be created on the target node to signal krops that it is allowed to deploy.
   force = true;
 }
