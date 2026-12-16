@@ -124,12 +124,19 @@ let
     testnet4 = "Testnet4";
   };
   nbExplorerCookie = "${cfg.nbxplorer.dataDir}/${nbExplorerNetworkDir}/.cookie";
+  # Without `socksendpoint`, BTCPay connects to onion hosts directly and
+  # resolves their names with the system's DNS resolver. Without the Tor client,
+  # point it at a privileged port that nothing listens on, so these connections
+  # fail before they leave the host.
+  socksEndpoint = if nbLib.torClientEnabled
+    then config.nix-bitcoin.torClientAddressWithPort
+    else "127.0.0.1:1";
   # BTCPay binds to every `bind` it finds in its config file and command line
   btcpayserverConfig = bind: builtins.toFile "btcpayserver-config" (''
     network=${bitcoind.network}
     bind=${bind}
     port=${toString cfg.btcpayserver.port}
-    socksendpoint=${config.nix-bitcoin.torClientAddressWithPort}
+    socksendpoint=${socksEndpoint}
     btcexplorerurl=${nbExplorerUrl}
     btcexplorercookiefile=${nbExplorerCookie}
     postgres=User ID=${cfg.btcpayserver.user};Host=/run/postgresql;Database=btcpaydb

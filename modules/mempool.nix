@@ -328,8 +328,8 @@ in {
       SOCKS5PROXY = {
         ENABLED = true;
         USE_ONION = true;
-        HOST = nbLib.torClient.addr;
-        PORT = nbLib.torClient.port;
+        HOST = (nbLib.requireTorClient nbLib.torClient).addr;
+        PORT = (nbLib.requireTorClient nbLib.torClient).port;
       };
     };
 
@@ -340,6 +340,8 @@ in {
       # Connect to the Tor SOCKS port only while systemd holds it. The SOCKS
       # settings decide, because they can also be set without `tor.proxy`.
       # Mempool takes 127.0.0.1 and 9050 for a missing `HOST` or `PORT`.
+      # Without the units, this doesn't read the settings, whose SOCKS address
+      # throws with `tor.proxy` while Tor doesn't listen on its SOCKS port.
       bindsTo = let
         socks = cfg.settings.SOCKS5PROXY or {};
         enabled = socks.ENABLED or false;
@@ -348,7 +350,8 @@ in {
         # A value of another type doesn't parse, so it binds too
         proxy = optionalString (isString host && (isInt port || isString port))
           "${nbLib.bracketIPv6 host}:${toString port}";
-      in optionals (!elem enabled [ false null 0 "" ]) (nbLib.torSocksUnitsFor proxy);
+      in optionals (config.nix-bitcoin.torSocksUnits != [] && !elem enabled [ false null 0 "" ])
+        (nbLib.torSocksUnitsFor proxy);
       after = requires ++ wants ++ bindsTo;
       preStart = ''
         mkdir -p '${cacheDir}/cache'

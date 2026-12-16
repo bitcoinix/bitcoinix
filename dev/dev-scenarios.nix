@@ -74,6 +74,7 @@ with lib;
       plugins.trustedcoin.enable = true;
       plugins.trustedcoin.tor.proxy = false;
     };
+    services.tor = { enable = true; client.enable = true; };
 
     # Don't run clightning on startup.
     # This breaks the follwing dependency cycle:

@@ -3,6 +3,7 @@
 with lib;
 let
   cfg = config.services.clightning.plugins.clboss;
+  cln = config.services.clightning;
   network = config.services.bitcoind.network;
 in
 {
@@ -49,12 +50,22 @@ in
       defaultText = "config.nix-bitcoin.pkgs.clboss";
       description = "The package providing clboss binaries.";
     };
+    torify = mkOption {
+      internal = true;
+      readOnly = true;
+      # Like Core Lightning, CLBOSS uses `services.clightning.proxy`
+      default = if cln.proxy != null
+        then config.nix-bitcoin.lib.mkTorify cln.proxy
+        else config.nix-bitcoin.torify;
+      defaultText = "(See source)";
+      description = "The torify wrapper that CLBOSS uses with `services.clightning.tor.proxy`.";
+    };
   };
 
   config = mkIf cfg.enable {
     # TODO-EXTERNAL: CLBOSS recognizes chain names in Boss/Mod/Initiator.cpp.
     assertions = [{
-      assertion = !config.services.clightning.enable || elem network [ "mainnet" "regtest" "signet" ];
+      assertion = !cln.enable || elem network [ "mainnet" "regtest" "signet" ];
       message = "services.clightning.plugins.clboss does not support ${network}.";
     }];
 
@@ -67,13 +78,16 @@ in
     '';
 
     systemd.services.clightning = let
-      # torify connects to Tor's SOCKS port also when Core Lightning's own
-      # proxy is another or none
-      torSocksUnits = optionals config.services.clightning.tor.proxy config.nix-bitcoin.torSocksUnits;
+      # Core Lightning binds to the socket for its own proxy. Without one,
+      # torify still connects to Tor's SOCKS port. Without the units, this
+      # doesn't read `cln.proxy`, whose default throws while Tor doesn't listen
+      # on its SOCKS port.
+      units = config.nix-bitcoin.torSocksUnits;
+      torSocksUnits = optionals (cln.tor.proxy && units != [] && cln.proxy == null) units;
     in {
       path = [
         pkgs.dnsutils
-      ] ++ optional config.services.clightning.tor.proxy (hiPrio config.nix-bitcoin.torify);
+      ] ++ optional cln.tor.proxy (hiPrio cfg.torify);
       bindsTo = torSocksUnits;
       after = torSocksUnits;
     };

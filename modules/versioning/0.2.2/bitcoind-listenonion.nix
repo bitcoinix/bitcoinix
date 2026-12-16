@@ -10,9 +10,15 @@ let
   network = if cfg.network == "mainnet" then "main" else cfg.network;
   # Core's `InterpretBool`: empty or a number other than 0
   isTrue = value: value == "" || builtins.match "[+-]?0*[1-9].*" value != null;
+  # The proxy throws while Tor doesn't listen on the SOCKS port it derives from
+  # (see tor-proxy-needs-the-tor-client.nix) or for a value that the new option
+  # type rejects (see ip-option-types.nix). Before 0.2.2, bitcoind used it as
+  # set, which any value but "" and "0" stands for here.
+  proxy = let value = builtins.tryEval cfg.proxy; in
+    if value.success then value.value else "tor";
   generatedConfig = ''
     listen=${if cfg.listen || cfg.listenWhitelisted then "1" else "0"}
-    ${optionalString (cfg.proxy != null) "proxy=${cfg.proxy}"}
+    ${optionalString (proxy != null) "proxy=${proxy}"}
     ${optionalString (cfg.i2p != false) "i2psam=i2pd"}
   '';
   # `<section>.<name>=<value>` options, in file order
