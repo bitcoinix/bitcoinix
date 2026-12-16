@@ -1,6 +1,6 @@
 #### nixpkgs update: CDK 0.18.7, RTL 0.15.18 and Tor 0.4.9.18
 
-The pinned nixpkgs (nixos-unstable) is updated from `c5553051` (2026-12-01) to `a349d4b3`
+The pinned nixpkgs (nixos-unstable) is updated from `78cc855f` (2026-11-27) to `a349d4b3`
 (2026-12-09).
 
 `cashu-cdk`, which provides `services.cdk-mintd` and `cdk-cli`, is updated from 0.18.3 to
