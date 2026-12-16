@@ -862,7 +862,35 @@ let
       ];
       reason = "relays it to Tor's Unix socket /run/tor-socks/socks";
     }
+    # Tor refuses a value for SocksPortLines, also with a key that Tor takes for
+    # it and when a later line clears SocksPort. The last line keeps the
+    # relay's socket.
+    { module = {
+        services.tor.settings = {
+          SocksPortLines = "9150";
+          SOCKSPORTL = "unix:/run/tor-socks/other";
+          "+socksportlines" = "127.0.0.1:9152";
+        };
+        services.tor.relay.onionServices.test.path =
+          "/var/lib/tor/onion/test\nSocksPortLines 9153\n/SocksPort\nSocksPort unix:/run/tor-socks/socks";
+      };
+      errors = map (line: "torrc line ${line} assigns a value to SocksPortLines") [
+        "'SocksPortLines 9150'"
+        "'SOCKSPORTL unix:/run/tor-socks/other'"
+        "'+socksportlines 127.0.0.1:9152'"
+        "'SocksPortLines 9153'"
+      ];
+      reason = "Tor refuses a value for SocksPortLines, so Tor doesn't start.";
+    }
   ];
+  # With a value for SocksPortLines, the check doesn't offer `unix = null` for
+  # the other errors, because Tor refuses that line in both modes
+  torrcPortLinesMixed = pkgs.testers.testBuildFailure (torrcCheck (withTor {
+    services.tor.settings = {
+      SOCKSPort = lib.mkForce [ { addr = "127.0.0.1"; port = 9050; } ];
+      SocksPortLines = "9150";
+    };
+  }));
   # Tor refuses a backslash-newline in a quoted value
   torrcUnreadable = pkgs.testers.testBuildFailure' {
     drv = torrcCheck (withTor { services.tor.settings.ContactInfo = "\"operator \\\nfoo\""; });
@@ -898,7 +926,13 @@ let
         Log = [
           "notice stdout\rSocksPolicy reject 192.0.2.0/24"
           "notice stdout\\\nsecond # note\nSocksPolicy reject 192.0.2.0/24"
+          # Tor skips an empty value for SocksPortLines
+          "notice stdout\nSocksPortLines # note"
+          "notice stdout\nSocksPortLines \"\""
         ];
+        # A key with a leading `/` clears SocksPort, and NixOS writes this line
+        # before the SocksPort lines
+        "/SocksPortLines" = "9150";
       };
     })
   ];
@@ -5558,12 +5592,20 @@ else
     )
 
     # The torrc check refuses each line that Tor reads as SocksPolicy or
-    # %include, and SOCKS ports that bind the port that systemd holds or leave
-    # out the relay's socket, and accepts the default torrc. The address check
-    # refuses an IPv4-mapped address and accepts IPv4 and IPv6.
+    # %include or that assigns a value to SocksPortLines, and SOCKS ports that
+    # bind the port that systemd holds or leave out the relay's socket, and
+    # accepts the default torrc. The address check refuses an IPv4-mapped
+    # address and accepts IPv4 and IPv6.
     (
+      fail() { echo "Tor torrc check: $*" >&2; exit 1; }
       for result in ${toString (torrcRefused ++ [ torrcUnreadable ] ++ torrcAccepted
         ++ [ torAddressRefused ] ++ torAddressAccepted)}; do [[ -e $result ]]; done
+      log=${torrcPortLinesMixed}/testBuildFailure.log
+      grep -qF "torrc line 'SOCKSPort 127.0.0.1:9050' makes Tor bind" "$log" \
+        && grep -qF "Tor refuses a value for SocksPortLines" "$log" \
+        || fail "unexpected torrc check log: $(< "$log")"
+      ! grep -qF "socksListenAddress.unix = null" "$log" \
+        || fail "the torrc check offers unix = null for SocksPortLines: $(< "$log")"
     )
 
     # lnd reaches an IPv6 bitcoind RPC address and listens on one in brackets

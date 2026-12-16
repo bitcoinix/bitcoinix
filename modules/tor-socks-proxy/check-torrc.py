@@ -6,6 +6,8 @@
 # - Tor's SOCKS ports. Tor must listen on the relay's Unix socket and must not
 #   bind the TCP address and port that systemd holds. Tor can't bind them while
 #   systemd holds them, and then fails, so SOCKS fails too.
+# - A line that assigns a value to SocksPortLines. Tor refuses it, also when a
+#   later line clears SocksPort, and then doesn't start, so SOCKS fails too.
 # Checking the generated torrc also covers lines that a newline in any setting,
 # path or flag adds.
 #
@@ -37,6 +39,9 @@ ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "'": "'"}
 # Socks4Proxy, SocksPolicy sorts before SocksPort and "__S" selects __SbwsExit.
 # Each port option also has the alias __SocksPort, and the virtual option
 # SocksPortLines, which a torrc can only clear (VPORT in src/app/config/config.c).
+# Tor refuses a value for it ("Cannot assign directly to virtual option",
+# linelist_kv_virt_noparse in src/lib/confmgt/type_defs.c), and skips an empty
+# value (config_assign_line).
 OPTIONS = [("SocksPolicy", "SocksP"), ("SocksPort", "SocksPor"),
            ("SocksPortLines", "SocksPortL"), ("__SocksPort", "__So")]
 SOCKS_PORT = ("SocksPort", "SocksPortLines", "__SocksPort")
@@ -248,18 +253,21 @@ def socks_errors(socks_lines, relay, held):
 
 
 def check(text, relay, held):
-    """Return the errors for the policy lines and for the SOCKS ports of `text`."""
-    policy, socks_lines = [], []
+    """Return the errors for the policy lines, for the values of SocksPortLines and for the SOCKS
+    ports of `text`."""
+    policy, port_lines, socks_lines = [], [], []
     for key, line, value in entries(text):
         clears, name = option(key)
         if name in ("SocksPolicy", "%include"):
             policy.append(f"Error: torrc line {line!r} is a {name}")
         elif name in SOCKS_PORT and clears:
             socks_lines = []
-        # Tor skips an empty value, and refuses a value for SocksPortLines
-        elif name in SOCKS_PORT and name != "SocksPortLines" and value:
+        # Tor skips an empty value
+        elif name == "SocksPortLines" and value:
+            port_lines.append(f"Error: torrc line {line!r} assigns a value to SocksPortLines")
+        elif name in SOCKS_PORT and value:
             socks_lines.append((line, value))
-    return policy, socks_errors(socks_lines, relay, held)
+    return policy, port_lines, socks_errors(socks_lines, relay, held)
 
 
 def torrc_path(exec_start):
@@ -277,11 +285,11 @@ def main():
         # Tor reads the torrc as a C string and drops every CR
         text = torrc.read().split(b"\0", 1)[0].replace(b"\r", b"").decode("latin-1")
     try:
-        policy, socks = check(text, relay, (ip(address), int(os.environ["socksPort"])))
+        policy, port_lines, socks = check(text, relay, (ip(address), int(os.environ["socksPort"])))
     except ParseError as error:
         sys.exit(f"Error: Tor can't read {path}: {error}")
-    if policy or socks:
-        print("\n".join(policy + socks), file=sys.stderr)
+    if policy or port_lines or socks:
+        print("\n".join(policy + port_lines + socks), file=sys.stderr)
     reasons = []
     if policy:
         reasons.append(
@@ -295,9 +303,18 @@ def main():
             f"relays it to Tor's Unix socket {relay}. So Tor must listen on that socket and must "
             "not bind the TCP address and port itself, which fails while systemd holds them. "
             "Keep the SocksPort that bitcoinix sets in services.tor.settings.SOCKSPort.")
+    # Tor refuses a value for SocksPortLines in both modes, so this alternative
+    # wouldn't let it start
+    if reasons and not port_lines:
+        reasons.append("Or set `services.tor.client.socksListenAddress.unix = null;` to let Tor "
+                       "bind its TCP port directly.")
+    if port_lines:
+        reasons.append(
+            "Tor refuses a value for SocksPortLines, so Tor doesn't start. Remove these lines from "
+            "the Tor settings, where a newline in a value also starts a line, and set Tor's "
+            "SocksPort lines with `services.tor.settings.SOCKSPort`.")
     if reasons:
-        sys.exit(" ".join(reasons) + " Or set `services.tor.client.socksListenAddress.unix = null;` "
-                 "to let Tor bind its TCP port directly.")
+        sys.exit(" ".join(reasons))
 
 
 main()
