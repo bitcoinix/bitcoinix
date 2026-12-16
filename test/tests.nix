@@ -1128,6 +1128,12 @@ let
       };
     };
 
+    # BTCPay Server reaches Core Lightning only through the RPC socket, so its
+    # namespace has no connection to Core Lightning's
+    btcpayserverClightning-netns = {
+      imports = with scenarios; [ btcpayserverClightning netnsBase ];
+    };
+
     # Test the special bitcoin RPC setup that lnd uses when bitcoin is pruned
     lndPruned = {
       services.lnd.enable = true;
