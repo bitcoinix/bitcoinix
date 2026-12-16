@@ -56,8 +56,31 @@ def test_regtest():
         # and the internal lnd REST API is one. The `btcpayserver` test curls lnd
         # itself, so only a Greenfield request exercises BTCPay's own HTTP client.
         api = f"http://{ip('btcpayserver')}:23000/api/v1"
-        info = succeed_json(f'curl -fsS -u "{btcpayserver_admin()}" {api}/server/lightning/BTC/info')
+        admin = btcpayserver_admin()
+        info = succeed_json(f'curl -fsS -u "{admin}" {api}/server/lightning/BTC/info')
         assert info["blockHeight"] == num_blocks, info
+        # Create an invoice through BTCPay's Lightning client and read it back.
+        # The Lightning node must have it, so BTCPay writes to this node.
+        invoice = succeed_json(
+            f'curl -fsS -u "{admin}" -X POST {api}/server/lightning/BTC/invoices '
+            "-H 'Content-Type: application/json' "
+            """-d '{"amount": "1000", "description": "bitcoinix test", "expiry": 600}'"""
+        )
+        assert invoice["status"] == "Unpaid" and invoice["amount"] == "1000", invoice
+        assert re.fullmatch("[0-9a-f]{64}", invoice["paymentHash"]), invoice
+        lookup = succeed_json(f'curl -fsS -u "{admin}" {api}/server/lightning/BTC/invoices/{invoice["id"]}')
+        assert lookup["BOLT11"] == invoice["BOLT11"], (invoice, lookup)
+        payment_hash = invoice["paymentHash"]
+        backend = test_data["btcpayserver"]["lightningBackend"]
+        if backend == "clightning":
+            invoices = succeed_json(
+                f"runuser -u operator -- lightning-cli listinvoices -k payment_hash={payment_hash}"
+            )["invoices"]
+            assert [(i["bolt11"], int(i["amount_msat"])) for i in invoices] == [(invoice["BOLT11"], 1000)], invoices
+        elif backend == "lnd":
+            node_invoice = succeed_json(f"runuser -u operator -- lncli lookupinvoice {payment_hash}")
+            assert node_invoice["payment_request"] == invoice["BOLT11"], node_invoice
+            assert int(node_invoice["value_msat"]) == 1000, node_invoice
         machine.wait_until_succeeds(f"[[ $(curl -fsS {api}/health | jq -M .synchronized) == true ]]")
 
     if enabled("mempool"):
