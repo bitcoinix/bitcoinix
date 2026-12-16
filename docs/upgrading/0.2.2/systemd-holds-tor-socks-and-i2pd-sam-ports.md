@@ -51,7 +51,7 @@ namespace, so they keep their socket units.
 
 Services that connect to either port bind to its socket unit. For the SAM port, that's
 bitcoind with `i2p`. For the SOCKS port, that's bitcoind, lnd, Core Lightning, Mempool
-and unbeholden-lnurl with a SOCKS proxy that can be Tor's port, lnd and Orchard with
+and unbeholden-lnurl with a SOCKS proxy that can be Tor's port, lnd, Orchard and barkd with
 `tor.proxy`, Core Lightning when trustedcoin or CLBOSS uses the port, and BTCPay Server
 always. They stop when the socket stops and don't start while it can't, so they never
 connect to a free port that another local user could take. A proxy is another endpoint
