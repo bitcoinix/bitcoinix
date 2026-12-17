@@ -20,14 +20,34 @@ let
   patchedSrc = pkgs.applyPatches {
     name = "krops-${version}-patched";
     inherit src;
-    patches = [ ./populate-control-socket.patch ];
+    patches = [
+      ./populate-control-socket.patch
+      # TODO-EXTERNAL:
+      # Remove when upstream lets a file source keep the target's modes.
+      # populate then reads `perms` from a file source. Only populateSecrets
+      # below sets it, because krops' source types don't declare it.
+      ./populate-secrets-perms.patch
+    ];
   };
 in {
   inherit version src;
   lib = import "${src}/lib";
   pkgs = rec {
     krops = let
-      krops = pkgs.callPackage "${src}/pkgs/krops" { inherit populate; };
+      krops = pkgs.callPackage "${src}/pkgs/krops" { populate = populateSecrets; };
+      # The krops module uses the source `secrets` as the node's secretsDir.
+      # With `rsync -p`, the secrets dir and the secrets got their local modes,
+      # so services couldn't read their secrets until setup-secrets ran at the
+      # end of the activation, or at all after a failed build. So the sync
+      # keeps their modes on the node. It compares checksums, so that a secret
+      # with the same content but a new mtime keeps its owner too.
+      populateSecrets = args: populate (
+        if args.source.secrets.type or null == "file"
+          then pkgs.lib.recursiveUpdate args {
+            source.secrets.file = { perms = false; useChecksum = true; };
+          }
+          else args
+      );
     in krops // {
       # TODO-EXTERNAL:
       # Remove when upstream's `useNixOutputMonitor` keeps the exit status of

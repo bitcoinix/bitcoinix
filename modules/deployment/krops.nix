@@ -6,7 +6,10 @@
   };
   environment.variables.NIX_PATH = lib.mkForce "/var/src";
 
-  # The file syncing step in krops resets the secrets file permissions.
+  # With the file source `secrets`, the krops of bitcoinix keeps the modes of
+  # the secrets on the node, but a changed secret then belongs to root and
+  # keeps its old mode, and a new one is readable by root only. Other sources
+  # and other krops reset the modes.
   # So force `setup-secrets.service` to restart on deployment.
   # Stop it at activation start so that it gets restarted at the end.
   system.activationScripts.nixBitcoinStopSetupSecrets = ''
