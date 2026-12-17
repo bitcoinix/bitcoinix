@@ -9,3 +9,7 @@ The first switch to this version stops BTCPay Server before it starts the socket
 another local user could take the port in between. To avoid this, deploy with
 `nixos-rebuild boot` and reboot. Then check that
 `systemctl list-units --all 'btcpayserver-proxy-*.socket'` shows the socket unit active.
+
+With krops, `deploy` always switches. To deploy with `boot`, add `operation = "boot";` to
+the `writeDeploy` arguments in `krops/deploy.nix`, deploy, reboot the node, and run the check
+above. Then remove the line again, so that later deployments switch.

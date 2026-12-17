@@ -87,6 +87,9 @@ i2pd runs. A service that binds to a socket unit that didn't start stays stopped
 the socket starts. A later change to an address or port, or to the `Slice` or network
 filters of `tor.service` or `i2pd.service`, gives the socket unit a new name, so a switch
 replaces it the same way. Deploy such a change with `nixos-rebuild boot` and reboot too.
+With krops, `deploy` always switches. To deploy with `boot`, add `operation = "boot";` to
+the `writeDeploy` arguments in `krops/deploy.nix`, deploy, and reboot the node. Then remove
+the line again, so that later deployments switch.
 A change to `net.ipv6.bindv6only` also applies to the SAM socket only after a reboot,
 because the kernel reads it when systemd creates the socket. After the reboot, check
 that the socket units are active:
