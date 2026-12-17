@@ -37,7 +37,6 @@ let self = {
       bitcoind
       cashu-cdk
       charge-lnd
-      clboss
       clightning
       electrs
       extra-container
@@ -53,6 +52,19 @@ let self = {
     # A connection on a unix socket has no client address. See modules/btcpayserver.nix.
     btcpayserver = pkgs.btcpayserver.overrideAttrs (old: {
       patches = (old.patches or []) ++ [ ./btcpayserver/client-address.patch ];
+    });
+
+    clboss = pkgs.clboss.overrideAttrs (old: {
+      patches = (old.patches or []) ++ [
+        # Read stdin in a thread of its own. Otherwise, blocking connects
+        # (e.g. while Tor is unreachable) delay clboss's `rpc_command` hook
+        # replies, and lightningd holds every RPC command for minutes.
+        # The code change of https://github.com/ksedgwic/clboss/pull/410 on v0.17.3,
+        # without its CHANGELOG entry.
+        # TODO-EXTERNAL: Remove the patch and this override once the clboss of
+        # nixpkgs includes the fix.
+        ./clboss/stdin-thread.patch
+      ];
     });
 
     trustedcoin = pkgs.trustedcoin.overrideAttrs (old: {
