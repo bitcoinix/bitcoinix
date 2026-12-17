@@ -43,6 +43,7 @@ See [Cutting a release](https://github.com/bitcoinix/bitcoinix/blob/master/dev/R
 
 ## Versions
 
+- [0.2.3](upgrading/0.2.3.md) (upcoming)
 - [0.2.2](upgrading/0.2.2.md)
 - [0.2.1](upgrading/0.2.1.md)
 - [0.2.0](upgrading/0.2.0.md)
