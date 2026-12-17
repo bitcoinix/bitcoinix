@@ -1,3 +1,3 @@
 # Latest finalized release. Change only in the release-preparation commit
 # immediately before tagging, never during development.
-"0.2.1"
+"0.2.2"

@@ -51,9 +51,9 @@ in
     `install -o ${cfg.user} -g ${cfg.group} -m 400 <default file> <file>` to a
     persistent file outside /run, the store and `nix-bitcoin.secretsDir`, and
     set the setting to that path before you deploy. If the path leads into the
-    Nix store, the secret is exposed. Make a new secret as
-    docs/upgrading/0.2.2/unbeholden-lnurl-rejects-secret-files-in-the-nix-store.md
-    says. If the path leads to any other file, you don't need to change
-    anything.
+    Nix store, the secret is exposed. Make a new secret as the section
+    "Unbeholden LNURL rejects secret files in the Nix store" of
+    docs/upgrading/0.2.2.md says. If the path leads to any other file, you
+    don't need to change anything.
   '';
 }
