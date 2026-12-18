@@ -228,6 +228,12 @@ let
     exec "$@"
   '';
 
+  # A path as one literal field of a unit's dependency and sandboxing
+  # settings (`RequiresMountsFor`, `ReadWritePaths`), or of a tmpfiles.d line.
+  # Both split unquoted values at whitespace, unescape backslashes in double
+  # quotes, and expand `%` specifiers.
+  quotedPath = path: ''"${replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] (toString path)}"'';
+
   # Used for ExecStart*
   # systemd sets HOME to the home of `User=` also for `+` commands. The service
   # user can write there, so tools like curl or jq would load config files from it
@@ -629,7 +635,7 @@ let
   '';
 
   # Predicates and option types for network addresses, ranges, hosts and ports.
-  inherit (addressTypes) mkAddressType ipAddressBits isIPv4 isIPv6 isIPAddress;
+  inherit (addressTypes) mkAddressType ipAddressBits canonicalIPAddress isIPv4 isIPv6 isIPAddress;
   # Extends `lib.types`, so that `types.port` still works in code under
   # `with config.nix-bitcoin.lib;`, where the innermost `with` wins
   types = lib.types // addressTypes.types;

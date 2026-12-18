@@ -68,6 +68,9 @@ rec {
       ./0002-bind-backend-to-HTTP_HOST.patch
       # Don't show the hostname and kernel version in `backend-info`
       ./0003-hide-hostname-and-os-version.patch
+      # `CORE_RPC.SOCKET`: call the node's RPC through a unix socket, used with
+      # rbitcoin
+      ./0004-core-rpc-unix-socket.patch
     ];
 
     buildPhase = ''
