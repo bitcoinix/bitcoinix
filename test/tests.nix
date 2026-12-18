@@ -494,7 +494,13 @@ let
 
       tests.btcpayserver = cfg.btcpayserver.enable;
       services.btcpayserver.lightningBackend = mkDefault "lnd";
-      test.data.btcpayserver = { inherit (cfg.btcpayserver) lightningBackend; };
+      test.data.btcpayserver = {
+        inherit (cfg.btcpayserver) lightningBackend dataDir;
+        clightning = if cfg.btcpayserver.lightningBackend == "clightning" then {
+          inherit (cfg.clightning) user networkDir;
+          inherit (cfg.clightning.plugins.clnrest) port;
+        } else null;
+      };
 
       tests.nodeinfo = config.nix-bitcoin.nodeinfo.enable;
       # The version of the package each enabled service runs
@@ -752,6 +758,8 @@ let
       tests.btcpayserver-lnd-cert = config.services.btcpayserver.enable
         && config.services.btcpayserver.lightningBackend == "lnd"
         && config.nix-bitcoin.generateSecrets;
+      tests.btcpayserver-clnrest-cert = config.services.btcpayserver.enable
+        && config.services.btcpayserver.lightningBackend == "clightning";
       test.data.num_blocks = 100;
 
       services.bitcoind.network = "regtest";
@@ -1119,7 +1127,7 @@ let
       services.i2pd.settings.reseed = { urls = ""; yggurls = ""; };
     };
 
-    # BTCPay Server on Core Lightning joins group clightning to use the RPC socket
+    # BTCPay Server on Core Lightning connects through clnrest with its own rune
     btcpayserverClightning = {
       imports = [ scenarios.regtestBase ];
       services.btcpayserver = {
@@ -1128,8 +1136,7 @@ let
       };
     };
 
-    # BTCPay Server reaches Core Lightning only through the RPC socket, so its
-    # namespace has no connection to Core Lightning's
+    # BTCPay Server's namespace connects to clnrest in Core Lightning's
     btcpayserverClightning-netns = {
       imports = with scenarios; [ btcpayserverClightning netnsBase ];
     };

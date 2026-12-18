@@ -71,7 +71,7 @@ let
           `clnrest-certs` can also be set in an included or per-network config file.
         '';
       };
-      # Used by `../rtl.nix`
+      # Used by `../rtl.nix` and `../btcpayserver.nix`
       runeScript = mkOption {
         internal = true;
         readOnly = true;
@@ -140,8 +140,9 @@ let
       [ marker ]
     ];
     # In clightning's network dir, which the service can't write. Services had
-    # more access before, like RTL the admin rune, so a file that the service can
-    # change must not decide which rune is revoked.
+    # more access before, like RTL the admin rune and BTCPay Server the RPC
+    # socket, so a file that the service can change must not decide which rune
+    # is revoked.
     storedRune = "${clightning.networkDir}/${name}-rune";
   in nbLib.rootScript "${name}-create-clnrest-rune-file" ''
     ${nbLib.installAsUser user group}

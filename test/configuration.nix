@@ -405,6 +405,21 @@ let
     services.btcpayserver = { enable = true; lightningBackend = "clightning"; };
     services.clightning = { user = "cln-custom"; group = "cln-rpc"; };
   };
+  btcpayserverClightning = evaluate btcpayserverClightningModule;
+  btcpayserverClightningModule = {
+    services.btcpayserver = { enable = true; lightningBackend = "clightning"; };
+  };
+  btcpayserverClightningNetns = evaluate {
+    imports = [ btcpayserverClightningModule ];
+    nix-bitcoin.netns-isolation.enable = true;
+  };
+  # BTCPay Server's re-pin script for `server`'s cert in the `ExecStartPost` of `unit`
+  btcpayserverRepinScript = config: unit: server: lib.removePrefix "-+" (lib.findFirst
+    (lib.hasSuffix "-btcpayserver-repin-${server}-cert") (throw "No re-pin script in ${unit}")
+    config.systemd.services.${unit}.serviceConfig.ExecStartPost);
+  # The wrapper in front of BTCPay Server's command
+  btcpayserverPinScript = config: suffix:
+    storePathIn suffix config.systemd.services.btcpayserver.serviceConfig.ExecStart;
   trezor = { services.hardware-wallets.trezor = true; };
   trezorWithBridge = {
     imports = [ trezor ];
@@ -452,6 +467,26 @@ let
         "printf 'LIGHTNING_RUNE=\"%s\"\\n' \"$rune\""
         "installAsUser '/var/lib/rtl/clightning-admin-rune'"
         "installAsUser '/var/lib/rtl/clnrest-cert.pem'"
+      ];
+    };
+    # Exactly the methods that BTCPay's Core Lightning client calls
+    btcpayserver = {
+      script = clnrestRuneScript "btcpayserver" btcpayserverClightning;
+      texts = [
+        ("restrictions=" + lib.escapeShellArg (builtins.toJSON [
+          (map (method: "method=${method}") [
+            "connect" "delinvoice" "fundchannel" "getinfo" "invoice" "listchannels"
+            "listfunds" "listinvoices" "listpays" "listpeerchannels" "newaddr"
+            "waitanyinvoice" "xkeysend" "xpay"
+          ])
+          [ "bitcoinix-btcpayserver#" ]
+        ]))
+        "--arg marker 'bitcoinix-btcpayserver#'"
+        "head -c 65536 '/var/lib/clightning/bitcoin/btcpayserver-rune'"
+        "mv -fT \"$tmp\" '/var/lib/clightning/bitcoin/btcpayserver-rune'"
+        "printf '%s\\n' \"$rune\""
+        "installAsUser '/var/lib/btcpayserver/clightning-rune'"
+        "installAsUser '/var/lib/btcpayserver/clnrest-cert.pem'"
       ];
     };
   };
@@ -2317,6 +2352,13 @@ let
           services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; unix = null; };
           services.tor.settings.SOCKSPort = lib.mkForce [ 19151 ];
         }
+        # With clightning, BTCPay's units are checked for access to clightning
+        { imports = [ ../modules/presets/enable-tor.nix ];
+          services.btcpayserver = { enable = true; lightningBackend = "clightning"; };
+          services.bitcoind.tor.proxy = false;
+          services.tor.client.socksListenAddress = { addr = "127.0.0.1"; port = 19150; unix = null; };
+          services.tor.settings.SOCKSPort = lib.mkForce [ 19151 ];
+        }
         # Mempool's SOCKS settings replaced as a whole don't use Tor's SOCKS port
         { services.mempool = { enable = true; tor.proxy = true;
           settings.SOCKS5PROXY = lib.mkForce { ENABLED = true; USE_ONION = true; HOST = "127.0.0.1"; PORT = 19150; }; }; }
@@ -2338,7 +2380,8 @@ let
         { services.barkd = { enable = true; tor.proxy = true; }; }
       ];
       expected = lib.replicate 5 { tor = true; ip = false; } ++ lib.replicate 2 { tor = false; ip = true; }
-        ++ [ { tor = true; ip = false; } { tor = false; ip = false; } ] ++ lib.replicate 4 { tor = true; ip = false; };
+        ++ lib.replicate 2 { tor = true; ip = false; } ++ [ { tor = false; ip = false; } ]
+        ++ lib.replicate 4 { tor = true; ip = false; };
     };
     # Before 0.2.1, group bitcoin could write the bitcoind data dir
     testVersioningBitcoindDataDir = {
@@ -5621,9 +5664,128 @@ let
       };
       expected = { user = "cln-custom"; quotedDataDir = true; };
     };
-    testBtcpayserverJoinsClightningGroup = {
-      expr = lib.elem "cln-rpc" btcpayserverCustomClightningGroup.users.users.btcpayserver.extraGroups;
-      expected = true;
+    # BTCPay Server connects to clnrest with its own rune and pins clnrest's cert.
+    # It neither joins clightning's group nor uses lightningd's RPC socket.
+    testBtcpayserverClightning = let
+      inherit (btcpayserverClightning.systemd.services) btcpayserver clightning;
+      configFile = builtins.readFile (storePathIn "btcpayserver-config" btcpayserver.serviceConfig.ExecStart);
+      withNetns = btcpayserverClightningNetns;
+      failsIn = base: phrase: module: lib.any (lib.hasInfix phrase) (failedAssertions (evaluate {
+        imports = [ base module ];
+      }));
+      fails = failsIn btcpayserverClightningModule;
+      # As the docs suggest for Core Lightning with channels
+      withLnd = {
+        services.btcpayserver = { enable = true; lightningBackend = "lnd"; };
+        services.clightning.enable = true;
+        services.lnd.port = 9736;
+      };
+      disabled = "Don't disable `services.clightning` or";
+      access = "BTCPay Server gets Core Lightning's user";
+      startPost = map (command:
+        if lib.hasSuffix "-unit-script-clightning-post-start/bin/clightning-post-start" command then "postStart"
+        else if lib.hasPrefix "-+/nix/store/" command
+                && lib.hasSuffix "-btcpayserver-repin-clnrest-cert" command then "repin"
+        else command) clightning.serviceConfig.ExecStartPost;
+    in {
+      expr = {
+        clnrest = btcpayserverClightning.services.clightning.plugins.clnrest.enable;
+        groups = btcpayserverCustomClightningGroup.users.users.btcpayserver.extraGroups;
+        # The connection string is in this wrapper, see the build below
+        wrapper = lib.hasSuffix "-btcpayserver-pin-clnrest-cert"
+          (lib.head (lib.splitString " " (toString btcpayserver.serviceConfig.ExecStart)));
+        configFile = lib.hasInfix "btclightning" configFile;
+        # Failures don't stop BTCPay, see `ExecStartPre` in ../modules/btcpayserver.nix
+        runeScript = lib.hasPrefix "-+" (lib.findFirst (lib.hasSuffix "-btcpayserver-create-clnrest-rune-file") ""
+          (btcpayserver.serviceConfig.ExecStartPre or []));
+        inherit startPost;
+        netns = let inherit (withNetns.nix-bitcoin.netns-isolation) netns; in {
+          btcpayserver = netns.btcpayserver.availableNetns;
+          clightning = lib.elem "btcpayserver" netns.clightning.availableNetns;
+        };
+        assertions = {
+          default = map (phrase: fails phrase {}) [ disabled access ];
+          clnrestDisabled = fails disabled { services.clightning.plugins.clnrest.enable = lib.mkForce false; };
+          clightningDisabled = fails disabled { services.clightning.enable = lib.mkForce false; };
+          # Each way to give BTCPay Server clightning's user or group
+          sameUser = fails access {
+            services.btcpayserver = { user = "clightning"; group = "btcpay"; };
+            users.users.clightning.group = lib.mkForce "btcpay";
+          };
+          sameGroup = fails access { services.btcpayserver.group = "clightning"; };
+          primaryGroup = fails access { users.users.btcpayserver.group = lib.mkForce "clightning"; };
+          extraGroups = fails access { users.users.btcpayserver.extraGroups = [ "clightning" ]; };
+          members = fails access { users.groups.clightning.members = [ "btcpayserver" ]; };
+          adminUser = fails "in units `btcpayserver-admin`."
+            { systemd.services.btcpayserver-admin.serviceConfig.User = lib.mkForce "clightning"; };
+          unitGroup = fails access { systemd.services.btcpayserver.serviceConfig.Group = "clightning"; };
+          supplementaryString = fails access
+            { systemd.services.btcpayserver-admin.serviceConfig.SupplementaryGroups = "wheel clightning"; };
+          supplementaryList = fails access
+            { systemd.services.btcpayserver.serviceConfig.SupplementaryGroups = [ "clightning" ]; };
+          # systemd splits at any whitespace
+          supplementaryWhitespace = map (groups: fails access
+            { systemd.services.btcpayserver.serviceConfig.SupplementaryGroups = groups; })
+            [ "wheel\tclightning" "wheel\nclightning" ];
+          proxy = fails "in units `btcpayserver-proxy`."
+            { systemd.services.btcpayserver-proxy.serviceConfig.SupplementaryGroups = [ "clightning" ]; };
+          # The unit's `Group` replaces the user's group
+          unitGroupReplaces = fails access {
+            users.users.btcpayserver.group = lib.mkForce "clightning";
+            systemd.services = lib.genAttrs [ "btcpayserver" "btcpayserver-admin" "btcpayserver-proxy" ]
+              (_: { serviceConfig.Group = "btcpayserver"; });
+          };
+          # Numeric IDs aren't checked, but evaluate
+          numeric = fails access {
+            systemd.services.btcpayserver-admin.serviceConfig.User = lib.mkForce 912;
+            systemd.services.btcpayserver.serviceConfig.SupplementaryGroups = [ 987 ];
+          };
+          lnd = map (failsIn withLnd access) [ {} { users.users.btcpayserver.extraGroups = [ "clightning" ]; } ];
+          lndWithoutClightning = failsIn { services.btcpayserver = { enable = true; lightningBackend = "lnd"; }; }
+            access { users.users.btcpayserver.extraGroups = [ "clightning" ]; };
+        };
+      };
+      expected = {
+        clnrest = true;
+        groups = [ "nbxplorer" ];
+        wrapper = true;
+        configFile = false;
+        runeScript = true;
+        startPost = [ "postStart" "repin" ];
+        netns = { btcpayserver = [ "nbxplorer" "clightning" ]; clightning = true; };
+        assertions = {
+          default = [ false false ];
+          clnrestDisabled = true;
+          clightningDisabled = true;
+          sameUser = true;
+          sameGroup = true;
+          primaryGroup = true;
+          extraGroups = true;
+          members = true;
+          adminUser = true;
+          unitGroup = true;
+          supplementaryString = true;
+          supplementaryList = true;
+          supplementaryWhitespace = [ true true ];
+          proxy = true;
+          unitGroupReplaces = false;
+          numeric = false;
+          lnd = [ false true ];
+          lndWithoutClightning = false;
+        };
+      };
+    };
+    # The admin run can't reach the node, and with clightning the copies of the
+    # rune and cert may not exist yet. So it has no Lightning connection.
+    testBtcpayserverAdminWithoutLightning = let
+      lightning = config: let
+        script = config.systemd.services.btcpayserver-admin.script;
+        configFile = builtins.readFile (storePathIn "btcpayserver-config" script);
+      in lib.any (text: lib.hasInfix text script) [ "btcpayserver-pin-" "BTCPAY_BTCLIGHTNING" "type=" ]
+         || lib.hasInfix "btclightning" configFile;
+    in {
+      expr = map lightning [ btcpayserverClightning ipv6 ];
+      expected = [ false false ];
     };
     # setup-secrets fails for every secret when an owner doesn't exist
     testBtcpayserverAdminPasswordOwner = {
@@ -5645,13 +5807,36 @@ let
       ];
     };
     # Before 0.2.0, group clightning could write the clightning data dir
-    testVersioningClightningDataDir = {
-      expr = map (hasNotice "Core Lightning data dir (`services.clightning.dataDir`) is no longer") [
+    testVersioningClightningDataDir = let
+      phrase = "Core Lightning data dir (`services.clightning.dataDir`) is no longer";
+      notice = lib.findFirst (lib.hasInfix phrase) "" (evaluate {
+        services.clightning.enable = true;
+        nix-bitcoin.configVersion = "0.1.5";
+      }).nix-bitcoin.versioning.incompatibleChanges;
+    in {
+      expr = map (hasNotice phrase) [
         { services.clightning.enable = true; }
         { services.btcpayserver = { enable = true; lightningBackend = "clightning"; }; }
         { services.lnd.enable = true; }
+      ] ++ [
+        # Since 0.2.3, BTCPay Server isn't in the group
+        (lib.hasInfix "BTCPay" notice)
       ];
-      expected = [ true true false ];
+      expected = [ true true false false ];
+    };
+    # Before 0.2.3, BTCPay Server used lightningd's RPC socket as a member of
+    # clightning's group
+    testVersioningBtcpayserverClnrest = {
+      expr = map (hasNotice "BTCPay Server now connects to Core Lightning through clnrest") [
+        btcpayserverClightningModule
+        { services.btcpayserver = { enable = true; lightningBackend = "lnd"; }; }
+        { services.btcpayserver.enable = true; }
+        { services.clightning.enable = true; }
+        # These fail an assertion
+        { imports = [ btcpayserverClightningModule ]; services.clightning.enable = lib.mkForce false; }
+        { imports = [ btcpayserverClightningModule ]; services.clightning.plugins.clnrest.enable = lib.mkForce false; }
+      ];
+      expected = [ true false false false false false ];
     };
     # Before 0.2.0, bitcoind had a sysperms option, which Bitcoin Core ignores,
     # and dataDirReadableByGroup followed a blocks dir symlink
@@ -6091,6 +6276,22 @@ else
     grep -qxF 'bitcoin-rpcconnect=::1' "$clnConf"
     lnurlConf=${storePathIn "-unbeholden-lnurl.yaml" ipv6Listeners.systemd.services.unbeholden-lnurl.serviceConfig.ExecStart}
     grep -qE '^listen: .*\[::1\]:8081' "$lnurlConf"
+
+    # BTCPay Server connects to clnrest's address with its rune and pins the
+    # copy of clnrest's cert. With lnd, a missing cert fails its start.
+    grep -qF -e ${lib.escapeShellArg "-pin-cert '/var/lib/btcpayserver/clnrest-cert.pem' 'type=clightning;server=https://127.0.0.1:3010/;runefilepath=/var/lib/btcpayserver/clightning-rune'"} \
+      ${btcpayserverPinScript btcpayserverClightning "-btcpayserver-pin-clnrest-cert"}
+    grep -qF "'type=clightning;server=https://169.254.1.13:3010/;" \
+      ${btcpayserverPinScript btcpayserverClightningNetns "-btcpayserver-pin-clnrest-cert"}
+    grep -qF 'without its Lightning node' ${btcpayserverPinScript ipv6 "-btcpayserver-pin-cert"} \
+      && { echo "BTCPay Server starts without lnd's cert" >&2; exit 1; }
+    # The re-pin scripts run jq and other tools as root, see `nbLib.rootScript`
+    grep -qxF 'export HOME=/var/empty' ${btcpayserverRepinScript btcpayserverClightning "clightning" "clnrest"}
+    # The re-pin compares BTCPay's rune copy with the rune that the rune script
+    # stores, see `clnrestRuneScriptTexts.btcpayserver`
+    grep -qF "readAs clightning '/var/lib/clightning/bitcoin/btcpayserver-rune'" \
+      ${btcpayserverRepinScript btcpayserverClightning "clightning" "clnrest"}
+    grep -qxF 'export HOME=/var/empty' ${btcpayserverRepinScript ipv6 "lnd" "lnd"}
 
     ${lib.concatStrings (lib.mapAttrsToList (name: { script, texts }: lib.concatMapStrings (text: ''
       grep -qF -- ${lib.escapeShellArg text} ${script} \

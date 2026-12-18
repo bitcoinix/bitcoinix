@@ -643,6 +643,23 @@ def test_lnd_restart_on_clean_exit():
         succeed(f"systemctl start {unit}")
 
 
+def cert_fingerprint(cert):
+    out = succeed(f"openssl x509 -noout -fingerprint -sha256 -in {cert}").strip()
+    return out.split("=", 1)[1]
+
+
+def wait_for_btcpayserver_pin(expected):
+    """Wait until BTCPay runs with the pin `expected` and its Lightning connection works"""
+    pin = ("tr '\\0' '\\n' </proc/$(systemctl show -P MainPID btcpayserver)/environ"
+           " | sed -n 's/^BTCPAY_BTCLIGHTNING=.*;certthumbprint=//p'")
+    machine.wait_until_succeeds(f"[[ $({pin}) == '{expected}' ]]")
+    machine.wait_until_succeeds(current_run_log_has_string("btcpayserver", "Now listening on"))
+    api = f"http://{ip('btcpayserver')}:23000/api/v1"
+    machine.wait_until_succeeds(
+        f'curl -fsS -u "{btcpayserver_admin()}" {api}/server/lightning/BTC/info'
+    )
+
+
 # Impure: replaces lnd's cert, restarts lnd twice and restores the cert.
 # Runs after `regtest`, so lnd is synced and BTCPay's Greenfield API is up.
 @test("btcpayserver-lnd-cert")
@@ -652,25 +669,6 @@ def test_btcpayserver_lnd_cert():
     # which serves the new cert, and BTCPay must pin it too.
     cert = "/secrets/lnd-cert"
     orig = "/root/btcpayserver-lnd-cert-orig"
-    api = f"http://{ip('btcpayserver')}:23000/api/v1"
-
-    def fingerprint():
-        out = succeed(f"openssl x509 -noout -fingerprint -sha256 -in {cert}").strip()
-        return out.split("=", 1)[1]
-
-    def pin_cmd():
-        return (
-            "tr '\\0' '\\n' </proc/$(systemctl show -P MainPID btcpayserver)/environ"
-            " | sed -n 's/^BTCPAY_BTCLIGHTNING=.*;certthumbprint=//p'"
-        )
-
-    def wait_for_pin(expected):
-        machine.wait_until_succeeds(f"[[ $({pin_cmd()}) == '{expected}' ]]")
-        machine.wait_until_succeeds(current_run_log_has_string("btcpayserver", "Now listening on"))
-        # The Lightning connection works with the pinned cert
-        machine.wait_until_succeeds(
-            f'curl -fsS -u "{btcpayserver_admin()}" {api}/server/lightning/BTC/info'
-        )
 
     def lnd_invocation():
         return succeed("systemctl show -P InvocationID lnd").strip()
@@ -684,19 +682,19 @@ def test_btcpayserver_lnd_cert():
     timers = ["charge-lnd.timer"] if "charge-lnd" in enabled_tests else []
     for unit in timers:
         succeed(f"systemctl stop {unit}")
-    old = fingerprint()
-    wait_for_pin(old)
+    old = cert_fingerprint(cert)
+    wait_for_btcpayserver_pin(old)
     # A stop or SIGTERM before lnd's server has started can make lnd panic
     wait_for_lnd_server()
     lnd = lnd_invocation()
 
     # setup-secrets restarts lnd when it replaces the cert
     succeed(f"cp -p {cert} {orig}", f"rm {cert}", "systemctl restart setup-secrets")
-    new = fingerprint()
+    new = cert_fingerprint(cert)
     assert new != old, "setup-secrets kept the cert"
     machine.wait_until_succeeds(current_run_log_has_string("setup-secrets", "Restart lnd"))
     wait_for_lnd_restart(lnd)
-    wait_for_pin(new)
+    wait_for_btcpayserver_pin(new)
 
     # `Restart=` starts lnd again after a clean exit. Put the old cert back
     # without setup-secrets, so that lnd starts with a cert that BTCPay
@@ -704,7 +702,7 @@ def test_btcpayserver_lnd_cert():
     lnd = lnd_invocation()
     succeed(f"mv {orig} {cert}", "systemctl kill -s TERM lnd")
     wait_for_lnd_restart(lnd)
-    wait_for_pin(old)
+    wait_for_btcpayserver_pin(old)
 
     # setup-secrets leaves lnd running when the cert is the one lnd started with
     lnd = lnd_invocation()
@@ -719,6 +717,102 @@ def test_btcpayserver_lnd_cert():
     assert_no_failure("btcpayserver")
     for unit in timers:
         succeed(f"systemctl start {unit}")
+
+
+# Impure: replaces clnrest's certs and restarts clightning twice.
+# Runs after `regtest`, so BTCPay's Greenfield API is up.
+@test("btcpayserver-clnrest-cert")
+def test_btcpayserver_clnrest_cert():
+    # BTCPay pins clnrest's cert at its start. clnrest creates new certs when one
+    # is missing, and clightning's start then restarts BTCPay to pin the new cert.
+    cln = test_data["btcpayserver"]["clightning"]
+    cert = clnrest_cert_file(cln, "server.pem")
+    old = cert_fingerprint(cert)
+    wait_for_btcpayserver_pin(old)
+
+    succeed(f"runuser -u {cln['user']} -- rm {cert} {clnrest_cert_file(cln, 'server-key.pem')}",
+            "systemctl restart clightning")
+    new = cert_fingerprint(cert)
+    assert new != old, "clnrest kept its cert"
+    succeed(current_run_log_has_string("clightning", "cert differs from the cert that BTCPay Server pinned"))
+    wait_for_btcpayserver_pin(new)
+
+    # clightning's start leaves BTCPay running when clnrest's cert is the pinned one
+    btcpay = succeed("systemctl show -P InvocationID btcpayserver").strip()
+    succeed("systemctl restart clightning")
+    # A queued restart shows as a job, a finished one as another invocation
+    succeed("! systemctl list-jobs --no-legend | grep -F btcpayserver.service")
+    assert_full_match("systemctl show -P InvocationID btcpayserver", f"{btcpay}\n")
+
+    # At BTCPay's first start while clightning is down, the copies of the rune and
+    # cert don't exist yet. While a copy is missing, BTCPay starts without its
+    # Lightning node, and clightning's next start restarts it with the copies.
+    # Invalid copies count as missing.
+    data_dir = test_data["btcpayserver"]["dataDir"]
+    rune_copy = f"{data_dir}/clightning-rune"
+    cert_copy = f"{data_dir}/clnrest-cert.pem"
+    as_btcpay = "runuser -u btcpayserver --"
+    environ = "tr '\\0' '\\n' </proc/$(systemctl show -P MainPID btcpayserver)/environ"
+    cases = {
+        "both copies missing": f"rm {rune_copy} {cert_copy}",
+        "rune copy missing": f"rm {rune_copy}",
+        "cert copy missing": f"rm {cert_copy}",
+        "blank rune copy": f"echo | {as_btcpay} tee {rune_copy} >/dev/null",
+        "malformed rune copy": f"echo YWJj | {as_btcpay} tee {rune_copy} >/dev/null",
+        "invalid cert copy": f"echo invalid | {as_btcpay} tee {cert_copy} >/dev/null",
+    }
+    for case, change_copies in cases.items():
+        with machine.nested(case):
+            succeed("systemctl stop clightning", change_copies,
+                    # Otherwise BTCPay's `wants` would start clightning too
+                    "systemctl restart --job-mode=ignore-requirements btcpayserver")
+            machine.wait_until_succeeds(current_run_log_has_string("btcpayserver", "Now listening on"))
+            succeed(current_run_log_has_string("btcpayserver", "Start BTCPay Server without its Lightning node"),
+                    f"! {environ} | grep -q ^BTCPAY_BTCLIGHTNING=")
+            assert_full_match("systemctl is-active clightning || true", "inactive\n")
+            succeed("systemctl start clightning")
+            succeed(current_run_log_has_string("clightning", "BTCPay Server runs without its Lightning node"))
+            wait_for_btcpayserver_pin(new)
+            succeed(f"cmp {rune_copy} {cln['networkDir']}/btcpayserver-rune", f"openssl x509 -noout -in {cert_copy}")
+
+    # A rune copy of the right shape that differs from the stored rune, here a
+    # truncated one, gets pinned. clightning's next start then restarts BTCPay,
+    # which rewrites the copy.
+    stored_rune = f"{cln['networkDir']}/btcpayserver-rune"
+    succeed("systemctl stop clightning",
+            f"head -c -4 {stored_rune} | {as_btcpay} tee {rune_copy} >/dev/null",
+            "systemctl restart --job-mode=ignore-requirements btcpayserver")
+    # Its Lightning connection fails, so check only the pin
+    machine.wait_until_succeeds(current_run_log_has_string("btcpayserver", "Now listening on"))
+    succeed(f"{environ} | grep -qx 'BTCPAY_BTCLIGHTNING=.*;certthumbprint={new}'")
+    machine.fail(f"cmp {rune_copy} {stored_rune}")
+    succeed("systemctl start clightning")
+    succeed(current_run_log_has_string("clightning", "rune copy differs from Core Lightning"))
+    machine.wait_until_succeeds(f"cmp {rune_copy} {stored_rune}")
+    wait_for_btcpayserver_pin(new)
+
+    # The btcpayserver user can replace the copy with a FIFO and stop the reader
+    # that blocks on it. This must not hold clightning's start, whose timeout is
+    # 10 minutes. BTCPay's restart replaces the FIFO with a copy.
+    stopper = "btcpayserver-test-stop-readers"
+    succeed(f"{as_btcpay} rm {rune_copy}", f"{as_btcpay} mkfifo {rune_copy}",
+            # `head` is a link to the `coreutils` binary, so match the command line.
+            # `[d]` keeps the pattern from matching the loop's own command line.
+            f"systemd-run --unit={stopper} --uid=btcpayserver $(command -v sh) -c"
+            " \"while :; do $(command -v pkill) -e -STOP -u btcpayserver -f 'hea[d] -c 65536';"
+            " $(command -v sleep) 0.1; done\"",
+            "timeout 120 systemctl restart clightning",
+            f"systemctl stop {stopper}",
+            # It stopped a reader, which a session of its own can keep from the kill
+            f"journalctl -u {stopper} --grep 'killed \\(pid'",
+            "pkill -KILL -u btcpayserver -f 'hea[d] -c 65536' || true")
+    succeed(current_run_log_has_string("clightning", "rune copy differs from Core Lightning"))
+    # `cmp` would block on the FIFO
+    machine.wait_until_succeeds(f"test -f {rune_copy} && cmp {rune_copy} {stored_rune}")
+    wait_for_btcpayserver_pin(new)
+
+    # Earlier tests make clightning fail on purpose, so check only the current units
+    succeed("systemctl is-active clightning", "systemctl is-active btcpayserver")
 
 
 # Impure: restarts lnd and deletes the root key of a configured macaroon
