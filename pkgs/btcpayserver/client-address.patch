@@ -1,6 +1,6 @@
 --- a/BTCPayServer/Hosting/Startup.cs
 +++ b/BTCPayServer/Hosting/Startup.cs
-@@ -330,6 +330,13 @@
+@@ -336,6 +336,13 @@
              forwardingOptions.KnownProxies.Clear();
              forwardingOptions.ForwardedHeaders = ForwardedHeaders.All;
              app.UseForwardedHeaders(forwardingOptions);
@@ -12,5 +12,5 @@
 +                return next(context);
 +            });
  
-             app.UseStatusCodePagesWithReExecute("/errors/{0}");
- 
+             if (options.DisableUI)
+             {

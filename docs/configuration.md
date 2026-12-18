@@ -382,6 +382,9 @@ Some services require extra steps:
 
 - BTCPay Server
 
+  BTCPay Server 2.5.0 and later don't upgrade a database from a version before 2.0.0.
+  Upgrade the other node to BTCPay Server 2.0.x or later before the export.
+
   Copy the PostgreSQL database:
   ```shell
   # Export (on the other node)

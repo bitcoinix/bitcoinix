@@ -9,8 +9,8 @@
     `services.tor.client.socksListenAddress`. Nothing changes if no SOCKS proxy listened
     at that address. If a Tor SOCKS proxy outside `services.tor` listened there, BTCPay
     Server no longer uses it, and its connections to onion addresses fail: payouts to
-    onion Lightning Addresses or LNURLs, a Lightning node at an onion address and onion
-    Payjoin endpoints. To keep them, enable the Tor client with
+    onion Lightning Addresses or LNURLs and a Lightning node at an onion address. To
+    keep them, enable the Tor client with
     `services.tor = { enable = true; client.enable = true; };`.
   '';
 }

@@ -22,7 +22,7 @@ let self = {
 
   inherit (self.pyPkgs.nbPython3PackagesWithUnlockedEcdsa) hwi;
 
-  pyPkgs = import ./python-packages pkgs pkgs.python3;
+  pyPkgs = import ./python-packages pkgs.python3;
   inherit (self.pyPkgs)
     nbPython3Packages;
 
@@ -49,9 +49,19 @@ let self = {
 
     inherit pkgs;
 
-    # A connection on a unix socket has no client address. See modules/btcpayserver.nix.
     btcpayserver = pkgs.btcpayserver.overrideAttrs (old: {
-      patches = (old.patches or []) ++ [ ./btcpayserver/client-address.patch ];
+      patches = (old.patches or []) ++ [
+        # A connection on a unix socket has no client address. See modules/btcpayserver.nix.
+        ./btcpayserver/client-address.patch
+        # BTCPay 2.5.0 ignores `certfilepath` and `certthumbprint` and can't connect
+        # to lnd's self-signed cert. This brings back `certthumbprint`, which
+        # modules/btcpayserver.nix uses. Backport of commit 5eade32f without its test
+        # and UI text changes; the `IsSafeLightningConnectionString` hunk is adapted
+        # to 2.5.0, which still has the `allowinsecure` check.
+        # https://github.com/btcpayserver/btcpayserver/pull/7939
+        # TODO-EXTERNAL: drop with the BTCPay release that includes it
+        ./btcpayserver/lnd-certthumbprint.patch
+      ];
     });
 
     clboss = pkgs.clboss.overrideAttrs (old: {

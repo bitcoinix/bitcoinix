@@ -3507,8 +3507,7 @@ let
         (failedAssertions (evaluate { services.bitcoind = bitcoind; services.lnd.enable = true; }));
     in {
       expr = with ipv6; [
-        (lib.hasInfix "server=https://[::1]:8080/;" (builtins.readFile
-          (storePathIn "btcpayserver-config" systemd.services.btcpayserver.serviceConfig.ExecStart)))
+        (lib.hasInfix "server=https://[::1]:8080/;" systemd.services.btcpayserver.serviceConfig.ExecStart)
         (lib.head services.tor.relay.onionServices.lnd.map).target.addr
       ] ++ clnrest "::1" "[::1]" ++ clnrest "[::1]" "[::1]" ++ clnrest "::" "[::]" ++ clnrest "[::]" "[::]"
         ++ map zmqRefused [

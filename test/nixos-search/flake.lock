@@ -62,11 +62,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1796981595,
-        "narHash": "sha256-t75Ww7EYCwR/Te/pCE8+KQj8lT/Z+40YCHTL6I42lZs=",
+        "lastModified": 1797331948,
+        "narHash": "sha256-LJxQS7vfZA9gl0EqbXKjtC+QsIQq79x7S2A/ZavK8m8=",
         "owner": "nixos",
         "repo": "nixos-search",
-        "rev": "b9ec0e9ed30bce240c63b6b39418ef537359e243",
+        "rev": "2e01b9d2c4d6b720e1f1f0ff62d759049d529f0c",
         "type": "github"
       },
       "original": {

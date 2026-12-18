@@ -4,8 +4,8 @@
 |---|---|---|
 | `bark-wallet` | [0.9.0](https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.0) | unstable |
 | `bitcoind` | [32.1](https://bitcoincore.org/en/releases/32.1/) | unstable |
-| `btcpayserver` | [2.4.7](https://github.com/btcpayserver/btcpayserver/releases/tag/v2.4.7) | unstable |
-| `cashu-cdk` | [0.18.7](https://github.com/cashubtc/cdk/releases/tag/v0.18.7) | unstable |
+| `btcpayserver` | [2.5.0](https://github.com/btcpayserver/btcpayserver/releases/tag/v2.5.0) | unstable |
+| `cashu-cdk` | [0.18.8](https://github.com/cashubtc/cdk/releases/tag/v0.18.8) | unstable |
 | `cashu-orchard` | [1.12.1](https://github.com/cashubtc/orchard/releases/tag/v1.12.1) | local |
 | `charge-lnd` | [0.3.2](https://github.com/accumulator/charge-lnd/releases/tag/v0.3.2) | unstable |
 | `clboss` | [0.17.3](https://github.com/ksedgwic/clboss/releases/tag/v0.17.3) | unstable |
@@ -28,7 +28,7 @@
 | `mempool-backend` | [3.3.2](https://github.com/mempool/mempool/releases/tag/v3.3.2) | local |
 | `mempool-frontend` | [3.3.2](https://github.com/mempool/mempool/releases/tag/v3.3.2) | local |
 | `mempool-rust-gbt` | [3.3.2](https://github.com/mempool/mempool/releases/tag/v3.3.2) | local |
-| `nbxplorer` | [2.6.23](https://github.com/btcpayserver/NBXplorer/releases/tag/v2.6.23) | unstable |
+| `nbxplorer` | [2.6.25](https://github.com/btcpayserver/NBXplorer/releases/tag/v2.6.25) | unstable |
 | `rtl` | [0.15.18](https://github.com/Ride-The-Lightning/RTL/releases/tag/v0.15.18) | unstable |
 | `trustedcoin` | [0.8.7](https://github.com/nbd-wtf/trustedcoin/releases/tag/v0.8.7) | unstable |
 | `unbeholden-lnurl` | [0.7.1](https://github.com/unbeholdendev/unbeholden-lnurl/releases/tag/v0.7.1) | local |

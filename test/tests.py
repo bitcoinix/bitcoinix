@@ -62,6 +62,7 @@ TEST_PHASES = (
         "trustedcoin",
         "cdk-mintd-lightning",
         "cdk-mintd-onchain",
+        "btcpayserver-lnd-cert",
     )),
     ("secrets", (
         "setup-secrets",

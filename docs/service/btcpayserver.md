@@ -69,9 +69,9 @@ which allows every method. So BTCPay Server can pay invoices (`pay`, `xpay`), se
 on-chain funds (`withdraw`), open and close channels (`fundchannel`, `close`) and start
 plugins (`plugin`), which run as the clightning user. With clnrest enabled, the group
 can also read clnrest's admin rune. A bug in BTCPay Server, a malicious BTCPay plugin or
-a stolen admin session can drain the node. The pinned BTCPay Server 2.4.7 uses
-BTCPayServer.Lightning 1.7.14, whose Core Lightning client connects only over this
-socket or TCP and can't use runes. So bitcoinix can't give it restricted access yet.
+a stolen admin session can drain the node. Since 2.5.0, BTCPay Server can also connect
+through clnrest with a rune that allows only some methods, but bitcoinix doesn't set this
+up yet. So BTCPay Server has no restricted access to Core Lightning.
 
 The backend limits only what BTCPay Server can do with the Lightning node. A hot wallet
 that you create in BTCPay Server keeps its keys on the node, so BTCPay Server can spend it

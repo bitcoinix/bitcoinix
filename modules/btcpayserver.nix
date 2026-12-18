@@ -19,7 +19,7 @@ let
         type = types.package;
         default = config.nix-bitcoin.pkgs.btcpayserver;
         defaultText = "config.nix-bitcoin.pkgs.btcpayserver";
-        description = "The package providing btcpayserver binaries. Without netns-isolation, it needs bitcoinix's client address patch.";
+        description = "The package providing btcpayserver binaries. Without netns-isolation, it needs bitcoinix's client address patch. With `lightningBackend = \"lnd\"`, it needs bitcoinix's `certthumbprint` patch.";
       };
       dataDir = mkOption {
         type = types.path;
@@ -144,15 +144,46 @@ let
     rootpath=${cfg.btcpayserver.rootpath}
   '' + optionalString (cfg.btcpayserver.lightningBackend == "clightning") ''
     btclightning=type=clightning;server=unix:///${cfg.clightning.networkDir}/lightning-rpc
-  '' + optionalString (cfg.btcpayserver.lightningBackend == "lnd")
-    (
-      "btclightning=type=lnd-rest;" +
-      "server=https://${nbLib.addressWithPort cfg.lnd.restAddress cfg.lnd.restPort}/;" +
-      "macaroonfilepath=/run/lnd/btcpayserver.macaroon;" +
-      "certfilepath=${config.services.lnd.certPath}" +
-      "\n"
-    ));
-  btcpayserverCmd = bind: "${cfg.btcpayserver.package}/bin/btcpayserver --conf=${btcpayserverConfig bind} --datadir='${cfg.btcpayserver.dataDir}'";
+  '');
+  # BTCPay 2.5.0 no longer reads lnd's cert from a file. It accepts the cert
+  # whose SHA-256 matches `certthumbprint` (pkgs/btcpayserver/lnd-certthumbprint.patch).
+  # lnd's cert is generated on the node, so this wrapper adds the fingerprint at
+  # start and passes the connection string in BTCPAY_BTCLIGHTNING.
+  # Usage: pinLndCert <cert> <connection string> <command>...
+  pinLndCert = nbLib.script "btcpayserver-pin-lnd-cert" ''
+    fingerprint=$(${pkgs.openssl}/bin/openssl x509 -noout -fingerprint -sha256 -in "$1")
+    export BTCPAY_BTCLIGHTNING="$2;certthumbprint=''${fingerprint#*=}"
+    shift 2
+    exec "$@"
+  '';
+  # Runs as root after each start of lnd, also after `Restart=`. lnd reads its
+  # cert only at start, and BTCPay pins it only at its own start. setup-secrets
+  # can replace the cert without changing its alt names, for example when a
+  # restored secrets dir lacks `lnd-cert`, and then restarts lnd (./lnd.nix).
+  # So when lnd starts with another cert than the one BTCPay pinned, restart
+  # BTCPay.
+  repinLndCert = let
+    systemctl = "${config.systemd.package}/bin/systemctl";
+  in nbLib.script "btcpayserver-repin-lnd-cert" ''
+    pid=$(${systemctl} show -P MainPID btcpayserver.service)
+    # BTCPay isn't running. Its next start pins the current cert.
+    [[ $pid && $pid != 0 ]] || exit 0
+    fingerprint=$(${pkgs.openssl}/bin/openssl x509 -noout -fingerprint -sha256 -in '${config.services.lnd.certPath}')
+    # `pinLndCert` adds the pin at the end of BTCPay's environment variable.
+    # A failed read counts as another pin.
+    if ! ${pkgs.gnugrep}/bin/grep -qzx "BTCPAY_BTCLIGHTNING=.*;certthumbprint=''${fingerprint#*=}" "/proc/$pid/environ"; then
+      echo "lnd's cert differs from the cert that BTCPay Server pinned. Restart BTCPay Server."
+      # `--job-mode=fail`: a queued job of BTCPay's unit starts or stops it anyway
+      ${systemctl} try-restart --no-block --job-mode=fail btcpayserver.service
+    fi
+  '';
+  lndConnection = "type=lnd-rest;" +
+    "server=https://${nbLib.addressWithPort cfg.lnd.restAddress cfg.lnd.restPort}/;" +
+    "macaroonfilepath=/run/lnd/btcpayserver.macaroon";
+  btcpayserverCmd = bind:
+    optionalString (cfg.btcpayserver.lightningBackend == "lnd")
+      "${pinLndCert} '${config.services.lnd.certPath}' '${lndConnection}' " +
+    "${cfg.btcpayserver.package}/bin/btcpayserver --conf=${btcpayserverConfig bind} --datadir='${cfg.btcpayserver.dataDir}'";
   # The settings that both btcpayserver and btcpayserver-admin run BTCPay with
   btcpayserverServiceConfig = nbLib.defaultHardening // {
     User = cfg.btcpayserver.user;
@@ -289,6 +320,12 @@ in {
       } // nbLib.allowedIPAddresses cfg.nbxplorer.tor.enforce;
     };
 
+    # BTCPay pins lnd's cert at its own start. `-`: lnd starts also when this
+    # fails. `+`: run as root, which systemctl needs.
+    systemd.services.lnd = mkIf (cfg.btcpayserver.lightningBackend == "lnd") {
+      serviceConfig.ExecStartPost = [ "-+${repinLndCert}" ];
+    };
+
     systemd.services.btcpayserver = let
       units = [ "nbxplorer.service" ]
         ++ optional (cfg.btcpayserver.lightningBackend != null) "${cfg.btcpayserver.lightningBackend}.service";
@@ -307,6 +344,8 @@ in {
       after = requires ++ units ++ [ "nix-bitcoin-secrets.target" ] ++ bindsTo;
       serviceConfig = btcpayserverServiceConfig // {
         ExecStart = btcpayserverCmd cfg.btcpayserver.address;
+        # With lnd, the first word of `ExecStart` is `pinLndCert`
+        SyslogIdentifier = "btcpayserver";
         # Also restart after the program has exited successfully.
         # This is required to support restarting from the web interface after
         # interactive plugin installation.
