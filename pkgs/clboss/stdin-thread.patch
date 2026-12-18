@@ -1,0 +1,163 @@
+--- a/Boss/Main.cpp
++++ b/Boss/Main.cpp
+@@ -36,6 +36,7 @@
+ 
+ 	std::unique_ptr<S::Bus> bus;
+ 	std::unique_ptr<Ev::ThreadPool> threadpool;
++	std::unique_ptr<Ev::ThreadPool> input_threadpool;
+ 	std::unique_ptr<Boss::JsonInput> jsoninput;
+ 	std::shared_ptr<void> modules;
+ 
+@@ -113,8 +114,15 @@
+ 		/* Build our components.  */
+ 		bus = Util::make_unique<S::Bus>();
+ 		threadpool = Util::make_unique<Ev::ThreadPool>();
++		/* Read stdin in a thread of its own.  Modules
++		 * run blocking work in the shared pool, such as
++		 * network connects that can take minutes to time
++		 * out.  If stdin waited behind them, we could not
++		 * answer the rpc_command hook, and lightningd
++		 * would hold every RPC command until then.  */
++		input_threadpool = Util::make_unique<Ev::ThreadPool>(1);
+ 		jsoninput = Util::make_unique<Boss::JsonInput>(
+-			*threadpool, cin, *bus
++			*input_threadpool, cin, *bus
+ 		);
+ 		modules = Boss::Mod::all( cout
+ 					, *bus
+--- a/Ev/ThreadPool.cpp
++++ b/Ev/ThreadPool.cpp
+@@ -176,7 +176,8 @@
+ 	}
+ 
+ public:
+-	Impl() {
++	explicit Impl(std::size_t num_threads) {
++		assert(num_threads > 0);
+ 		num_tasks = 0;
+ 		shutdown = false;
+ 
+@@ -202,7 +203,7 @@
+ 		 * thread has its signal mask restored.
+ 		 */
+ 		SigBlocker blocker;
+-		for (auto i = 0; i < 16; ++i)
++		for (auto i = std::size_t(0); i < num_threads; ++i)
+ 			threads.emplace_back([this]() { background(); });
+ 	}
+ 
+@@ -244,7 +245,9 @@
+ };
+ 
+ ThreadPool::ThreadPool()
+-	: pimpl(Util::make_unique<Impl>()) { }
++	: ThreadPool(16) { }
++ThreadPool::ThreadPool(std::size_t num_threads)
++	: pimpl(Util::make_unique<Impl>(num_threads)) { }
+ ThreadPool::~ThreadPool() { }
+ 
+ void
+--- a/Ev/ThreadPool.hpp
++++ b/Ev/ThreadPool.hpp
+@@ -1,6 +1,7 @@
+ #ifndef EV_THREADPOOL_HPP
+ #define EV_THREADPOOL_HPP
+ 
++#include<cstddef>
+ #include<functional>
+ #include<memory>
+ #include"Ev/Io.hpp"
+@@ -34,7 +35,9 @@
+ 	void add(std::function<std::function<void()>()>);
+ 
+ public:
++	/* Default: 16 background threads.  */
+ 	ThreadPool();
++	explicit ThreadPool(std::size_t num_threads);
+ 	~ThreadPool();
+ 	ThreadPool(ThreadPool const&) =delete;
+ 	ThreadPool(ThreadPool&&) =delete;
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -701,6 +701,7 @@
+ 	tests/ev/test_coroutine_attached_before_finalize \
+ 	tests/ev/test_coroutine_io_gone_before_finalize \
+ 	tests/ev/test_runcmd \
++	tests/ev/test_threadpool_dedicated \
+ 	tests/ev/test_semaphore \
+ 	tests/ev/test_throw_in_then \
+ 	tests/graph/test_dijkstra \
+--- /dev/null
++++ b/tests/ev/test_threadpool_dedicated.cpp
+@@ -0,0 +1,71 @@
++#undef NDEBUG
++/* Blocking work that fills one ThreadPool must not hold up
++ * work in another ThreadPool.  Boss::Main relies on this to
++ * keep reading stdin while modules block in the shared pool.
++ */
++#include<assert.h>
++#include<string>
++#include<unistd.h>
++#include"Ev/Io.hpp"
++#include"Ev/ThreadPool.hpp"
++#include"Ev/concurrent.hpp"
++#include"Ev/start.hpp"
++
++int main() {
++	int pipes[2];
++	auto pipe_res = pipe(pipes);
++	assert(pipe_res == 0);
++	auto read_end = pipes[0];
++	auto write_end = pipes[1];
++
++	auto constexpr num_blocked = 2;
++	auto shared = Ev::ThreadPool(num_blocked);
++	auto dedicated = Ev::ThreadPool(1);
++
++	auto blocked_done = 0;
++	auto dedicated_done = false;
++
++	/* Read one byte, blocking until it arrives.  */
++	auto block = [&]() {
++		return shared.background<int>([read_end]() {
++			char c;
++			auto res = ssize_t();
++			do {
++				res = read(read_end, &c, 1);
++			} while (res < 0);
++			return 0;
++		}).then([&](int) {
++			++blocked_done;
++			return Ev::lift();
++		});
++	};
++
++	auto code = Ev::lift();
++	for (auto i = 0; i < num_blocked; ++i)
++		code += Ev::concurrent(block());
++	/* One more task waits behind the blocked ones.  */
++	code += Ev::concurrent(block());
++	code += dedicated.background<int>([]() {
++		return 0;
++	}).then([&](int) {
++		dedicated_done = true;
++		/* The shared pool is still blocked.  */
++		assert(blocked_done == 0);
++		/* Release the blocked tasks.  */
++		auto buf = std::string(num_blocked + 1, 'x');
++		auto res = write(write_end, buf.data(), buf.size());
++		assert(res == ssize_t(buf.size()));
++		return Ev::lift();
++	});
++
++	auto ec = Ev::start(std::move(code).then([]() {
++		return Ev::lift(0);
++	}));
++	assert(ec == 0);
++	assert(dedicated_done);
++	assert(blocked_done == num_blocked + 1);
++
++	close(read_end);
++	close(write_end);
++	return 0;
++}
