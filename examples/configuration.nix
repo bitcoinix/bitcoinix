@@ -174,7 +174,8 @@
   # your BTCPay Server usage, like invoice creation times, with your IP address.
   #
   # Enable this option to connect BTCPay Server to Core Lightning.
-  # BTCPay Server then has full control of the node, including its funds.
+  # BTCPay Server then can spend the node's funds with payments and channel
+  # opens, but it can't withdraw them, close channels or start plugins.
   # See "Lightning backend" in ../docs/service/btcpayserver.md.
   # services.btcpayserver.lightningBackend = "clightning";
   #

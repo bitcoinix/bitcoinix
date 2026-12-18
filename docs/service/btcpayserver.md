@@ -63,21 +63,53 @@ With `lnd`, BTCPay Server gets its own macaroon, `services.lnd.macaroons.btcpays
 invoices and addresses. It can't send funds or open or close channels, so BTCPay
 Server can't make Lightning payouts.
 
-With `clightning`, BTCPay Server has full control of the Lightning node, including its
-funds. It joins the clightning group and uses lightningd's RPC socket `lightning-rpc`,
-which allows every method. So BTCPay Server can pay invoices (`pay`, `xpay`), send
-on-chain funds (`withdraw`), open and close channels (`fundchannel`, `close`) and start
-plugins (`plugin`), which run as the clightning user. With clnrest enabled, the group
-can also read clnrest's admin rune. A bug in BTCPay Server, a malicious BTCPay plugin or
-a stolen admin session can drain the node. Since 2.5.0, BTCPay Server can also connect
-through clnrest with a rune that allows only some methods, but bitcoinix doesn't set this
-up yet. So BTCPay Server has no restricted access to Core Lightning.
+With `clightning`, BTCPay Server connects to Core Lightning through clnrest, which
+bitcoinix enables for it. BTCPay Server gets its own rune, which allows only the methods
+that BTCPay Server calls: `getinfo`, `invoice`, `listinvoices`, `delinvoice`,
+`waitanyinvoice`, `listpays`, `xpay`, `xkeysend`, `newaddr`, `listfunds`,
+`listpeerchannels`, `listchannels`, `connect` and `fundchannel`. So BTCPay Server can pay
+invoices, make Lightning payouts and open channels. It can't withdraw on-chain funds
+(`withdraw`), close channels (`close`), start plugins (`plugin`) or create runes. Still, a
+bug in BTCPay Server, a malicious BTCPay plugin or a stolen admin session can pay out the
+node's Lightning funds. The rune limits methods, not their parameters. So BTCPay Server
+can also open a channel to any peer with the node's on-chain funds and give them to that
+peer (`fundchannel` with `push_msat` or `close_to`), read every invoice and payment on the
+node (`listinvoices`, `listpays`), delete any invoice (`delinvoice`) and make lightningd
+connect to any address (`connect`).
+
+bitcoinix creates the rune once and keeps it at `btcpayserver-rune` in clightning's
+network dir. The rune has the comment `bitcoinix-btcpayserver`. Each start of BTCPay
+Server copies the rune to `clightning-rune` in its data dir and revokes all other runes
+with this comment. BTCPay Server pins clnrest's certificate, `server.pem` in clnrest's
+cert dir. When Core Lightning starts with another certificate, it restarts BTCPay Server.
+
+When the copying fails, BTCPay Server starts with the copies that it has and logs the
+error. The rune is copied first, so a failure can leave a new rune with the old
+certificate. While a copy is missing, empty, unreadable or invalid, for example on its
+first start while Core Lightning is down, BTCPay Server starts without its Lightning node,
+and Core Lightning's next start restarts it. That start also restarts BTCPay Server when
+its rune copy differs from the stored rune. When the copying fails while Core Lightning
+runs, fix the cause and run `systemctl restart btcpayserver`. Until then, BTCPay Server
+keeps a revoked rune or runs without its Lightning node.
+
+To revoke the rune, for example after a leak, run `lightning-cli blacklistrune <id> <id>`
+with the `unique_id` that `lightning-cli showrunes` shows for it. Then, while Core
+Lightning runs, run `systemctl restart btcpayserver`, which creates a new rune. Check
+`journalctl -u btcpayserver` for errors of the rune script. When you switch BTCPay Server
+to `lnd`, the rune stays valid. So blacklist it before the deploy, while Core Lightning
+still runs. RTL's runes work the same way, see
+[Backend credentials](rtl.md#backend-credentials) for how Core Lightning numbers runes.
 
 The backend limits only what BTCPay Server can do with the Lightning node. A hot wallet
 that you create in BTCPay Server keeps its keys on the node, so BTCPay Server can spend it
 with either backend.
 
-Use `lnd` when you want BTCPay Server limited, for example when its web interface is
+Core Lightning's user and group can use lightningd's RPC socket, which allows every
+method. So while Core Lightning is enabled, also with `lnd`, evaluation fails when BTCPay
+Server's units run as that user or in that group. The check matches names, so it doesn't
+check numeric IDs in the units' `User`, `Group` and `SupplementaryGroups`.
+
+Use `lnd` when BTCPay Server must not send funds, for example when its web interface is
 reachable from the internet. bitcoinix turns on Core Lightning for BTCPay Server only
 while it's the backend. So if your Core Lightning has channels, set
 `services.clightning.enable = true` before you switch, or close the channels first.
