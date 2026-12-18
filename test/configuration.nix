@@ -4296,6 +4296,49 @@ let
         acknowledged = false;
       };
     };
+    # Modules use the secrets dir unquoted in shell scripts and systemd settings
+    testSecretsDirSafeCharacters = let
+      inStore = failsWith "so that it names the dir on the node.";
+      unsafe = failsWith "It must be an absolute";
+      # Whether the messages for a path in the store and for unsafe characters show
+      messages = secretsDir: let
+        config = evaluate { _file = "secrets-dir.nix"; nix-bitcoin = { inherit secretsDir; }; };
+      in [ (failsWith "so that it names the dir on the node. It's set in secrets-dir.nix." config) (unsafe config) ];
+      # Safe text with store context
+      withContext = "/srv/secrets" + builtins.substring 0 0 (toString pkgs.emptyDirectory);
+      # Invalid UTF-8, which `builtins.toJSON` refuses
+      invalidUtf8 = "/srv/" + builtins.substring 0 1 "é";
+      # A path value that doesn't exist on this machine
+      pathValue = (evaluate { nix-bitcoin.secretsDir = /nonexistent/nix-bitcoin-secrets; }).nix-bitcoin.secretsDir;
+    in {
+      expr = {
+        default = [ (inStore modulesOnly) (unsafe modulesOnly) ];
+        accepted = map messages [ "/var/src/secrets" "/srv/node-1/secrets_2.0+x" "/srv/.secrets" "/a" "/srv/..x" ];
+        rejected = map messages [ "/srv/my secrets" "/srv/50%" "secrets" "" "/srv/a$b" "/srv/a\nb"
+          "/srv/a\"b" "/srv/a'b" "/srv/a;b" "/srv/a\\b" "/srv/a\tb" invalidUtf8
+          # Not normalized
+          "//secrets/./" "/" "//secrets" "/srv/secrets/" "/srv/./secrets" "/srv/../secrets"
+          "/srv/secrets/.." "/srv/secrets/." ];
+        # A path value, strings with context, a derivation, a plain string in the
+        # flake source and other strings in the store
+        inStore = map messages [ /nonexistent/nix-bitcoin-secrets "${./configuration.nix}"
+          (builtins.toFile "x" "") withContext pkgs.emptyDirectory (toString ./.) "/nix/store"
+          "/nix/store/abc-secrets" ];
+        withContext = builtins.hasContext withContext;
+        # The plain path, not a copy in the store. A boolean, so that a failure
+        # report doesn't copy a path value to the store.
+        plainString = builtins.isString pathValue && pathValue == "/nonexistent/nix-bitcoin-secrets"
+          && !builtins.hasContext pathValue;
+      };
+      expected = {
+        default = [ false false ];
+        accepted = lib.replicate 5 [ false false ];
+        rejected = lib.replicate 20 [ false true ];
+        inStore = lib.replicate 8 [ true false ];
+        withContext = true;
+        plainString = true;
+      };
+    };
     testEmptySecretsMigration = {
       expr = map (case: !(hasNoticeAt case.version "setup-secrets now fails" {
         nix-bitcoin.setupSecrets = case.setupSecrets;
