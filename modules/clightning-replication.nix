@@ -55,6 +55,24 @@ let
         default = [ "reconnect" "ServerAliveInterval=50" ];
         description = "SSH options used for mounting the SSHFS.";
       };
+      retryTimeout = mkOption {
+        type = types.ints.unsigned;
+        default = 300;
+        description = ''
+          Maximum time in seconds per mount-unit start during which
+          `clightning-replication-mounts` starts SSHFS mount retries (with
+          backoff from 5 s up to 1 min, and a hard
+          ${toString sshfsAttemptTimeout} s limit per attempt) before failing.
+          No new attempt starts once this deadline has passed, so the SSHFS
+          attempts in one mount-unit start take up to `retryTimeout` plus one
+          attempt of up to ${toString sshfsAttemptTimeout} s (the wait for
+          `network-online.target` comes before it, and `gocryptfs` setup with
+          `encrypt` comes after it). A boot or a deploy that starts or restarts
+          the mount unit waits for that time while the target is unreachable.
+          Set to `0` to try once (up to ${toString sshfsAttemptTimeout} s)
+          without retrying.
+        '';
+      };
     };
     local = {
       directory = mkOption {
@@ -109,6 +127,34 @@ let
 
   useSshfs = cfg.sshfs.destination != null;
   useMounts = useSshfs || cfg.encrypt;
+  # Hard per-attempt time limit for sshfs (SIGTERM at 55 s, SIGKILL 5 s later)
+  # so a blackholed port or stalled SSH handshake cannot consume the whole
+  # retry window unless `retryTimeout` is shorter than one attempt.
+  sshfsKillGrace = 5;
+  sshfsAttemptTimeout = 60;
+
+  # Lazily detach leftover or dead FUSE mounts (including stacked mounts)
+  # before mkdir, after a failed SSHFS attempt, and in postStop.
+  unmountHelper = ''
+    isMounted() {
+      ${pkgs.util-linux}/bin/findmnt --nocanonicalize --mountpoint "$1" > /dev/null \
+        || ${pkgs.util-linux}/bin/findmnt --mountpoint "$1" > /dev/null
+    }
+    unmountLazy() {
+      local mountpoint="$1"
+      for _ in 1 2 3 4 5; do
+        if ! isMounted "$mountpoint"; then
+          return 0
+        fi
+        fusermount3 -u -z "$mountpoint" || true
+      done
+      if isMounted "$mountpoint"; then
+        echo "Error: Failed to unmount FUSE mount at $mountpoint" >&2
+        return 1
+      fi
+      return 0
+    }
+  '';
 
   # SSH option names and values are case-insensitive
   disablesHostKeyCheck = any (option:
@@ -210,31 +256,84 @@ in {
     systemd.services.clightning-replication-mounts = mkIf useMounts {
       requiredBy = [ "clightning.service" ];
       before = [ "clightning.service" ];
-      wants = [ "nix-bitcoin-secrets.target" ];
-      after = [ "nix-bitcoin-secrets.target" ];
+      wants = [ "nix-bitcoin-secrets.target" ] ++ optional useSshfs "network-online.target";
+      after = [ "nix-bitcoin-secrets.target" ] ++ optional useSshfs "network-online.target";
       # gocryptfs writes the encrypted replica to `localDir`
       unitConfig = localDirMounts;
       # Keep mounts alive when clightning stops or crashes. StopPropagatedFrom
       # would stop them after a crash, propagating a stop back through clightning's
       # Requires/BindsTo dependencies and cancelling its automatic restart.
       path = [
-        # Includes
-        # - The SUID-wrapped `fusermount3` binary which enables FUSE
-        #   for non-root users
-        # - The SUID-wrapped `mount` binary, used for unmounting
+        # Includes the SUID-wrapped `fusermount3` binary which enables FUSE
+        # mounting and unmounting for non-root users
         "/run/wrappers"
       ] ++ optionals cfg.encrypt [
         # Includes `logger`, required by gocryptfs
         pkgs.util-linux
       ];
 
-      script =
+      script = unmountHelper +
+        optionalString cfg.encrypt ''
+          unmountLazy ${plaintextDir}
+        '' +
         optionalString useSshfs ''
+          unmountLazy ${sshfsDir}
           mkdir -p ${sshfsDir}
-          ${pkgs.sshfs}/bin/sshfs ${cfg.sshfs.destination} -p ${toString cfg.sshfs.port} ${sshfsDir} \
-            -o ${builtins.concatStringsSep "," ([
-              "IdentityFile='${secretsDir}'/clightning-replication-ssh-key"
-            ] ++ cfg.sshfs.sshOptions)}
+          # Retry inside the start so clightning's start job stays queued and
+          # `systemctl stop clightning` cancels it without extra hooks. Measure
+          # elapsed time from /proc/uptime so clock jumps and integer-second
+          # rounding cannot cut the retry window short.
+          nowMs() {
+            local up s cs
+            read -r up _ < /proc/uptime
+            s=''${up%.*}
+            cs=''${up#*.}
+            echo $(( 10#$s * 1000 + 10#$cs * 10 ))
+          }
+          startMs=$(nowMs)
+          deadlineMs=$(( startMs + ${toString cfg.sshfs.retryTimeout} * 1000 ))
+          delay=5
+          maxDelay=60
+          attempt=0
+          while true; do
+            if (( attempt > 0 )); then
+              now=$(nowMs)
+              if (( now >= deadlineMs )); then
+                echo "Error: SSHFS mount did not succeed within ${toString cfg.sshfs.retryTimeout}s" >&2
+                exit 1
+              fi
+            fi
+            attempt=$(( attempt + 1 ))
+            echo "SSHFS mount attempt $attempt" >&2
+            if ${pkgs.coreutils}/bin/timeout -k ${toString sshfsKillGrace}s ${toString (sshfsAttemptTimeout - sshfsKillGrace)}s \
+              ${pkgs.sshfs}/bin/sshfs ${cfg.sshfs.destination} -p ${toString cfg.sshfs.port} ${sshfsDir} \
+              -o ${builtins.concatStringsSep "," ([
+                "IdentityFile='${secretsDir}'/clightning-replication-ssh-key"
+              ] ++ cfg.sshfs.sshOptions)}; then
+              if isMounted ${sshfsDir}; then
+                break
+              fi
+              echo "SSHFS exited 0 but ${sshfsDir} is not mounted" >&2
+            fi
+            unmountLazy ${sshfsDir}
+            now=$(nowMs)
+            remainingMs=$(( deadlineMs - now ))
+            if (( remainingMs <= 1000 )); then
+              echo "Error: SSHFS mount did not succeed within ${toString cfg.sshfs.retryTimeout}s" >&2
+              exit 1
+            fi
+            sleepSec=$delay
+            maxSleepSec=$(( (remainingMs - 1) / 1000 ))
+            if (( sleepSec > maxSleepSec )); then
+              sleepSec=$maxSleepSec
+            fi
+            echo "SSHFS mount failed, retrying in ''${sleepSec}s..." >&2
+            sleep "$sleepSec"
+            delay=$(( delay * 2 ))
+            if (( delay > maxDelay )); then
+              delay=$maxDelay
+            fi
+          done
         '' +
         optionalString cfg.encrypt ''
           cipherDir="${if useSshfs then sshfsDir else localDir}/lightningd-db"
@@ -248,19 +347,16 @@ in {
           "''${gocryptfs[@]}" "$cipherDir" ${plaintextDir}
         '';
 
-      postStop = ''
-        unmount() {
-          # FUSE daemons may already have unmounted when systemd stopped them.
-          if ${pkgs.util-linux}/bin/findmnt --mountpoint "$1" > /dev/null; then
-            umount "$1"
-          fi
-        }
+      postStop = unmountHelper + ''
+        failed=0
       '' +
         optionalString cfg.encrypt ''
-          unmount ${plaintextDir}
+          unmountLazy ${plaintextDir} || failed=1
         '' +
         optionalString useSshfs ''
-          unmount ${sshfsDir}
+          unmountLazy ${sshfsDir} || failed=1
+        '' + ''
+          exit "$failed"
         '';
 
       serviceConfig = {
