@@ -106,8 +106,9 @@ let
             type = with types; nullOr (attrsOf yaml.type);
             default = null;
             description = ''
-              ntfy settlement notifications. Set `token_file` instead of `token`, so that
-              the token stays out of the Nix store.
+              ntfy settlement notifications. For a token, set `token_file` to the path
+              of a runtime file, as a string. The module rejects `token` and a Nix path,
+              which would put the token in the Nix store.
             '';
           };
           notifications.webhooks = mkOption {
@@ -196,6 +197,9 @@ let
     withdraw_secret_file = { secret = "unbeholden-lnurl-withdraw"; file = cfg.settings.withdraw_secret_file; };
     "nostr.private_key_file" = { secret = "unbeholden-lnurl-nostr"; file = cfg.settings.nostr.private_key_file or null; };
   };
+  ntfyConfig = cfg.settings.notifications.ntfy;
+  # The service treats an empty value as unset, and `removeNulls` drops null
+  isSet = value: value != null && value != "";
   storedSecrets =
     mapAttrsToList (name: _: "payments.clients.${name}.token_file")
       (filterAttrs (_: client: client ? token || !isRuntimePath (client.token_file or null))
@@ -203,6 +207,10 @@ let
     ++ mapAttrsToList (name: _: "notifications.webhooks.${name}.secret_file")
       (filterAttrs (_: hook: hook ? secret || !isRuntimePath (hook.secret_file or null))
         cfg.settings.notifications.webhooks)
+    # Unlike a payments client, ntfy works without a token
+    ++ optional (ntfy && (isSet (ntfyConfig.token or null)
+      || isSet (ntfyConfig.token_file or null) && !isRuntimePath ntfyConfig.token_file))
+      "notifications.ntfy.token_file"
     ++ attrNames (filterAttrs (_: key: key.file != null && !isRuntimePath key.file) keyFiles);
   voucherIds = concatMap (voucher:
     if voucher.id or "" != "" then [ voucher.id ]
@@ -390,7 +398,32 @@ in {
         of a runtime file, as a string, instead of `token`, `secret` or a Nix path.
         These put the secret in the world-readable Nix store, where every local user
         can read it. Unless you trust them all, make a new secret.
-        Otherwise put the same secret in that file.
+        Otherwise put the same secret in that file. Revoke an old token or
+        secret where its server allows it.
+      '';
+    } {
+      assertion = !isSet (cfg.settings.withdraw_secret or null);
+      message = ''
+        services.unbeholden-lnurl: remove `withdraw_secret`. A voucher secret there is
+        in the world-readable Nix store, where every local user can read it. If you
+        have vouchers, a local user can claim the unclaimed ones with the voucher
+        secret and the voucher IDs from the config. bitcoinix generates the voucher
+        secret in its default file, `unbeholden-lnurl-withdraw` in
+        `nix-bitcoin.secretsDir`, if it generates your other secrets. At another
+        `withdraw_secret_file`, put the secret there yourself. A new secret changes
+        every voucher URL. Unless you trust every local user, use a new secret.
+        Otherwise put the same secret in that file, or with krops or NixOps in your
+        deployment's copy of it, before you deploy. See the 0.2.3 upgrade notes.
+      '';
+    } {
+      assertion = !(withdraw && !isSet cfg.settings.withdraw_secret_file);
+      message = ''
+        services.unbeholden-lnurl: withdraw vouchers need a voucher secret in
+        `withdraw_secret_file`. Remove `withdraw_secret` if you set it, also to null
+        or `""`. Remove `withdraw_secret_file = null` or `""` too, if you set it.
+        The service then reads the secret from the default file,
+        `unbeholden-lnurl-withdraw` in `nix-bitcoin.secretsDir`. Or set
+        `withdraw_secret_file` to the path of a runtime file, as a string.
       '';
     } {
       assertion = torTrustedProxies == [];

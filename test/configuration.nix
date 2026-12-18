@@ -1073,6 +1073,7 @@ let
         notifications.webhooks.hook = { url = "https://example.com/hook";
           events = [ "payment.received" ]; } // secret;
       };
+      ntfy = token: { notifications.ntfy = { url = "https://ntfy.sh"; topic = "test"; } // token; };
       # The service opens a relative path from its data dir, /var/lib/unbeholden-lnurl
       relativeStored = "../../..${builtins.storeDir}/00000000000000000000000000000000-secret";
     in {
@@ -1087,8 +1088,20 @@ let
         (hook { secret = "whsec_" + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="; })
         (hook { secret_file = ./configuration.nix; })
         (hook { secret_file = relativeStored; })
+        # Unlike a payments client, ntfy works without a token
+        (ntfy {})
+        (ntfy { token_file = "/run/ntfy"; })
+        (ntfy { token = "tk_0123456789abcdef0123456789abc"; })
+        (ntfy { token_file = ./configuration.nix; })
+        (ntfy { token_file = "${builtins.storeDir}/00000000000000000000000000000000-secret"; })
+        (ntfy { token_file = relativeStored; })
+        # The service treats an empty value as unset, and the module drops null
+        (ntfy { token = ""; })
+        (ntfy { token = null; })
+        (ntfy { token_file = null; })
       ];
-      expected = [ false true true true true false false true true true ];
+      expected = [ false true true true true false false true true true false false true true true true
+        false false false ];
     };
     # A key file in the store would put the key in the world-readable store
     testLnurlRejectsStoredKeyFiles = let
@@ -1273,14 +1286,56 @@ let
         (failedAssertions (evaluate { services.unbeholden-lnurl.enable = true; }));
       expected = true;
     };
-    testLnurlInlineWithdrawSecret = {
-      expr = let config = lnurlConfig "lnd" {
-        services.unbeholden-lnurl.settings.withdraw_secret = "0123456789abcdef0123456789abcdef";
-      }; in {
-        file = config.services.unbeholden-lnurl.settings.withdraw_secret_file;
-        secret = config.nix-bitcoin.secrets ? unbeholden-lnurl-withdraw;
+    # An inline voucher secret would be in the world-readable store
+    testLnurlRejectsInlineWithdrawSecret = let
+      lnurl = settings: lnurlConfig "lnd" { services.unbeholden-lnurl = { inherit settings; }; };
+      inline = lnurl { withdraw_secret = "0123456789abcdef0123456789abcdef"; };
+      # The service treats an empty value as unset, and the module drops null
+      unset = map (secret: lnurl { withdraw_secret = secret; }) [ null "" ];
+      default = lnurl {};
+    in {
+      expr = {
+        # Only this assertion. The test config has no vouchers, and
+        # `withdraw_secret_file` is null.
+        inline = map (lib.hasPrefix "services.unbeholden-lnurl: remove `withdraw_secret`.")
+          (failedAssertions inline);
+        unset = map failedAssertions unset;
+        files = map (config: config.services.unbeholden-lnurl.settings.withdraw_secret_file)
+          ([ inline ] ++ unset ++ [ default ]);
+        # The secret is declared only without `withdraw_secret`
+        secrets = map (config: config.nix-bitcoin.secrets ? unbeholden-lnurl-withdraw)
+          ([ inline ] ++ unset ++ [ default ]);
       };
-      expected = { file = null; secret = false; };
+      expected = {
+        inline = [ true ];
+        unset = [ [] [] ];
+        files = [ null null null "/etc/nix-bitcoin-secrets/unbeholden-lnurl-withdraw" ];
+        secrets = [ false false false true ];
+      };
+    };
+    # Without a voucher secret, the service refuses to start with vouchers
+    testLnurlVouchersNeedSecret = let
+      voucher = { id = "tip-001"; domain = "example.com"; description = "Tip"; amount = 1000; };
+      failed = settings: failedAssertions
+        (lnurlConfig "lnd" { services.unbeholden-lnurl = { inherit settings; }; });
+      rejected = settings: lib.any
+        (lib.hasPrefix "services.unbeholden-lnurl: withdraw vouchers need a voucher secret")
+        (failed ({ withdraw = [ voucher ]; } // settings));
+    in {
+      expr = {
+        unset = rejected { withdraw_secret_file = null; };
+        empty = rejected { withdraw_secret_file = ""; };
+        # Any `withdraw_secret` leaves `withdraw_secret_file` null
+        nullSecret = rejected { withdraw_secret = null; };
+        default = rejected {};
+        runtime = rejected { withdraw_secret_file = "/run/keys/withdraw"; };
+        # Without vouchers, no setting needs the secret
+        noVouchers = failed { withdraw_secret_file = null; };
+      };
+      expected = {
+        unset = true; empty = true; nullSecret = true; default = false; runtime = false;
+        noVouchers = [];
+      };
     };
     # A key file at another path replaces the secret
     testLnurlCustomKeyFiles = let
@@ -2009,6 +2064,61 @@ let
         rerun = let deployed = { changed = true; assertions = [ [] [] ]; }; in [ deployed deployed ];
         nostrAdvice = [ true false ]; nostrKept = { declared = true; notice = false; };
         recovery = true; otherKey = true; swap = true;
+      };
+    };
+    # Before 0.2.3, an inline voucher secret and an ntfy token could be in the Nix store
+    testVersioningLnurlInlineSecrets = let
+      phrase = "Unbeholden LNURL now rejects an inline voucher secret";
+      notice = hasNoticeAt "0.2.2";
+      lnurl = settings: { services.unbeholden-lnurl = { enable = true; inherit settings; }; };
+      inline.withdraw_secret = "0123456789abcdef0123456789abcdef";
+      ntfy = token: { notifications.ntfy = { url = "https://ntfy.sh"; topic = "test"; } // token; };
+      token = ntfy { token = "tk_0123456789abcdef0123456789abc"; };
+      storeKey = "${builtins.storeDir}/00000000000000000000000000000000-secret";
+    in {
+      expr = {
+        withdraw = notice phrase (lnurl inline);
+        token = notice phrase (lnurl token);
+        tokenPath = notice phrase (lnurl (ntfy { token_file = ./configuration.nix; }));
+        tokenStore = notice phrase (lnurl (ntfy { token_file = storeKey; }));
+        runtimeToken = notice phrase (lnurl (ntfy { token_file = "/run/keys/ntfy"; }));
+        noToken = notice phrase (lnurl (ntfy {}));
+        # The service treats an empty value as unset, and the module drops null, so
+        # no secret is in the store
+        unset = map (settings: notice phrase (lnurl settings)) [
+          (ntfy { token = ""; }) (ntfy { token = null; }) (ntfy { token_file = null; })
+          { withdraw_secret = null; } { withdraw_secret = ""; }
+        ];
+        neither = notice phrase (lnurl {});
+        disabled = notice phrase { services.unbeholden-lnurl.settings = inline // token; };
+        # 0.2.2 already rejects this, and only its notice applies
+        storedPaymentsToken = notice phrase (lnurl { payments.clients.shop.token_file = storeKey; });
+        # The notice names the settings that apply, and gives advice only for them
+        names = notice "This applies to withdraw_secret, notifications.ntfy.token."
+          (lnurl (inline // token));
+        storeName = notice "This applies to notifications.ntfy.token_file."
+          (lnurl (ntfy { token_file = storeKey; }));
+        withdrawOnly = map (text: notice text (lnurl inline))
+          [ "Remove `withdraw_secret`." "make a new token at the ntfy server" ];
+        tokenOnly = map (text: notice text (lnurl token))
+          [ "Remove `withdraw_secret`." "make a new token at the ntfy server" ];
+        # The copy must be readable only by the service user
+        install = notice "install -o lnurl -g lnurl -m 400 <secret> <file>" {
+          imports = [ (lnurl token) ];
+          services.unbeholden-lnurl.user = "lnurl";
+        };
+        acknowledged = hasNoticeAt "0.2.3" phrase {
+          imports = [ (lnurl (inline // token)) ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = {
+        withdraw = true; token = true; tokenPath = true; tokenStore = true;
+        runtimeToken = false; noToken = false; unset = [ false false false false false ];
+        neither = false; disabled = false;
+        storedPaymentsToken = false; names = true; storeName = true;
+        withdrawOnly = [ true false ]; tokenOnly = [ false true ];
+        install = true; acknowledged = false;
       };
     };
     # Before 0.2.2, BTCPay Server used `services.tor.client.socksListenAddress`
