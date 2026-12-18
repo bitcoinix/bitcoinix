@@ -6,8 +6,9 @@ Nix store, like `./ntfy-token` or a string that starts with `/nix/store/`. A nul
 value passes this check, as before. Every local user could read these secrets in the store.
 They stay there until you delete the system generations that use them and collect the
 garbage. With the voucher secret and the voucher IDs from the world-readable config, a
-local user can claim the unclaimed vouchers. With the ntfy token, they can post to your
-ntfy topic.
+local user can claim the unclaimed vouchers. With the ntfy token, they can act as its
+ntfy user. They can post to your ntfy topic, and read your payment notifications if that
+user can read the topic.
 
 Remove `withdraw_secret`. The service then reads the voucher secret from the file that
 `withdraw_secret_file` names. Without `withdraw_secret`, that defaults to
