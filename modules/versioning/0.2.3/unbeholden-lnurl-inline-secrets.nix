@@ -39,9 +39,11 @@ let
     you deploy.
   '';
   ntfyAdvice = optionalString ntfyToken ''
-    With the ntfy token, a local user can post to your ntfy topic. Unless you
-    trust every local user, make a new token at the ntfy server and delete the
-    old one there. Copy the token with
+    With the ntfy token, a local user can act as its ntfy user. They can post
+    to your ntfy topic, and read your payment notifications if that user can
+    read the topic.
+    Unless you trust every local user, make a new token at the ntfy server and
+    delete the old one there. Copy the token with
     `install -o ${cfg.user} -g ${cfg.group} -m 400 <secret> <file>` to a file
     outside the store and `nix-bitcoin.secretsDir`, and set `token_file` to
     that path, as a string, instead of `token` or a Nix path.
