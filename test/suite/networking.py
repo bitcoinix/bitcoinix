@@ -319,9 +319,15 @@ def test_netns_isolation():
         assert_unreachable("bitcoind", ["unbeholden-lnurl"])
 
     # These reachability tests are non-exhaustive
-    assert_reachable("bitcoind", ["clightning", "lnd"])
-    assert_unreachable("bitcoind", ["btcpayserver", "rtl"])
-    assert_unreachable("btcpayserver", ["bitcoind"])
+    def assert_service_reachability():
+        assert_reachable("bitcoind", ["clightning", "lnd"])
+        assert_unreachable("bitcoind", ["btcpayserver", "rtl"])
+        # BTCPay Server reaches Core Lightning only through its RPC socket
+        assert_unreachable("btcpayserver", ["bitcoind", "clightning"])
+        if "btcpayserver" in enabled_tests and test_data["btcpayserver"]["lightningBackend"] == "lnd":
+            assert_reachable("btcpayserver", ["lnd"])
+
+    assert_service_reachability()
     if "barkd" in enabled_tests:
         if test_data["barkd"]["chainSource"] == "bitcoind":
             assert_reachable("barkd", ["bitcoind"])
@@ -333,9 +339,7 @@ def test_netns_isolation():
     # passes the host's nat table and FORWARD chain. It must keep its source
     # address, and allowed connections must keep working.
     succeed("modprobe br_netfilter")
-    assert_reachable("bitcoind", ["clightning", "lnd"])
-    assert_unreachable("bitcoind", ["btcpayserver", "rtl"])
-    assert_unreachable("btcpayserver", ["bitcoind"])
+    assert_service_reachability()
     succeed("rmmod br_netfilter")
 
     # The netns firewall rules are IPv4 only, so the veth inside a netns must

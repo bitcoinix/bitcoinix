@@ -107,6 +107,7 @@ jobs:
           - i2p
           - i2pLocal
           - btcpayserverClightning
+          - btcpayserverClightning-netns
           - bitcoindGroupRead
           - torEnforceResolvers
     needs: build_test_drivers

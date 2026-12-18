@@ -324,6 +324,7 @@ buildable=(
     i2p
     i2pLocal
     btcpayserverClightning
+    btcpayserverClightning-netns
     wireguard-lndconnect
     wireguardIptablesLegacy
     trustedcoin
