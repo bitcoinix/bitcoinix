@@ -28,6 +28,7 @@ in {
     unbeholden-lnurl = defaultEnableTorProxy;
     orchard = defaultEnableTorProxy;
     barkd = defaultEnableTorProxy;
+    rbitcoin = defaultEnableTorProxy;
 
     # These services don't make outgoing connections but we restrict them to
     # Tor just to be safe.

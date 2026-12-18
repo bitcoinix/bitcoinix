@@ -301,6 +301,8 @@ basic=(
     default
     netns
     netnsRegtest
+    rbitcoinMempool
+    rbitcoinMempoolNetns
 )
 basic() { buildTests basic "$@"; }
 

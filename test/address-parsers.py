@@ -23,6 +23,16 @@ def libc_ip(text, version):
         return False
 
 
+def libc_canonical(text):
+    """The spelling that `ss` prints, from glibc's inet_ntop."""
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            return socket.inet_ntop(family, socket.inet_pton(family, text))
+        except OSError:
+            pass
+    return None
+
+
 def ip_range(text):
     if "/" not in text:
         return ip(text, 4) or ip(text, 6)
@@ -61,4 +71,5 @@ for case in cases:
         assert case[f"ipv{version}"] == expected, ("IP mismatch", text, version, case)
     assert case["range"] == ip_range(text), ("CIDR mismatch", case)
     assert case["endpoint"] == endpoint(text), ("endpoint mismatch", case)
+    assert case["canonical"] == libc_canonical(text), ("canonical spelling mismatch", case)
 print(f"{len(cases)} generated and boundary cases matched the reference parsers")
