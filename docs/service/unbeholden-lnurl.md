@@ -41,13 +41,13 @@ The config is world-readable in the Nix store. Store ntfy and payments API token
 webhook signing keys in runtime files readable only by the `unbeholden-lnurl` user, and set
 their `token_file` or `secret_file` to the path, as a string. The service opens a relative
 path from its data dir, `services.unbeholden-lnurl.dataDir`. The module rejects `token`
-and `secret` for payments clients and webhooks, and Nix paths such as `./token`, which
-copy the file into the store. The module doesn't generate these,
+for ntfy and payments clients, `secret` for webhooks, and Nix paths such as `./token`,
+which copy the file into the store. The module doesn't generate these,
 since the receiving service or client needs the same value. On a public ntfy server,
 anyone who knows the topic can read the notifications, so choose a topic that is hard
 to guess or protect it with a token. The module generates persistent verification,
-voucher and Nostr keys through Bitcoinix secrets. Setting `settings.withdraw_secret`
-instead skips the voucher key but puts the secret in the world-readable store.
+voucher and Nostr keys through Bitcoinix secrets. It rejects `settings.withdraw_secret`,
+which would put the voucher secret in the world-readable store.
 A `verify_key_file`, `withdraw_secret_file` or `nostr.private_key_file` with another
 path also skips that key. The module resolves `.` and `..` in these paths, but it
 follows no symlink except `/var/run`. So a symlink to the default file counts as another
