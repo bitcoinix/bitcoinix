@@ -432,6 +432,29 @@ let
     warnings = builtins.length
       (builtins.filter (lib.hasInfix "trezord can't open the Trezor") config.warnings);
   };
+  # The clnrest rune script in the `ExecStartPre` of unit `name`
+  clnrestRuneScript = name: config: lib.findFirst (lib.hasSuffix "-${name}-create-clnrest-rune-file")
+    (throw "No clnrest rune script in ${name}")
+    (map (command: lib.removePrefix "+" (lib.removePrefix "-" command))
+      config.systemd.services.${name}.serviceConfig.ExecStartPre);
+  # Text that each clnrest rune script must contain: the service's marker, its
+  # stored rune in clightning's network dir and its copies of the rune and cert
+  clnrestRuneScriptTexts = {
+    rtl = {
+      script = clnrestRuneScript "rtl" (evaluate {
+        services.rtl = { enable = true; nodes.clightning.enable = true; };
+      });
+      texts = [
+        "\"method=withdraw\"],[\"bitcoinix-rtl#\"]]'"
+        "--arg marker 'bitcoinix-rtl#'"
+        "head -c 65536 '/var/lib/clightning/bitcoin/rtl-rune'"
+        "mv -fT \"$tmp\" '/var/lib/clightning/bitcoin/rtl-rune'"
+        "printf 'LIGHTNING_RUNE=\"%s\"\\n' \"$rune\""
+        "installAsUser '/var/lib/rtl/clightning-admin-rune'"
+        "installAsUser '/var/lib/rtl/clnrest-cert.pem'"
+      ];
+    };
+  };
   btcpayserverCustomUser = evaluate {
     services.btcpayserver = { enable = true; user = "btcpay-custom"; group = "payments"; };
   };
@@ -6068,6 +6091,11 @@ else
     grep -qxF 'bitcoin-rpcconnect=::1' "$clnConf"
     lnurlConf=${storePathIn "-unbeholden-lnurl.yaml" ipv6Listeners.systemd.services.unbeholden-lnurl.serviceConfig.ExecStart}
     grep -qE '^listen: .*\[::1\]:8081' "$lnurlConf"
+
+    ${lib.concatStrings (lib.mapAttrsToList (name: { script, texts }: lib.concatMapStrings (text: ''
+      grep -qF -- ${lib.escapeShellArg text} ${script} \
+        || { echo "The clnrest rune script of ${name} lacks: "${lib.escapeShellArg text} >&2; exit 1; }
+    '') texts) clnrestRuneScriptTexts)}
 
     # `nix-bitcoin.torify` targets the TCP address and port that systemd holds,
     # while Tor itself binds the relay's Unix socket
