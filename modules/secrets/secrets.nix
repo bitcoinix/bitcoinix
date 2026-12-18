@@ -1,12 +1,21 @@
-{ config, pkgs, lib, ... }:
+# `args.options`, because the let below binds `options`
+args@{ config, pkgs, lib, ... }:
 
 with lib;
 let
   options.nix-bitcoin = {
     secretsDir = mkOption {
-      type = types.path;
+      # A path value fails an assertion below. Until then, `toString` keeps modules
+      # from copying the dir to the world-readable store when they interpolate it.
+      type = types.coercedTo types.path toString types.str;
       default = "/etc/nix-bitcoin-secrets";
-      description = "Directory to store secrets";
+      description = ''
+        Directory to store secrets, as a plain string outside the Nix store.
+        It must be an absolute path of only the characters A-Z, a-z, 0-9, `.`, `_`,
+        `/`, `+` and `-`, without `.` or `..` parts, `//` or a trailing `/`.
+        Modules use it unquoted in shell scripts and systemd settings, where a space
+        or `%` would change the path.
+      '';
     };
 
     setupSecrets = mkOption {
@@ -252,6 +261,24 @@ let
     };
   };
 
+  # Modules use the secrets dir unquoted in shell scripts and systemd settings,
+  # where a space or `%` changes the path. systemd ignores namespace paths with
+  # `..` parts, and prefix checks like tor-socks-proxy's need the normalized form.
+  isSafeSecretsDir = dir: builtins.match "(/[A-Za-z0-9._+-]+)+" dir != null
+    && builtins.match ".*/\\.\\.?(/.*)?" dir == null;
+  # An interpolated path copies the dir to the world-readable store at evaluation,
+  # a derivation or another string with context depends on store paths, and a
+  # plain string in the store points into it. A Nix path value names a path on
+  # the machine that evaluates the config.
+  # Like `isRuntimePath` in ../unbeholden-lnurl.nix.
+  secretsDirDefs = args.options.nix-bitcoin.secretsDir.definitionsWithLocations;
+  copyingDefs = filter (def: !(isString def.value && !hasContext def.value)) secretsDirDefs;
+  secretsDirInStore = copyingDefs != [] || hasContext cfg.secretsDir
+    || cfg.secretsDir == builtins.storeDir || hasPrefix "${builtins.storeDir}/" cfg.secretsDir;
+  # A plain string in the store can come from any of the winning definitions
+  secretsDirStoreFiles = unique (map (def: def.file)
+    (if copyingDefs != [] then copyingDefs else secretsDirDefs));
+
   cfg = config.nix-bitcoin;
   nbLib = config.nix-bitcoin.lib;
 in {
@@ -269,6 +296,32 @@ in {
            - Set `nix-bitcoin.generateSecrets = true` to automatically generate secrets
 
            - Set `nix-bitcoin.secretsSetupMethod = "manual"` if you want to manually setup secrets
+        '';
+      }
+      { assertion = !secretsDirInStore;
+        message = ''
+          nix-bitcoin.secretsDir must be a plain string of a path outside the Nix store, like
+          "/var/lib/nix-bitcoin-secrets", so that it names the dir on the node. It's set in ${concatStringsSep ", " secretsDirStoreFiles}.
+          An interpolated path, like "''${./secrets}", copies the dir into the world-readable
+          Nix store when the config is evaluated, and a path inside a flake is in the store
+          already. Keep the secrets in a dir on the node, outside the store.
+        '';
+      }
+      # A path in the store fails only the assertion above
+      { assertion = secretsDirInStore || isSafeSecretsDir cfg.secretsDir;
+        message = ''
+          nix-bitcoin.secretsDir is "${cfg.secretsDir}". It must be an absolute path of only
+          the characters A-Z a-z 0-9 . _ / + -, without `.` or `..` parts, `//` or a trailing
+          `/`. Modules use it unquoted in shell scripts and systemd settings, where a space or
+          `%` changes the path.
+          If only `.` parts, `//` or a trailing `/` are wrong, set the same dir without them,
+          change options that name files under the old spelling, and deploy. Don't copy or
+          delete anything.
+          Otherwise, as root, copy the dir to a new path that doesn't exist yet and is outside
+          the old dir, with `cp -aLT -- '<old dir>' <new dir>`. Into an existing dir, cp would
+          overwrite its files. Copy before you deploy the new path, or setup-secrets, with
+          nix-bitcoin.generateSecrets, makes new secrets there.
+          For the other steps, see docs/upgrading/0.2.3.md.
         '';
       }
     ];

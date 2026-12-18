@@ -555,6 +555,12 @@ following default values:
 
 - Otherwise: `/etc/nix-bitcoin-secrets`
 
+The dir must be an absolute path of only the characters `A-Z`, `a-z`, `0-9`, `.`, `_`, `/`,
+`+` and `-`, without `.` or `..` parts, `//` or a trailing `/`, because modules use it
+unquoted in shell scripts and systemd settings. Set it as a plain string, not a Nix path
+value, an interpolated path or a path in the Nix store. Otherwise an assertion fails
+evaluation.
+
 With `nix-bitcoin.setupSecrets = true`, `setup-secrets` sets the declared secrets'
 owners and permissions and restricts undeclared files to root. A declared secret
 that is missing or isn't a regular file fails setup, and so does an empty one,
