@@ -9,11 +9,11 @@
   },
   "btcpayserver": {
     "channel": "unstable",
-    "version": "2.4.7"
+    "version": "2.5.0"
   },
   "cashu-cdk": {
     "channel": "unstable",
-    "version": "0.18.7"
+    "version": "0.18.8"
   },
   "cashu-orchard": {
     "channel": "local",
@@ -105,7 +105,7 @@
   },
   "nbxplorer": {
     "channel": "unstable",
-    "version": "2.6.23"
+    "version": "2.6.25"
   },
   "rtl": {
     "channel": "unstable",

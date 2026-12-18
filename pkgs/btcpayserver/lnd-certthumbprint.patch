@@ -1,0 +1,156 @@
+diff --git a/BTCPayServer/Extensions.cs b/BTCPayServer/Extensions.cs
+index 8daeb0f..ad66477 100644
+--- a/BTCPayServer/Extensions.cs
++++ b/BTCPayServer/Extensions.cs
+@@ -4,7 +4,6 @@ using System;
+ using System.Collections.Concurrent;
+ using System.Collections.Generic;
+ using System.ComponentModel.DataAnnotations;
+-using System.Diagnostics.CodeAnalysis;
+ using System.Globalization;
+ using System.IO;
+ using System.Linq;
+@@ -271,7 +270,7 @@ namespace BTCPayServer
+                 _ => client.GetType().Name
+             };
+ 
+-        static Dictionary<string, string> ExtractValues(string connectionString)
++        internal static Dictionary<string, string> ExtractValues(string connectionString)
+         {
+             ArgumentNullException.ThrowIfNull(connectionString);
+             string[] source = connectionString.Split(new char[1] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+@@ -288,13 +287,6 @@ namespace BTCPayServer
+             return kv;
+         }
+ 
+-        internal static bool TryGetLightningServer(string connectionString, [MaybeNullWhen(false)] out Uri server)
+-        {
+-            server = null;
+-            var values = ExtractValues(connectionString);
+-            return values.TryGetValue("server", out var value) && Uri.TryCreate(value, UriKind.Absolute, out server);
+-        }
+-
+         internal static bool HasLightningConnectionType(string connectionString)
+         {
+             var values = ExtractValues(connectionString);
+@@ -308,9 +300,9 @@ namespace BTCPayServer
+                 return false;
+             var isLnd = kv.TryGetValue("type", out var type) &&
+                         type is "lnd-rest" or "lnd-grpc";
+-            // LND replaces BTCPay's redirect-disabled HttpClient when certificate pinning is used,
+-            // or when certificate validation is disabled for HTTPS. Keep those paths admin-only.
+-            if (isLnd && kv.ContainsKey("certthumbprint"))
++            // LND replaces BTCPay's redirect-disabled HttpClient when certificate validation
++            // is disabled for HTTPS. Keep that path and certificate pinning admin-only.
++            if (kv.ContainsKey("certthumbprint"))
+                 return false;
+ 
+             if (!kv.TryGetValue("server", out var server))
+diff --git a/BTCPayServer/Hosting/BTCPayServerServices.cs b/BTCPayServer/Hosting/BTCPayServerServices.cs
+index 7ad56ca..19dc79b 100644
+--- a/BTCPayServer/Hosting/BTCPayServerServices.cs
++++ b/BTCPayServer/Hosting/BTCPayServerServices.cs
+@@ -52,6 +52,7 @@ using Microsoft.Extensions.Configuration;
+ using Microsoft.Extensions.DependencyInjection;
+ using Microsoft.Extensions.DependencyInjection.Extensions;
+ using Microsoft.Extensions.Hosting;
++using Microsoft.Extensions.Http;
+ using Microsoft.Extensions.Logging;
+ using Microsoft.Extensions.Options;
+ using NBitcoin;
+@@ -130,6 +131,7 @@ namespace BTCPayServer.Hosting
+             services.AddSingleton<Func<HttpClient, ILightningConnectionStringHandler>>(client =>
+                 new LndHubConnectionStringHandler(client));
+             services.TryAddSingleton<LightningClientFactoryService>();
++            services.AddSingleton<IConfigureOptions<HttpClientFactoryOptions>, PinnedHttpClientOptions>();
+             services.AddHttpClient(LightningClientFactoryService.NamedClient)
+                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+             services.AddHttpClient(LightningClientFactoryService.SafeNamedClient)
+diff --git a/BTCPayServer/Payments/Lightning/LightningLikePaymentHandler.cs b/BTCPayServer/Payments/Lightning/LightningLikePaymentHandler.cs
+index dfd9e09..9d53839 100644
+--- a/BTCPayServer/Payments/Lightning/LightningLikePaymentHandler.cs
++++ b/BTCPayServer/Payments/Lightning/LightningLikePaymentHandler.cs
+@@ -306,7 +306,7 @@ namespace BTCPayServer.Payments.Lightning
+                         if (!canManage)
+                         {
+                             validationContext.ModelState.AddModelError(nameof(config.ConnectionString),
+-                                $"You do not have 'btcpay.server.canmodifyserversettings' rights, so the connection string should not contain parameters ending in 'filepath' or 'directorypath', use custom LND TLS handling, point to a local endpoint, or use a DNS name for a non-HTTP endpoint.");
++                                $"You do not have 'btcpay.server.canmodifyserversettings' rights, so the connection string should not contain parameters ending in 'filepath' or 'directorypath', use 'certthumbprint', point to a local endpoint, or use a DNS name for a non-HTTP endpoint.");
+                             return;
+                         }
+                     }
+diff --git a/BTCPayServer/Services/LightningClientFactoryService.cs b/BTCPayServer/Services/LightningClientFactoryService.cs
+index 53ab608..1139696 100644
+--- a/BTCPayServer/Services/LightningClientFactoryService.cs
++++ b/BTCPayServer/Services/LightningClientFactoryService.cs
+@@ -44,8 +44,21 @@ namespace BTCPayServer.Services
+             ArgumentNullException.ThrowIfNull(lightningConnectionString);
+             ArgumentNullException.ThrowIfNull(network);
+ 
+-            var isOnion = BTCPayServer.Extensions.TryGetLightningServer(lightningConnectionString, out var server) &&
+-                          server.IsOnion();
++            var values = BTCPayServer.Extensions.ExtractValues(lightningConnectionString);
++            Uri.TryCreate(values.GetValueOrDefault("server"), UriKind.Absolute, out var server);
++            var isOnion = server.IsOnion();
++            if (values.TryGetValue("certthumbprint", out var thumbprint))
++            {
++                if (!allowUnsafe)
++                    throw new FormatException("The key 'certthumbprint' requires server administrator approval.");
++                if (isOnion)
++                    throw new FormatException("The key 'certthumbprint' is not supported for onion connections.");
++                if (server?.Scheme != Uri.UriSchemeHttps)
++                    throw new FormatException("The key 'certthumbprint' requires an HTTPS connection.");
++
++                return GetFactory(PinnedHttpClientOptions.GetName(thumbprint), network).Create(lightningConnectionString);
++            }
++
+             var httpClient = (isOnion, allowUnsafe) switch
+             {
+                 (true, _) => OnionNamedClient,
+diff --git a/BTCPayServer/Services/PinnedHttpClientOptions.cs b/BTCPayServer/Services/PinnedHttpClientOptions.cs
+new file mode 100644
+index 0000000..98ed1b8
+--- /dev/null
++++ b/BTCPayServer/Services/PinnedHttpClientOptions.cs
+@@ -0,0 +1,41 @@
++using System;
++using System.Linq;
++using System.Net.Http;
++using System.Security.Cryptography;
++using Microsoft.Extensions.Http;
++using Microsoft.Extensions.Options;
++
++namespace BTCPayServer.Services;
++
++internal sealed class PinnedHttpClientOptions : IConfigureNamedOptions<HttpClientFactoryOptions>
++{
++    const string Prefix = "pinned.";
++
++    public static string GetName(string thumbprint)
++    {
++        var hex = thumbprint.Replace(":", string.Empty);
++        if (hex.Length != SHA256.HashSizeInBytes * 2 || !hex.All(Uri.IsHexDigit))
++            throw new FormatException("The key 'certthumbprint' must be the SHA256 fingerprint of the server certificate (32 bytes in hex).");
++
++        // TLS is checked on connection, not per request. Give each distinct pin its own pool.
++        return Prefix + hex.ToUpperInvariant();
++    }
++
++    public void Configure(HttpClientFactoryOptions options) => Configure(Options.DefaultName, options);
++
++    public void Configure(string name, HttpClientFactoryOptions options)
++    {
++        if (name?.StartsWith(Prefix, StringComparison.Ordinal) is not true)
++            return;
++
++        var thumbprint = name[Prefix.Length..];
++        options.HttpMessageHandlerBuilderActions.Add(builder =>
++        {
++            var handler = (SocketsHttpHandler)builder.PrimaryHandler;
++            handler.AllowAutoRedirect = false;
++            handler.UseCookies = false;
++            handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
++                certificate?.GetCertHashString(HashAlgorithmName.SHA256) == thumbprint;
++        });
++    }
++}

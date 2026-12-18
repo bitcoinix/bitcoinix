@@ -205,6 +205,37 @@ let
 
   zmqHandleSpecialAddress = builtins.replaceStrings [ "0.0.0.0" ] [ "127.0.0.1" ];
 
+  # lnd reads its cert only at start. setup-secrets replaces a missing or broken
+  # cert, and a deployment can copy in another one. So record the cert that lnd
+  # starts with, and restart lnd after setup-secrets when the cert differs.
+  # Only root can write the record, and lnd can't write to /run.
+  startedCertRecord = "/run/lnd-started-cert.sha256";
+  # Runs as root before lnd reads its cert. A cert that changes in between
+  # causes an extra restart, never a missed one.
+  recordStartedCert = nbLib.rootScript "lnd-record-started-cert" ''
+    # No stale record when this fails
+    ${pkgs.coreutils}/bin/rm -f '${startedCertRecord}'
+    umask 077
+    ${pkgs.coreutils}/bin/sha256sum < '${cfg.certPath}' > '${startedCertRecord}.tmp'
+    ${pkgs.coreutils}/bin/mv -fT '${startedCertRecord}.tmp' '${startedCertRecord}'
+  '';
+  # Runs as root after each successful run of setup-secrets, so it also
+  # catches a cert that an earlier, failed run replaced.
+  restartOnNewCert = let
+    systemctl = "${config.systemd.package}/bin/systemctl";
+  in nbLib.rootScript "lnd-restart-on-new-cert" ''
+    # Without a record, lnd hasn't started with this hook yet: the deployment
+    # that adds the hook restarts lnd anyway. Or recording failed, and lnd
+    # keeps its cert until its next start.
+    [[ -e '${startedCertRecord}' ]] || exit 0
+    # A failed read counts as another cert
+    if [[ $(${pkgs.coreutils}/bin/sha256sum < '${cfg.certPath}') != "$(<'${startedCertRecord}')" ]]; then
+      echo "lnd's cert differs from the cert that lnd started with. Restart lnd."
+      # Only if lnd runs. `--job-mode=fail`: don't replace a queued stop of lnd.
+      ${systemctl} try-restart --no-block --job-mode=fail lnd.service
+    fi
+  '';
+
   # lnd adds port 9735 to an external address without a port, but a public
   # onion service forwards its own port. Custom addresses stay as they are,
   # because they may carry a port of their own.
@@ -382,6 +413,8 @@ in {
       '';
       serviceConfig = nbLib.defaultHardening // {
         Type = "notify";
+        # `-`: lnd starts also when this fails
+        ExecStartPre = optional config.nix-bitcoin.setupSecrets "-${recordStartedCert}";
         ExecStart = "${cfg.package}/bin/lnd --configfile='${cfg.dataDir}/lnd.conf'";
         User = cfg.user;
         TimeoutSec = "15min";
@@ -394,6 +427,13 @@ in {
         RestartSec = "10s";
         ReadWritePaths = [ cfg.dataDir ];
       } // nbLib.allowedIPAddresses cfg.tor.enforce;
+    };
+
+    # `-`: a failure here doesn't fail setup-secrets, which would keep the
+    # secrets from all services. `--no-block` in the hook: lnd starts after
+    # the secrets target.
+    systemd.services.setup-secrets = mkIf config.nix-bitcoin.setupSecrets {
+      serviceConfig.ExecStartPost = [ "-${restartOnNewCert}" ];
     };
 
     users.users.${cfg.user} = {

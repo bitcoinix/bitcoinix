@@ -8,7 +8,8 @@ let
     nbLib = config.nix-bitcoin.lib;
     inherit (nbLib.test) mkIfTest;
     # The ExecStartPre commands of lnd that run as the lnd user, without the `+` ones
-    lndPreStart = toString (filter (cmd: !hasPrefix "+" cmd)
+    # (also with the `-` prefix)
+    lndPreStart = toString (filter (cmd: !hasPrefix "+" (removePrefix "-" cmd))
       config.systemd.services.lnd.serviceConfig.ExecStartPre);
   in {
     imports = [
@@ -748,6 +749,9 @@ let
       # are synced, so the restart test covers fully running dependents.
       tests.restart-bitcoind = true;
       tests.lnd-restart-on-clean-exit = config.services.lnd.enable;
+      tests.btcpayserver-lnd-cert = config.services.btcpayserver.enable
+        && config.services.btcpayserver.lightningBackend == "lnd"
+        && config.nix-bitcoin.generateSecrets;
       test.data.num_blocks = 100;
 
       services.bitcoind.network = "regtest";

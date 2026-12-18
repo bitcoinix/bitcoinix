@@ -643,6 +643,84 @@ def test_lnd_restart_on_clean_exit():
         succeed(f"systemctl start {unit}")
 
 
+# Impure: replaces lnd's cert, restarts lnd twice and restores the cert.
+# Runs after `regtest`, so lnd is synced and BTCPay's Greenfield API is up.
+@test("btcpayserver-lnd-cert")
+def test_btcpayserver_lnd_cert():
+    # BTCPay pins lnd's cert at its start. setup-secrets replaces a missing cert
+    # from the same key without changing its alt names. It then restarts lnd,
+    # which serves the new cert, and BTCPay must pin it too.
+    cert = "/secrets/lnd-cert"
+    orig = "/root/btcpayserver-lnd-cert-orig"
+    api = f"http://{ip('btcpayserver')}:23000/api/v1"
+
+    def fingerprint():
+        out = succeed(f"openssl x509 -noout -fingerprint -sha256 -in {cert}").strip()
+        return out.split("=", 1)[1]
+
+    def pin_cmd():
+        return (
+            "tr '\\0' '\\n' </proc/$(systemctl show -P MainPID btcpayserver)/environ"
+            " | sed -n 's/^BTCPAY_BTCLIGHTNING=.*;certthumbprint=//p'"
+        )
+
+    def wait_for_pin(expected):
+        machine.wait_until_succeeds(f"[[ $({pin_cmd()}) == '{expected}' ]]")
+        machine.wait_until_succeeds(current_run_log_has_string("btcpayserver", "Now listening on"))
+        # The Lightning connection works with the pinned cert
+        machine.wait_until_succeeds(
+            f'curl -fsS -u "{btcpayserver_admin()}" {api}/server/lightning/BTC/info'
+        )
+
+    def lnd_invocation():
+        return succeed("systemctl show -P InvocationID lnd").strip()
+
+    def wait_for_lnd_restart(previous):
+        machine.wait_until_succeeds(f"[[ $(systemctl show -P InvocationID lnd) != '{previous}' ]]")
+        # lncli checks lnd against the cert file, so lnd serves that cert
+        wait_for_lnd_server()
+
+    # A tick of the charge-lnd timer fails while lnd's unit is deactivating
+    timers = ["charge-lnd.timer"] if "charge-lnd" in enabled_tests else []
+    for unit in timers:
+        succeed(f"systemctl stop {unit}")
+    old = fingerprint()
+    wait_for_pin(old)
+    # A stop or SIGTERM before lnd's server has started can make lnd panic
+    wait_for_lnd_server()
+    lnd = lnd_invocation()
+
+    # setup-secrets restarts lnd when it replaces the cert
+    succeed(f"cp -p {cert} {orig}", f"rm {cert}", "systemctl restart setup-secrets")
+    new = fingerprint()
+    assert new != old, "setup-secrets kept the cert"
+    machine.wait_until_succeeds(current_run_log_has_string("setup-secrets", "Restart lnd"))
+    wait_for_lnd_restart(lnd)
+    wait_for_pin(new)
+
+    # `Restart=` starts lnd again after a clean exit. Put the old cert back
+    # without setup-secrets, so that lnd starts with a cert that BTCPay
+    # hasn't pinned.
+    lnd = lnd_invocation()
+    succeed(f"mv {orig} {cert}", "systemctl kill -s TERM lnd")
+    wait_for_lnd_restart(lnd)
+    wait_for_pin(old)
+
+    # setup-secrets leaves lnd running when the cert is the one lnd started with
+    lnd = lnd_invocation()
+    btcpay = succeed("systemctl show -P InvocationID btcpayserver").strip()
+    succeed("systemctl restart setup-secrets")
+    # A queued restart shows as a job, a finished one as another invocation
+    succeed("! systemctl list-jobs --no-legend | grep -E '(lnd|btcpayserver)\\.service'")
+    assert_full_match("systemctl show -P InvocationID lnd", f"{lnd}\n")
+    assert_full_match("systemctl show -P InvocationID btcpayserver", f"{btcpay}\n")
+
+    assert_no_failure("lnd")
+    assert_no_failure("btcpayserver")
+    for unit in timers:
+        succeed(f"systemctl start {unit}")
+
+
 # Impure: restarts lnd and deletes the root key of a configured macaroon
 @test("lnd-macaroon-revocation")
 def test_lnd_macaroon_revocation():
