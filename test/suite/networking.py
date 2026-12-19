@@ -322,10 +322,12 @@ def test_netns_isolation():
     def assert_service_reachability():
         assert_reachable("bitcoind", ["clightning", "lnd"])
         assert_unreachable("bitcoind", ["btcpayserver", "rtl"])
-        # BTCPay Server reaches Core Lightning only through its RPC socket
-        assert_unreachable("btcpayserver", ["bitcoind", "clightning"])
-        if "btcpayserver" in enabled_tests and test_data["btcpayserver"]["lightningBackend"] == "lnd":
-            assert_reachable("btcpayserver", ["lnd"])
+        assert_unreachable("btcpayserver", ["bitcoind"])
+        if "btcpayserver" in enabled_tests:
+            # BTCPay Server reaches only the Lightning node that it uses
+            backend = test_data["btcpayserver"]["lightningBackend"]
+            assert_reachable("btcpayserver", [backend] if backend else [])
+            assert_unreachable("btcpayserver", [n for n in ("clightning", "lnd") if n != backend])
 
     assert_service_reachability()
     if "barkd" in enabled_tests:

@@ -237,6 +237,28 @@ let
     ${src}
   ''}";
 
+  # Bash code for root scripts that copy a credential to a dir of `user`.
+  # The source dir can be writable by the user that owns the source, and the
+  # destination dir by `user`, so either of them could place symlinks there.
+  # So never access paths in these dirs as root:
+  # - Read the source as the user that owns it (`runuser`), into "$tmpFile",
+  #   a file in a fresh dir that only root can write to.
+  # - Install the file to its destination with `installAsUser <dest>`, which
+  #   runs as `user`. This only grants `user` rights it already has.
+  #   `install --compare` doesn't rewrite unchanged files.
+  installAsUser = user: group: ''
+    umask 077
+    tmpDir=$(mktemp -d)
+    trap 'rm -rf "$tmpDir"' EXIT
+    # Let `user` access "$tmpFile" (owned by `user`, mode 600), but not list the dir
+    chmod 711 "$tmpDir"
+    tmpFile=$tmpDir/file
+    installAsUser() {
+      chown ${user}:${group} "$tmpFile"
+      ${pkgs.util-linux}/bin/runuser -u ${user} -- install --compare -m 640 -D "$tmpFile" "$1"
+    }
+  '';
+
   # Bash code for preStart that sets `publicAddress` to the output of the
   # `getPublicAddressCmd` of `service`. `set -e` doesn't catch a failing `$(...)`
   # inside an `echo`, so this runs the command on its own. It also fails when the

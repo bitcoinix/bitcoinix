@@ -19,7 +19,7 @@ let
         type = types.package;
         default = config.nix-bitcoin.pkgs.btcpayserver;
         defaultText = "config.nix-bitcoin.pkgs.btcpayserver";
-        description = "The package providing btcpayserver binaries. Without netns-isolation, it needs bitcoinix's client address patch. With `lightningBackend = \"lnd\"`, it needs bitcoinix's `certthumbprint` patch.";
+        description = "The package providing btcpayserver binaries. Without netns-isolation, it needs bitcoinix's client address patch. With a `lightningBackend`, it needs bitcoinix's `certthumbprint` patch.";
       };
       dataDir = mkOption {
         type = types.path;
@@ -32,9 +32,10 @@ let
         description = ''
           The lightning node implementation to use.
 
-          With `clightning`, BTCPay Server has full control of the Lightning node,
-          including its funds. It uses lightningd's RPC socket, which allows every
-          method, like `pay`, `withdraw` and `fundchannel`.
+          With `clightning`, BTCPay Server connects through clnrest, which this
+          enables, with its own rune. The rune allows only the methods that BTCPay
+          Server calls. They include paying (`xpay`, `xkeysend`) and opening
+          channels (`fundchannel`), but not `withdraw`, `close` or `plugin`.
           With `lnd`, BTCPay Server gets its own macaroon, which can't send funds
           or open or close channels. Use `lnd` when you want BTCPay Server limited.
           Neither backend limits a hot wallet in BTCPay Server. Switching away from
@@ -142,48 +143,182 @@ let
     postgres=User ID=${cfg.btcpayserver.user};Host=/run/postgresql;Database=btcpaydb
   '' + optionalString (cfg.btcpayserver.rootpath != null) ''
     rootpath=${cfg.btcpayserver.rootpath}
-  '' + optionalString (cfg.btcpayserver.lightningBackend == "clightning") ''
-    btclightning=type=clightning;server=unix:///${cfg.clightning.networkDir}/lightning-rpc
   '');
-  # BTCPay 2.5.0 no longer reads lnd's cert from a file. It accepts the cert
-  # whose SHA-256 matches `certthumbprint` (pkgs/btcpayserver/lnd-certthumbprint.patch).
-  # lnd's cert is generated on the node, so this wrapper adds the fingerprint at
-  # start and passes the connection string in BTCPAY_BTCLIGHTNING.
-  # Usage: pinLndCert <cert> <connection string> <command>...
-  pinLndCert = nbLib.script "btcpayserver-pin-lnd-cert" ''
+  btcpayserverCmd = bind:
+    "${cfg.btcpayserver.package}/bin/btcpayserver --conf=${btcpayserverConfig bind} --datadir='${cfg.btcpayserver.dataDir}'";
+
+  lightningBackend = cfg.btcpayserver.lightningBackend;
+  inherit (cfg.clightning.plugins) clnrest;
+  # BTCPay 2.5.0 no longer reads a Lightning node's cert from a file. It accepts
+  # the cert whose SHA-256 matches `certthumbprint`
+  # (pkgs/btcpayserver/lnd-certthumbprint.patch). The certs of lnd and clnrest
+  # are generated on the node, so this wrapper adds the fingerprint at start and
+  # passes the connection string in BTCPAY_BTCLIGHTNING.
+  # Usage: pinCert <cert> <connection string> <command>...
+  pinCert = nbLib.script "btcpayserver-pin-cert" ''
     fingerprint=$(${pkgs.openssl}/bin/openssl x509 -noout -fingerprint -sha256 -in "$1")
     export BTCPAY_BTCLIGHTNING="$2;certthumbprint=''${fingerprint#*=}"
     shift 2
     exec "$@"
   '';
-  # Runs as root after each start of lnd, also after `Restart=`. lnd reads its
-  # cert only at start, and BTCPay pins it only at its own start. setup-secrets
-  # can replace the cert without changing its alt names, for example when a
-  # restored secrets dir lacks `lnd-cert`, and then restarts lnd (./lnd.nix).
-  # So when lnd starts with another cert than the one BTCPay pinned, restart
-  # BTCPay.
-  repinLndCert = let
+  # Runs as root after each start of the Lightning node, also after `Restart=`.
+  # The node reads its cert only at start, and BTCPay pins it only at its own
+  # start. setup-secrets can replace lnd's cert without changing its alt names,
+  # for example when a restored secrets dir lacks `lnd-cert`, and then restarts
+  # lnd (./lnd.nix). clnrest creates a new cert when its cert is missing.
+  # So when the node starts with another cert than the one BTCPay pinned,
+  # restart BTCPay.
+  # - name: the cert's server
+  # - printCert: a command that prints the cert
+  # - checkCopies: bash code that restarts BTCPay when its other copies are stale
+  # Returns a root command, see `nbLib.rootScript`. It runs only at the node's
+  # start, so the restarts can't loop.
+  repinCert = { name, printCert, checkCopies ? "" }: let
     systemctl = "${config.systemd.package}/bin/systemctl";
-  in nbLib.script "btcpayserver-repin-lnd-cert" ''
+    grep = "${pkgs.gnugrep}/bin/grep";
+  in nbLib.rootScript "btcpayserver-repin-${name}-cert" ''
     pid=$(${systemctl} show -P MainPID btcpayserver.service)
     # BTCPay isn't running. Its next start pins the current cert.
     [[ $pid && $pid != 0 ]] || exit 0
-    fingerprint=$(${pkgs.openssl}/bin/openssl x509 -noout -fingerprint -sha256 -in '${config.services.lnd.certPath}')
-    # `pinLndCert` adds the pin at the end of BTCPay's environment variable.
-    # A failed read counts as another pin.
-    if ! ${pkgs.gnugrep}/bin/grep -qzx "BTCPAY_BTCLIGHTNING=.*;certthumbprint=''${fingerprint#*=}" "/proc/$pid/environ"; then
-      echo "lnd's cert differs from the cert that BTCPay Server pinned. Restart BTCPay Server."
+    restart() {
+      echo "$1 Restart BTCPay Server."
       # `--job-mode=fail`: a queued job of BTCPay's unit starts or stops it anyway
       ${systemctl} try-restart --no-block --job-mode=fail btcpayserver.service
+    }
+    # BTCPay runs without its Lightning node, see `pinClnrestCert`. Its start
+    # makes the copies, so restart it also when the cert can't be read here.
+    # A failed read counts as a missing pin.
+    if ! ${grep} -qz '^BTCPAY_BTCLIGHTNING=' "/proc/$pid/environ"; then
+      restart "BTCPay Server runs without its Lightning node."
+      exit 0
+    fi
+    ${checkCopies}
+    # Without the cert, leave BTCPay running with its pin
+    if ! cert=$(${printCert}) || [[ ! $cert ]]; then
+      echo "Error: Can't read ${name}'s cert" >&2
+      exit 1
+    fi
+    fingerprint=$(${pkgs.openssl}/bin/openssl x509 -noout -fingerprint -sha256 <<< "$cert")
+    # `pinCert` adds the pin at the end of BTCPay's environment variable.
+    # A failed read counts as another pin.
+    if ! ${grep} -qzx "BTCPAY_BTCLIGHTNING=.*;certthumbprint=''${fingerprint#*=}" "/proc/$pid/environ"; then
+      restart "${name}'s cert differs from the cert that BTCPay Server pinned."
     fi
   '';
-  lndConnection = "type=lnd-rest;" +
-    "server=https://${nbLib.addressWithPort cfg.lnd.restAddress cfg.lnd.restPort}/;" +
-    "macaroonfilepath=/run/lnd/btcpayserver.macaroon";
-  btcpayserverCmd = bind:
-    optionalString (cfg.btcpayserver.lightningBackend == "lnd")
-      "${pinLndCert} '${config.services.lnd.certPath}' '${lndConnection}' " +
-    "${cfg.btcpayserver.package}/bin/btcpayserver --conf=${btcpayserverConfig bind} --datadir='${cfg.btcpayserver.dataDir}'";
+  # Bash code for the root scripts that run at clightning's start. It defines
+  # `readAs <user> <file>`, which prints up to 64 KiB of the file, read as the
+  # user who can write its dir. The user's own processes, like a reader blocked
+  # on a FIFO in place of the file or one that the user stopped, must not hold
+  # clightning's start. So root bounds the read, and the reader writes to a temp
+  # file of root's instead of the pipe that the caller waits on.
+  readAs = let
+    coreutils = "${pkgs.coreutils}/bin";
+  in ''
+    readTmp=$(${coreutils}/mktemp)
+    trap 'rm -f "$readTmp"' EXIT
+    readAs() {
+      ${coreutils}/timeout -k 2 10 ${pkgs.util-linux}/bin/runuser -u "$1" -- \
+        ${coreutils}/head -c 65536 -- "$2" > "$readTmp" || return
+      ${coreutils}/cat "$readTmp"
+    }
+  '';
+  # BTCPay's client rejects a rune copy that differs from clightning's stored
+  # rune, for example a truncated one, and its cert pin can still match. So
+  # restart BTCPay, whose start rewrites the copy. Compare without whitespace.
+  checkRuneCopy = ''
+    ${readAs}
+    stored=$(readAs ${cfg.clightning.user} '${storedRune}') || stored=
+    copy=$(readAs ${cfg.btcpayserver.user} '${runeCopy}') || copy=
+    if [[ ! $copy || ''${copy//[[:space:]]/} != "''${stored//[[:space:]]/}" ]]; then
+      restart "BTCPay Server's rune copy differs from Core Lightning's stored rune."
+      exit 0
+    fi
+  '';
+  # Root asks clightning and reads clnrest's cert as the clightning user, who
+  # can write lightningd's RPC socket and clnrest's cert dir. Ask clightning
+  # for clnrest's cert dir, which `clnrest-certs` can change. The timeout keeps
+  # a hanging RPC from failing clightning's start.
+  printClnrestCert = nbLib.script "btcpayserver-print-clnrest-cert" ''
+    ${readAs}
+    asClightning() {
+      ${pkgs.util-linux}/bin/runuser -u ${cfg.clightning.user} -- "$@"
+    }
+    if ! response=$(asClightning ${pkgs.coreutils}/bin/timeout 60 \
+                      ${cfg.clightning.cli}/bin/lightning-cli listconfigs clnrest-certs) ||
+       ! cert=$(${clnrest.serverCertPathFromConfigs} <<< "$response"); then
+      echo "Error: Can't get clnrest's cert dir from clightning: $response" >&2
+      exit 1
+    fi
+    readAs ${cfg.clightning.user} "$cert"
+  '';
+
+  # BTCPay's clightning rune allows only the methods that BTCPay's Core Lightning
+  # client (BTCPayServer.Lightning.CLightning) calls. These include paying and
+  # opening channels, which BTCPay's payouts and channel page need, but not
+  # `withdraw`, `close` or `plugin`. So when a BTCPay update calls another
+  # method, add it here.
+  clightningMethods = [
+    "connect" "delinvoice" "fundchannel" "getinfo" "invoice" "listchannels"
+    "listfunds" "listinvoices" "listpays" "listpeerchannels" "newaddr"
+    "waitanyinvoice" "xkeysend" "xpay"
+  ];
+  # Installed as the btcpayserver user by `btcpayserver-create-clnrest-rune-file`
+  runeCopy = "${cfg.btcpayserver.dataDir}/clightning-rune";
+  # Where `clnrest.runeScript` keeps the rune for `name = "btcpayserver"`.
+  # test/configuration.nix checks that both scripts use this path.
+  storedRune = "${cfg.clightning.networkDir}/btcpayserver-rune";
+  base64urlChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+  clnrestCertCopy = "${cfg.btcpayserver.dataDir}/clnrest-cert.pem";
+  clnrestConnection = "type=clightning;" +
+    "server=https://${nbLib.addressWithPort clnrest.address clnrest.port}/;" +
+    "runefilepath=${runeCopy}";
+  # While a copy is missing, BTCPay starts without its Lightning node. This
+  # happens when clightning is down at BTCPay's first start, before the rune
+  # script made the copies. clightning's next start then restarts BTCPay, see
+  # `repinCert`. lnd's cert is in the secrets dir, so without it BTCPay's start
+  # fails, and `Restart=` tries again.
+  # Usage: pinClnrestCert <command>...
+  pinClnrestCert = nbLib.script "btcpayserver-pin-clnrest-cert" ''
+    # Also when a copy isn't a readable file, the rune isn't URL-safe base64 of at
+    # least 32 bytes, like BTCPay's client requires, or openssl can't read the
+    # cert. BTCPay's start would fail, or its client reject the rune.
+    # The characters are spelled out: in some locales, `A-Z` misses ASCII letters.
+    if ! [[ -f '${runeCopy}' && -r '${runeCopy}' && -f '${clnrestCertCopy}' && -r '${clnrestCertCopy}' ]] ||
+       ! [[ $(< '${runeCopy}') =~ ^[[:space:]]*[${base64urlChars}]{43,}={0,2}[[:space:]]*$ ]] ||
+       ! ${pkgs.openssl}/bin/openssl x509 -noout -in '${clnrestCertCopy}' 2>/dev/null; then
+      echo "Warning: The copy of BTCPay Server's rune or of clnrest's cert is missing, empty," \
+           "unreadable or invalid." \
+           "Start BTCPay Server without its Lightning node." >&2
+      unset BTCPAY_BTCLIGHTNING
+      exec "$@"
+    fi
+    exec ${pinCert} '${clnrestCertCopy}' '${clnrestConnection}' "$@"
+  '';
+  # The BTCPay units that run as clightning's user or in its group: through the
+  # unit's user, its primary group (the unit's `Group`, else the user's group),
+  # the user's extra groups, the unit's `SupplementaryGroups` or the members of
+  # clightning's group. This matches names, so numeric IDs aren't checked.
+  clightningAccess = filter (unit: let
+    service = config.systemd.services.${unit}.serviceConfig or {};
+    userName = toString (service.User or cfg.btcpayserver.user);
+    user = config.users.users.${userName} or {};
+    # A list, or a string of groups that whitespace separates
+    unitGroups = filter (group: isString group && group != "") (concatMap
+      (groups: builtins.split "[[:space:]]+" (toString groups))
+      (toList (service.SupplementaryGroups or [])));
+    groups = [ (toString (service.Group or user.group or "")) ] ++ user.extraGroups or [] ++ unitGroups;
+  in service != {} && (userName == cfg.clightning.user || elem cfg.clightning.group groups
+     || elem userName (config.users.groups.${cfg.clightning.group}.members or [])))
+    # The proxy runs as BTCPay's user without netns-isolation
+    [ "btcpayserver" "btcpayserver-admin" "btcpayserver-proxy" ];
+  # Prepended to BTCPay's command
+  lightningWrapper = {
+    lnd = "${pinCert} '${config.services.lnd.certPath}' '" +
+      "type=lnd-rest;" +
+      "server=https://${nbLib.addressWithPort cfg.lnd.restAddress cfg.lnd.restPort}/;" +
+      "macaroonfilepath=/run/lnd/btcpayserver.macaroon'";
+    clightning = pinClnrestCert;
+  }.${lightningBackend};
   # The settings that both btcpayserver and btcpayserver-admin run BTCPay with
   btcpayserverServiceConfig = nbLib.defaultHardening // {
     User = cfg.btcpayserver.user;
@@ -224,6 +359,27 @@ in {
   inherit options;
 
   config = mkIf cfg.btcpayserver.enable {
+    assertions = optional (lightningBackend == "clightning")
+      { assertion = cfg.clightning.enable && clnrest.enable;
+        message = ''
+          BTCPay Server: `services.btcpayserver.lightningBackend = "clightning"` connects
+          to Core Lightning through clnrest. Don't disable `services.clightning` or
+          `services.clightning.plugins.clnrest`.
+        '';
+      }
+    # Also with lnd: Core Lightning's user and group can use lightningd's RPC socket
+    ++ optional cfg.clightning.enable
+      { assertion = clightningAccess == [];
+        message = ''
+          BTCPay Server gets Core Lightning's user `${cfg.clightning.user}` or group
+          `${cfg.clightning.group}` in units ${concatMapStringsSep ", " (unit: "`${unit}`") clightningAccess}.
+          This gives it lightningd's RPC socket, which allows every method. Remove them
+          from `services.btcpayserver.user` and `group`, the user's `group` and
+          `extraGroups` in `users.users`, the group's `members` in `users.groups`, and
+          the units' `User`, `Group` and `SupplementaryGroups`.
+        '';
+      };
+
     services.bitcoind = {
       enable = true;
       rpc.users.btcpayserver = {
@@ -240,8 +396,11 @@ in {
       };
       listenWhitelisted = true;
     };
-    services.clightning.enable = mkIf (cfg.btcpayserver.lightningBackend == "clightning") true;
-    services.lnd = mkIf (cfg.btcpayserver.lightningBackend == "lnd") {
+    services.clightning = mkIf (lightningBackend == "clightning") {
+      enable = true;
+      plugins.clnrest.enable = true;
+    };
+    services.lnd = mkIf (lightningBackend == "lnd") {
       enable = true;
       macaroons.btcpayserver = {
         inherit (cfg.btcpayserver) user;
@@ -320,15 +479,23 @@ in {
       } // nbLib.allowedIPAddresses cfg.nbxplorer.tor.enforce;
     };
 
-    # BTCPay pins lnd's cert at its own start. `-`: lnd starts also when this
-    # fails. `+`: run as root, which systemctl needs.
-    systemd.services.lnd = mkIf (cfg.btcpayserver.lightningBackend == "lnd") {
-      serviceConfig.ExecStartPost = [ "-+${repinLndCert}" ];
+    # BTCPay pins the node's cert at its own start. `-`: the node starts also
+    # when this fails. Root runs it, which systemctl needs.
+    systemd.services.lnd = mkIf (lightningBackend == "lnd") {
+      serviceConfig.ExecStartPost = [
+        "-${repinCert { name = "lnd"; printCert = "${pkgs.coreutils}/bin/cat '${config.services.lnd.certPath}'"; }}"
+      ];
+    };
+    # Runs after clightning's `postStart`, which waits until clnrest listens
+    systemd.services.clightning = mkIf (lightningBackend == "clightning") {
+      serviceConfig.ExecStartPost = [
+        "-${repinCert { name = "clnrest"; printCert = printClnrestCert; checkCopies = checkRuneCopy; }}"
+      ];
     };
 
     systemd.services.btcpayserver = let
       units = [ "nbxplorer.service" ]
-        ++ optional (cfg.btcpayserver.lightningBackend != null) "${cfg.btcpayserver.lightningBackend}.service";
+        ++ optional (lightningBackend != null) "${lightningBackend}.service";
     in rec {
       wantedBy = [ "multi-user.target" ];
       environment = dotnetNoReload // optionalAttrs useProxy {
@@ -343,8 +510,20 @@ in {
       bindsTo = config.nix-bitcoin.torSocksUnits;
       after = requires ++ units ++ [ "nix-bitcoin-secrets.target" ] ++ bindsTo;
       serviceConfig = btcpayserverServiceConfig // {
-        ExecStart = btcpayserverCmd cfg.btcpayserver.address;
-        # With lnd, the first word of `ExecStart` is `pinLndCert`
+        # `-`: like with lnd, BTCPay also starts while its node is down. It then
+        # uses the copies of the rune and cert from its last start, and
+        # clightning's start restarts BTCPay when clnrest's cert changed.
+        ExecStartPre = optional (lightningBackend == "clightning") ("-" + clnrest.runeScript {
+          name = "btcpayserver";
+          label = "BTCPay Server";
+          inherit (cfg.btcpayserver) user group;
+          methods = clightningMethods;
+          runeDest = runeCopy;
+          certDest = clnrestCertCopy;
+        });
+        ExecStart = optionalString (lightningBackend != null) "${lightningWrapper} "
+          + btcpayserverCmd cfg.btcpayserver.address;
+        # With a Lightning backend, the first word of `ExecStart` is a wrapper
         SyslogIdentifier = "btcpayserver";
         # Also restart after the program has exited successfully.
         # This is required to support restarting from the web interface after
@@ -385,7 +564,9 @@ in {
           exit 0
         fi
 
-        # Loopback is the only interface in this namespace
+        # Loopback is the only interface in this namespace. So BTCPay can't reach
+        # the Lightning node, and runs without it. With clightning, the copies of
+        # the rune and cert don't exist before BTCPay's first start.
         ${btcpayserverCmd "127.0.0.1"} &
         btcpay=$!
         until curl -fs -o /dev/null ${escapeShellArg "${apiUrl}/health"}; do
@@ -422,8 +603,7 @@ in {
     users.users.${cfg.btcpayserver.user} = {
       isSystemUser = true;
       group = cfg.btcpayserver.group;
-      extraGroups = [ cfg.nbxplorer.group ]
-                    ++ optional (cfg.btcpayserver.lightningBackend == "clightning") cfg.clightning.group;
+      extraGroups = [ cfg.nbxplorer.group ];
       home = cfg.btcpayserver.dataDir;
     };
     users.groups.${cfg.btcpayserver.group} = {};

@@ -71,6 +71,18 @@ let
           `clnrest-certs` can also be set in an included or per-network config file.
         '';
       };
+      # Used by `../rtl.nix` and `../btcpayserver.nix`
+      runeScript = mkOption {
+        internal = true;
+        readOnly = true;
+        default = runeScript;
+        defaultText = "(See source)";
+        description = ''
+          A function that returns a root script for `ExecStartPre` of a service
+          that connects to clnrest. The script gives the service a rune that allows
+          only the given methods, and a copy of clnrest's server certificate.
+        '';
+      };
     };
 
     # Internal read-only options used by `./nodeinfo.nix` and `./onion-services.nix`
@@ -88,6 +100,130 @@ let
   inherit (config.services) clightning;
 
   runePath = "${clightning.networkDir}/admin-rune";
+
+  # clightning gives a new rune the next unique ID, also when this ID is
+  # blacklisted. So a service's start creates up to this many runes in a row.
+  maxRuneAttempts = 10;
+  # Reads the output of `showrunes`, which lists the runes that clightning stored.
+  # Prints "keep" while the service's stored rune has the service's restrictions
+  # and isn't blacklisted, else "create". Then it prints the unique IDs of all
+  # other runes with the service's marker that aren't blacklisted, one per line.
+  # These are the service's earlier runes, for example ones with other
+  # restrictions or ones that a lost stored rune left behind. Blacklisting an ID
+  # revokes every rune with this ID.
+  # clightning gives each new rune its own ID, but it counts them in its database.
+  # So after a start on a new database, a new rune can get the ID of an older rune
+  # that clightning doesn't list, see `docs/service/rtl.md`.
+  runeAction = pkgs.writeText "clnrest-rune-action.jq" ''
+    def restrictions: [.restrictions[] | [.alternatives[] | .fieldname + .condition + .value]];
+    [.runes[] | select(.blacklisted | not)] as $valid
+    | (first($valid[] | select(.rune == $rune and restrictions == $want)) // null) as $kept
+    | (if $kept then "keep" else "create" end),
+      ($valid[] | select((restrictions | any(. == [$marker])) and .unique_id != $kept.unique_id)
+       | .unique_id)
+  '';
+
+  # A root script for `ExecStartPre` of a service that connects to clnrest.
+  # It gives the service a rune that allows only `methods`, and copies clnrest's
+  # server cert for the service to pin.
+  # - name: names the script, the rune's marker and the stored rune
+  # - label: names the service in messages
+  # - user, group: own the copies
+  # - runeDest: the copy of the rune, as printf writes it with `runeFormat`
+  # - certDest: the copy of clnrest's server cert
+  runeScript = { name, label, user, group, methods, runeDest, runeFormat ? "%s\\n", certDest }: let
+    # A comment restriction, which clightning ignores when it checks the rune.
+    # It marks the runes that this script creates.
+    marker = "bitcoinix-${name}#";
+    restrictions = builtins.toJSON [
+      (map (method: "method=${method}") methods)
+      [ marker ]
+    ];
+    # In clightning's network dir, which the service can't write. Services had
+    # more access before, like RTL the admin rune and BTCPay Server the RPC
+    # socket, so a file that the service can change must not decide which rune
+    # is revoked.
+    storedRune = "${clightning.networkDir}/${name}-rune";
+  in nbLib.rootScript "${name}-create-clnrest-rune-file" ''
+    ${nbLib.installAsUser user group}
+    asClightning() {
+      ${pkgs.util-linux}/bin/runuser -u ${clightning.user} -- "$@"
+    }
+    cli() {
+      asClightning ${clightning.cli}/bin/lightning-cli "$@"
+    }
+    jq=${pkgs.jq}/bin/jq
+    restrictions=${escapeShellArg restrictions}
+
+    # Create the service's rune once and keep it, see `runeAction`.
+    # Pass the rune to jq in a file: arguments are visible to all local users.
+    checkRune() {
+      local actions
+      if ! actions=$(cli showrunes | $jq -r --rawfile rune <(printf '%s' "$rune") \
+                       --argjson want "$restrictions" --arg marker ${escapeShellArg marker} \
+                       -f ${runeAction}); then
+        echo "Error: Can't check ${label}'s rune" >&2
+        exit 1
+      fi
+      { read -r action; mapfile -t earlierRunes; } <<< "$actions"
+    }
+    rune=$(asClightning head -c 65536 '${storedRune}' 2>/dev/null || true)
+    checkRune
+    # Revoke the service's earlier runes before it creates a new one, so that a
+    # failed start revokes them too
+    for id in "''${earlierRunes[@]}"; do
+      echo "Revoke ${label}'s earlier rune with unique ID $id"
+      cli blacklistrune "$id" "$id" > /dev/null
+    done
+    if [[ $action != keep ]]; then
+      if [[ $rune ]]; then
+        echo "'${storedRune}' holds no stored rune with ${label}'s restrictions. Create a new one."
+      fi
+      # Check each new rune too, see `maxRuneAttempts`
+      for (( attempt = 1; ; attempt++ )); do
+        if ! response=$(cli createrune restrictions="$restrictions") ||
+           ! rune=$($jq -er .rune <<< "$response") || [[ ! $rune ]]; then
+          echo "Error: Can't create ${label}'s rune: $response" >&2
+          exit 1
+        fi
+        checkRune
+        if [[ $action == keep ]]; then
+          break
+        fi
+        id=$($jq -r .unique_id <<< "$response")
+        if (( attempt == ${toString maxRuneAttempts} )); then
+          echo "Error: The unique IDs of ${label}'s last $attempt new runes, up to $id, are" \
+               "blacklisted. ${label}'s next start tries the next IDs." >&2
+          exit 1
+        fi
+        echo "${label}'s new rune has the blacklisted unique ID $id. Create another one."
+      done
+      # Replace the file in one step, so that a crash can't leave a partial rune
+      tmp=$(asClightning mktemp '${storedRune}.XXXXXX')
+      asClightning tee "$tmp" <<< "$rune" > /dev/null
+      asClightning mv -fT "$tmp" '${storedRune}'
+    fi
+    printf ${escapeShellArg runeFormat} "$rune" > "$tmpFile"
+    installAsUser '${runeDest}'
+
+    # Copy clnrest's cert. Ask clightning for clnrest's cert dir, which
+    # `clnrest-certs` can change.
+    # The query fails when clnrest isn't running, for example because
+    # another process took its port. The service's next start tries again.
+    if ! response=$(cli listconfigs clnrest-certs) ||
+       ! cert=$(${cfg.serverCertPathFromConfigs} <<< "$response"); then
+      echo "Error: Can't get clnrest's cert dir from clightning: $response" >&2
+      exit 1
+    fi
+    # clnrest creates the cert before it listens, which clightning's start
+    # waits for. When it's still missing, the service's next start tries again.
+    asClightning head -c 65536 "$cert" > "$tmpFile"
+    if [[ ! -s $tmpFile ]]; then
+      echo "Error: '$cert' is empty" >&2
+      exit 1
+    fi
+    installAsUser '${certDest}'
+  '';
 in
 {
   inherit options;
