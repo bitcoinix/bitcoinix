@@ -577,22 +577,110 @@ let
       length values == 1 && elem (head values) unset.${key};
   in any (key: unitConfig ? ${key} && !isUnset key) (attrNames unset);
 
+  # Check the `Slice` of a socket unit that holds a daemon's port (`null` means
+  # systemd's default `system.slice`). Accepts only an unset `Slice` (`null` or
+  # `[]`) or one plain, well-formed slice name, also as a one-element list.
+  # Then reads that slice, its dash-prefix drop-ins (like `nb-.slice` for
+  # `nb-dash.slice`) and every parent slice up to `-.slice` in
+  # `config.systemd.slices` (matched by both the unit `name` NixOS writes and
+  # any `aliases`). `BindNetworkInterface` there binds the held socket to one
+  # interface. bitcoinix reads it the same way `ownNetwork` does: only a
+  # missing setting or one plain `""` counts as unset. systemd creates the
+  # listener in the socket unit's cgroup, so `SocketBindDeny` or a `BPFProgram`
+  # hook that runs when a socket is created, configured or bound there can
+  # block the socket's own bind.
+  # Returns `{ ok = true; }`, or `ok = false` with the first problem of
+  # `invalidSlice = <value>`, `boundSlice = "<unit>"` and
+  # `bindPolicySlice = "<unit>"`.
+  listenerSliceCheck = value: let
+    # NixOS writes a `Slice=` line for each list element and none for an empty
+    # list, so `[]` keeps systemd's default and `[ name ]` is `name`
+    slice = if value == [] then null
+      else if isList value && length value == 1 && isString (head value) then head value
+      else value;
+    isValidSlice = isString slice
+      && stringLength slice <= 255
+      && builtins.match "[A-Za-z0-9:_.-]+\\.slice" slice != null
+      && (slice == "-.slice" || (
+        let parts = splitString "-" (removeSuffix ".slice" slice);
+        in parts != [] && !elem "" parts
+      ));
+    effectiveSlice = if slice == null then "system.slice" else slice;
+    candidates =
+      if effectiveSlice == "-.slice" then [ "-.slice" ]
+      else let
+        parts = splitString "-" (removeSuffix ".slice" effectiveSlice);
+        n = length parts;
+        # For a-b-c.slice: a-b-c.slice, a-b-.slice (drop-in), a-b.slice, a-.slice (drop-in), a.slice, -.slice
+        chain = concatLists (genList (i: let
+          prefix = concatStringsSep "-" (take (n - i) parts);
+        in [ "${prefix}.slice" ]
+          ++ optional (n - i > 1) "${concatStringsSep "-" (take (n - i - 1) parts)}-.slice") n);
+      in chain ++ [ "-.slice" ];
+    slicesByName = foldl' (acc: def:
+      let sc = def.sliceConfig or {}; in
+      foldl' (acc': unitName:
+        acc' // { ${unitName} = (acc'.${unitName} or []) ++ [ sc ]; }
+      ) acc ([ def.name ] ++ (def.aliases or []))
+    ) {} (attrValues config.systemd.slices);
+    sliceConfigBinds = sc: let values = toList sc.BindNetworkInterface; in
+      sc ? BindNetworkInterface && !(length values == 1 && head values == "");
+    sliceBinds = unitName: any sliceConfigBinds (slicesByName.${unitName} or []);
+    bound = findFirst sliceBinds null candidates;
+    # systemd resets `SocketBindDeny` and `BPFProgram` at an empty value, so
+    # only the entries after the last "" count. bitcoinix doesn't follow
+    # escapes, line continuations and line breaks, so an entry with one counts
+    # wherever it is. For simplicity, it refuses each deny entry, also one for
+    # another address family, protocol or port, or one that a
+    # `SocketBindAllow` entry covers. It accepts only the BPF hooks that never
+    # run when systemd creates, configures, binds or listens on the socket.
+    sliceConfigBlocksBind = sc: let
+      denies = toList (sc.SocketBindDeny or []);
+      programs = toList (sc.BPFProgram or []);
+      plain = value: isString value && !any (char: hasInfix char value) [ "\\" "\n" "\r" ];
+      afterReset = foldl' (kept: value: if value == "" then [] else kept ++ [ value ]) [];
+      # The attach types in systemd's `bpf_cgroup_attach_type_table` that don't
+      # run for the socket's creation, options, bind and listen. Other and
+      # unknown types count as a bind policy.
+      harmlessHooks = [ "ingress" "egress" "connect4" "connect6" "sendmsg4" "sendmsg6"
+        "recvmsg4" "recvmsg6" "sysctl" "device" ];
+      isHarmless = program: let type = builtins.match "([a-z0-9_]+):.+" program; in
+        type != null && elem (head type) harmlessHooks;
+    in !all plain (denies ++ programs) || afterReset denies != []
+      || !all isHarmless (afterReset programs);
+    sliceBlocksBind = unitName: any sliceConfigBlocksBind (slicesByName.${unitName} or []);
+    bindPolicy = findFirst sliceBlocksBind null candidates;
+  in
+    if slice != null && !isValidSlice then {
+      ok = false;
+      invalidSlice = value;
+    } else if bound != null then {
+      ok = false;
+      boundSlice = bound;
+    } else if bindPolicy != null then {
+      ok = false;
+      bindPolicySlice = bindPolicy;
+    } else {
+      ok = true;
+    };
+
   # The settings of a daemon's unit that apply to its own listening sockets.
   # systemd creates a socket unit's listener in that unit's cgroup, so a socket
   # unit that holds the daemon's port takes them over. It takes only the IP
   # filters of the BPF programs, because other hooks and `SocketBindDeny` would
   # restrict the socket's own bind. It takes `NFTSet` as it is, because systemd
   # adds a socket unit to a set only for the cgroup source.
-  listenerSettings = serviceConfig:
-    filterAttrs (key: _: elem key [
-      "Slice" "IPAddressAllow" "IPAddressDeny" "IPIngressFilterPath" "IPEgressFilterPath"
-      "RestrictNetworkInterfaces" "NFTSet"
-    ]) serviceConfig
-    // optionalAttrs (serviceConfig ? BPFProgram) {
-      # `listenerSettingsArePlain` refuses a program that isn't a string
-      BPFProgram = filter (program: isString program && (hasPrefix "ingress:" program || hasPrefix "egress:" program))
-        (toList serviceConfig.BPFProgram);
-    };
+  listenerSettings = serviceConfig: let
+    # `listenerSettingsArePlain` refuses a program that isn't a string
+    bpfPrograms = filter (program: isString program && (hasPrefix "ingress:" program || hasPrefix "egress:" program))
+      (toList (serviceConfig.BPFProgram or []));
+  in filterAttrs (key: _: elem key [
+    "Slice" "IPAddressAllow" "IPAddressDeny" "IPIngressFilterPath" "IPEgressFilterPath"
+    "RestrictNetworkInterfaces" "NFTSet"
+  ]) serviceConfig
+  // optionalAttrs (bpfPrograms != []) {
+    BPFProgram = bpfPrograms;
+  };
   # A short hash of a listening address and its settings, for the name of a
   # socket unit that holds a daemon's port. `toString` keeps a path literal
   # out of the store.
