@@ -71,9 +71,18 @@ let self = {
         # replies, and lightningd holds every RPC command for minutes.
         # The code change of https://github.com/ksedgwic/clboss/pull/410 on v0.17.3,
         # without its CHANGELOG entry.
-        # TODO-EXTERNAL: Remove the patch and this override once the clboss of
-        # nixpkgs includes the fix.
+        # TODO-EXTERNAL: In clboss 0.17.4 (v0.17.4-rc1 has it). Remove the patch, and
+        # this override with the patch below, once nixos-unstable has clboss >= 0.17.4.
         ./clboss/stdin-thread.patch
+        # Core Lightning 26.12's `getroutes` answers 215 or 220, no longer 205,
+        # when the channels of the source or of the destination hold less than
+        # the amount. clboss 0.17.3 took these codes for a failed call: its
+        # capacity estimate reported zero instead of trying smaller amounts, so
+        # it opened no channels to such candidates. Commit 7561eb64 of
+        # https://github.com/ksedgwic/clboss/pull/388, without its CHANGELOG entry.
+        # TODO-EXTERNAL: In clboss 0.17.4 (v0.17.4-rc1 has it). Remove the patch once
+        # nixos-unstable has clboss >= 0.17.4.
+        ./clboss/dowser-no-flow-codes.patch
       ];
     });
 

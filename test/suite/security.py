@@ -726,11 +726,11 @@ RTL_LND_RPCS = [f"/lnrpc.Lightning/{rpc}" for rpc in (
 )]
 
 # The clightning methods that RTL calls, from `backend/controllers/cln` in RTL's source.
-# clnrest checks `listclnrest-notifications` for RTL's websocket.
+# clnrest checks `clnrest-notifications` for RTL's websocket.
 RTL_CLN_METHODS = (
-    "autoclean-once", "checkmessage", "close", "connect", "decode", "disableoffer",
-    "disconnect", "feerates", "fetchinvoice", "fundchannel", "funderupdate", "getinfo",
-    "getroute", "invoice", "keysend", "listchannels", "listclnrest-notifications",
+    "autoclean-once", "checkmessage", "clnrest-notifications", "close", "connect", "decode",
+    "disableoffer", "disconnect", "feerates", "fetchinvoice", "fundchannel", "funderupdate",
+    "getinfo", "getroute", "invoice", "keysend", "listchannels",
     "listconfigs", "listforwards", "listfunds", "listinvoices", "listnodes", "listoffers",
     "listpeerchannels", "listpeers", "listsendpays", "newaddr", "offer", "pay",
     "setchannel", "signmessage", "withdraw",
