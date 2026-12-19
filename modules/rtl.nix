@@ -141,11 +141,11 @@ let
     (rpc: builtins.toJSON { entity = "uri"; action = rpc; });
 
   # RTL's clightning rune allows only the methods in RTL's `backend/controllers/cln`.
-  # clnrest checks `listclnrest-notifications` for RTL's websocket connection.
+  # clnrest checks `clnrest-notifications` for RTL's websocket connection.
   clightningMethods = [
-    "autoclean-once" "checkmessage" "close" "connect" "decode" "disableoffer"
-    "disconnect" "feerates" "fetchinvoice" "fundchannel" "funderupdate" "getinfo"
-    "getroute" "invoice" "keysend" "listchannels" "listclnrest-notifications"
+    "autoclean-once" "checkmessage" "clnrest-notifications" "close" "connect" "decode"
+    "disableoffer" "disconnect" "feerates" "fetchinvoice" "fundchannel" "funderupdate"
+    "getinfo" "getroute" "invoice" "keysend" "listchannels"
     "listconfigs" "listforwards" "listfunds" "listinvoices" "listnodes" "listoffers"
     "listpeerchannels" "listpeers" "listsendpays" "newaddr" "offer" "pay"
     "setchannel" "signmessage" "withdraw"

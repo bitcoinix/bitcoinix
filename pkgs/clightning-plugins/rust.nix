@@ -3,7 +3,7 @@
 let
   commonAttrs = {
     inherit (clightning) src;
-    cargoHash = "sha256-9XUW3exDOJ2WrtMXQysOI1R+jl6unLPHAO4pox8wUoA=";
+    cargoHash = "sha256-6Y8pR1huDvGxJLMbPz6kBaLKbgjVlejnLwNkthqBFjs=";
 
     depsExtraArgs = {
       nativeBuildInputs = [ unzip ];

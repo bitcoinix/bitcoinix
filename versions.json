@@ -29,7 +29,7 @@
   },
   "clightning": {
     "channel": "unstable",
-    "version": "26.06.10"
+    "version": "26.12.1"
   },
   "clightning-plugins/clnrest": {
     "channel": "local",
@@ -61,7 +61,7 @@
   },
   "extra-container": {
     "channel": "unstable",
-    "version": "1.0.1"
+    "version": "1.1.0"
   },
   "fulcrum": {
     "channel": "unstable",
