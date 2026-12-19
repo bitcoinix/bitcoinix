@@ -4520,6 +4520,53 @@ let
         plainString = true;
       };
     };
+    # NixOps reads the secrets dir on the machine that deploys, so a path value
+    # mustn't be copied into the store there
+    testNixopsSecretsDir = let
+      nixops = secretsDir: evaluate {
+        _file = "nixops-secrets.nix";
+        imports = [ ../modules/deployment/nixops.nix ];
+        # NixOps declares this option
+        options.deployment.keys = lib.mkOption { type = lib.types.attrsOf lib.types.attrs; };
+        config.nix-bitcoin = {
+          secretsSetupMethod = lib.mkForce "nixops";
+          deployment = { inherit secretsDir; };
+          secrets.test-secret = {};
+        };
+      };
+      keyFile = secretsDir: (nixops secretsDir).deployment.keys.test-secret.keyFile;
+      inStore = secretsDir: failsWith "must be a plain string of a dir outside the Nix store"
+        (nixops secretsDir);
+      # A path value that doesn't exist on this machine
+      fromPathValue = keyFile /nonexistent/nixops-secrets;
+      storePath = "${builtins.storeDir}/00000000000000000000000000000000-secrets";
+    in {
+      expr = {
+        plainString = fromPathValue == "/nonexistent/nixops-secrets/test-secret"
+          && !builtins.hasContext fromPathValue;
+        string = keyFile "/srv/secrets" == "/srv/secrets/test-secret";
+        relative = (builtins.tryEval (nixops "secrets").nix-bitcoin.deployment.secretsDir).success;
+        # Dirs outside the store, one once `..` is resolved, and one with store
+        # context, which NixOps still opens by its text
+        accepted = map inStore [ "/srv/secrets" /nonexistent/nixops-secrets
+          "/nix/store/../srv/secrets"
+          ("/srv/secrets" + builtins.substring 0 0 (toString pkgs.emptyDirectory)) ];
+        # Strings with context, a derivation, a path value and a plain string in
+        # the flake source, and plain strings in the store, some not normalized
+        refused = map inStore [ "${./configuration.nix}" (builtins.toFile "x" "")
+          pkgs.emptyDirectory ./. (toString ./.) storePath "/srv/..${storePath}"
+          builtins.storeDir "${builtins.storeDir}/abc-secrets" "/nix//store/abc-secrets" ];
+        namesFile = failsWith "It's set in nixops-secrets.nix." (nixops storePath);
+      };
+      expected = {
+        plainString = true;
+        string = true;
+        relative = false;
+        accepted = [ false false false false ];
+        refused = lib.replicate 10 true;
+        namesFile = true;
+      };
+    };
     testEmptySecretsMigration = {
       expr = map (case: !(hasNoticeAt case.version "setup-secrets now fails" {
         nix-bitcoin.setupSecrets = case.setupSecrets;
