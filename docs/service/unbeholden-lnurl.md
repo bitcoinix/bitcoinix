@@ -38,11 +38,11 @@ millisatoshis. `settings` takes the keys of the
 except `listen`, `state_dir` and the node connection, which the module sets.
 
 The config is world-readable in the Nix store. Store ntfy and payments API tokens and
-webhook signing keys in runtime files readable only by the `unbeholden-lnurl` user, and set
-their `token_file` or `secret_file` to the path, as a string. The service opens a relative
-path from its data dir, `services.unbeholden-lnurl.dataDir`. The module rejects `token`
-for ntfy and payments clients, `secret` for webhooks, and Nix paths such as `./token`,
-which copy the file into the store. The module doesn't generate these,
+webhook signing keys in persistent files readable only by the `unbeholden-lnurl` user, and
+set their `token_file` or `secret_file` to the path, as a string. The service opens a
+relative path from its data dir, `services.unbeholden-lnurl.dataDir`. The module rejects
+`token` for ntfy and payments clients, `secret` for webhooks, and Nix paths such as
+`./token`, which copy the file into the store. The module doesn't generate these,
 since the receiving service or client needs the same value. On a public ntfy server,
 anyone who knows the topic can read the notifications, so choose a topic that is hard
 to guess or protect it with a token. The module generates persistent verification,
@@ -58,7 +58,20 @@ the `unbeholden-lnurl` user, for example with
 user read its backups. Keep it out of
 `nix-bitcoin.secretsDir`, where the secrets setup makes every file that Bitcoinix
 doesn't manage readable only by root, and out of dirs that the service's sandbox hides,
-like `/home`, `/run/user` and `/tmp`.
+like `/home`, `/run/user` and `/tmp`. A file that you install by hand in `/run` is gone
+after a reboot, so put one there only if a secrets tool like agenix makes it at each boot.
+
+For all these files, the module also rejects a path through an `environment.etc` entry,
+whatever its source, and a path below a NixOS link into the store, like
+`/run/current-system`, `/run/booted-system`, `/etc/static` or a profile or GC root in
+`/nix/var/nix`. An entry with a `text`, a Nix path or a store source keeps the file in the
+store, so point the setting straight at the file instead. The service reads its secret
+files when it starts, so after you replace the secret in the file that the setting names,
+restart it with `systemctl restart unbeholden-lnurl`. If a secrets tool makes the file,
+put the new secret in the tool's source. The module can't see a store file
+that tmpfiles rules, activation scripts or hand-made symlinks put somewhere else. A
+tmpfiles rule or an activation script that holds the secret in its text puts the secret
+in the store too. So don't make secret files that way.
 
 To print the unclaimed vouchers with their URLs, run `sudo unbeholden-lnurl-vouchers`.
 

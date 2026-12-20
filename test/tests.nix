@@ -1016,17 +1016,17 @@ let
           min_sendable = 1000;
           max_sendable = 1000000;
         };
-        settings.payments.clients.test.token_file = "/etc/unbeholden-lnurl/payments-token";
+        settings.payments.clients.test.token_file = "/run/unbeholden-lnurl-test/payments-token";
       };
-      environment.etc = lib.mapAttrs (_: text: {
-        inherit text;
-        user = "unbeholden-lnurl";
-        mode = "0400";
-      }) {
-        "unbeholden-lnurl/payments-token" = "0123456789abcdef0123456789abcdef";
-        # Split, so that secret scanners don't take this test key for a Stripe secret
-        "unbeholden-lnurl/webhook-secret" = "whsec_" + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
-      };
+      # Public test keys. The module rejects a file that `environment.etc` makes
+      # from the store, but it can't see that these tmpfiles rules are in the store.
+      systemd.tmpfiles.rules = [ "d /run/unbeholden-lnurl-test 0755 root root - -" ]
+        ++ lib.mapAttrsToList (name: key:
+          "f /run/unbeholden-lnurl-test/${name} 0400 unbeholden-lnurl unbeholden-lnurl - ${key}") {
+          payments-token = "0123456789abcdef0123456789abcdef";
+          # Split, so that secret scanners don't take this test key for a Stripe secret
+          webhook-secret = "whsec_" + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+        };
     };
 
     unbeholden-lnurl-cln = {
@@ -1043,7 +1043,7 @@ let
         notifications.webhooks.test = {
           url = "https://127.0.0.1/hook";
           events = [ "payment.received" ];
-          secret_file = "/etc/unbeholden-lnurl/webhook-secret";
+          secret_file = "/run/unbeholden-lnurl-test/webhook-secret";
         };
       };
     };

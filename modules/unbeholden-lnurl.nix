@@ -181,16 +181,17 @@ let
   webhooks = attrValues cfg.settings.notifications.webhooks;
   subscribing = ntfy || nostr
     || any (hook: elem "payment.received" (hook.events or [])) webhooks;
-  # A path value, or a string with store context, copies the secret to the store,
-  # and a string in the store points at such a copy
+  # A path value, or a string with store context, copies the secret to the store.
+  # A string can lead into the store, or through `environment.etc`, which can keep
+  # the secret there, see `storeOrEtcPath` in ../pkgs/lib.nix.
   isRuntimePath = value: isString value && !hasContext value
-    && !hasPrefix "${builtins.storeDir}/" (normalize value);
-  # The path that the service opens. The service starts a relative path at its
-  # working dir, and the kernel resolves it as `resolvePath` in ../pkgs/lib.nix
-  # describes.
-  normalize = file: let
-    absolute = if hasPrefix "/" file then file else "${toString cfg.dataDir}/${file}";
-  in if isString file && !hasContext file then nbLib.resolvePath absolute else file;
+    && !nbLib.storeOrEtcPath (absolute value);
+  # The path that the service opens, before and after the kernel resolves it as
+  # `resolvePath` in ../pkgs/lib.nix describes. The service starts a relative
+  # path at its working dir.
+  absolute = file: if hasPrefix "/" file then file else "${toString cfg.dataDir}/${file}";
+  normalize = file:
+    if isString file && !hasContext file then nbLib.resolvePath (absolute file) else file;
   # The key files by setting, with the secret that the module generates for each
   keyFiles = {
     verify_key_file = { secret = "unbeholden-lnurl-verify"; file = cfg.settings.verify_key_file; };
@@ -395,11 +396,17 @@ in {
       assertion = storedSecrets == [];
       message = ''
         services.unbeholden-lnurl: set ${concatStringsSep ", " storedSecrets} to the path
-        of a runtime file, as a string, instead of `token`, `secret` or a Nix path.
-        These put the secret in the world-readable Nix store, where every local user
-        can read it. Unless you trust them all, make a new secret.
-        Otherwise put the same secret in that file. Revoke an old token or
-        secret where its server allows it.
+        of a new persistent file outside /etc, /run, the store and
+        `nix-bitcoin.secretsDir`, as a string, instead of `token`, `secret`, a Nix path, a
+        path through an `environment.etc` entry or a path in the store, also below a
+        NixOS link like `/run/current-system`, and remove such an entry, unless it makes
+        the secrets dir or a dir above it, which other services read too. A file that a
+        secrets tool like agenix makes at each boot is fine. `token`, `secret`, a Nix path, a
+        store path and an entry with a `text`, a Nix path or a store source put the
+        secret in the world-readable Nix store, where every local user can read it. If
+        the secret was there, make a new secret unless you trust every local user, and
+        revoke the old token or secret where its server allows it. Otherwise put the
+        same secret in that file.
       '';
     } {
       assertion = !isSet (cfg.settings.withdraw_secret or null);
