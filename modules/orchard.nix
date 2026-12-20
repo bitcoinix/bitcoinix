@@ -26,8 +26,10 @@ let
       description = ''
         Absolute path to the secret authorizing creation of the first admin
         account. The default is generated when secret generation is enabled.
-        A custom file must be readable by the service user. Use a string path
-        so Nix does not copy the secret to the store.
+        A custom file must be readable by the service user. Set it to the path
+        of a runtime file, as a string. The module rejects a path in the Nix
+        store, also below a NixOS link like `/run/current-system`, and a path
+        through an `environment.etc` entry.
       '';
     };
     mintRpcPort = mkOption {
@@ -73,6 +75,10 @@ let
   rpcTlsDir = "/run/orchard-rpc-tls";
   mintHost = nbLib.connectAddress mint.address;
   defaultSetupKey = cfg.setupKeyFile == "${secretsDir}/orchard-setup-key";
+  # A string with store context copies the key to the store. A string can lead
+  # into the store, or through `environment.etc`, which can keep the key there,
+  # see `storeOrEtcPath` in ../pkgs/lib.nix.
+  storedSetupKey = hasContext cfg.setupKeyFile || nbLib.storeOrEtcPath cfg.setupKeyFile;
   extraMintLoopback = optional (mintHost != "127.0.0.1"
     && builtins.match "127\\.[0-9]+\\.[0-9]+\\.[0-9]+" mintHost != null) "${mintHost}/32";
   database = "${mint.dataDir}/cdk-mintd.sqlite";
@@ -113,6 +119,24 @@ in {
     assertions = [
       { assertion = hasPrefix "/" cfg.setupKeyFile;
         message = "orchard.setupKeyFile must be an absolute path.";
+      }
+      { assertion = !storedSetupKey;
+        message = ''
+          services.orchard: set setupKeyFile to the path of a new persistent file
+          outside /etc, /run, the store and `nix-bitcoin.secretsDir` that only the
+          ${cfg.user} user can read, as a string, instead of a string with store
+          context like "''${./key}", a path in the store, also below a NixOS link like
+          `/run/current-system`, or a path through an `environment.etc` entry, and
+          remove such an entry, unless it makes the secrets dir or a dir above it,
+          which other services read too. A file that a secrets tool like agenix makes
+          at each boot is fine. A string with store context, a store path and an entry with a
+          `text`, a Nix path or a store source put the setup key in the
+          world-readable Nix store. While Orchard has no account, the key then lets
+          anyone who reaches its web interface, also every local user, create the
+          first admin account, and then change the mint's metadata and fees and
+          rotate its keysets. If the key was in the store, use a new one unless you
+          trust every local user. The 0.2.3 upgrade notes give other ways.
+        '';
       }
       { assertion = cfg.user != mint.user && cfg.group != mint.group;
         message = "orchard must use a different user and group from cdk-mintd.";

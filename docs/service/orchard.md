@@ -45,6 +45,23 @@ and password. The setup key is not the login password. It is generated when
 can instead point to an existing secret. Subsequent logins use the account you
 created. Restarting Orchard invalidates login sessions.
 
+While Orchard has no account, the setup key lets anyone who reaches the web interface,
+also every local user, create the first administrator account. So a custom
+`setupKeyFile` must be the path of a runtime file, as a string, that only the `orchard`
+user can read. Evaluation fails for a path in the world-readable Nix store, like
+`"${./setup-key}"` or a path below a NixOS link like `/run/current-system`, and for a path
+through an `environment.etc` entry, whatever its source. The module can't see a
+store file that tmpfiles rules, activation scripts or hand-made symlinks put somewhere
+else, so don't make the key file that way. A tmpfiles rule or an activation script that
+holds the key in its text puts the key itself in the store. Keep the file out of
+`nix-bitcoin.secretsDir`, where the secrets setup makes every file that bitcoinix doesn't
+manage readable only by root, and out of dirs that the service's sandbox hides, like
+`/home`, `/root`, `/run/user` and `/tmp`. Orchard reads the key at each start, and a file
+that you install by hand in `/run` is gone after a reboot. So put it there only if a
+secrets tool like agenix makes it at each boot. After you replace the key in the file
+that `setupKeyFile` names, restart Orchard with `systemctl restart orchard`. If a secrets
+tool makes the file, put the new key in the tool's source.
+
 ## Permissions and configuration
 
 Orchard runs as a separate user. It can read the mint SQLite database and its

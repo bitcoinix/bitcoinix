@@ -26,7 +26,7 @@ another `withdraw_secret_file`, or without these, as with NixOps or
 `nix-bitcoin.secretsSetupMethod = "manual"`, write a new key to the file yourself before
 you deploy, for example with `openssl rand -hex 32`. With manual setup, also set the
 owner and mode of the default file, as for your other secrets. setup-secrets doesn't
-set up another `withdraw_secret_file`, so install that as a runtime file, see below.
+set up another `withdraw_secret_file`, so install that in a persistent file, see below.
 
 bitcoinix keeps a default file that already exists. It may hold the exposed secret, for
 example if you read `withdraw_secret` from it with `builtins.readFile` or copied it from
@@ -48,16 +48,18 @@ With vouchers, the service needs at least 32 bytes in the file. If fewer remain 
 trimming, it doesn't start, so use a new secret.
 
 For the ntfy token, unless you trust every local user, make a new token at your ntfy
-server and delete the old one there. Install the token as a runtime file, set
+server and delete the old one there. Install the token in a persistent file, as below, set
 `notifications.ntfy.token_file` to its path, as a string, and remove `token`.
 
-Put a runtime file, for the ntfy token or at another `withdraw_secret_file`, outside the
-store and `nix-bitcoin.secretsDir`, and make it readable only by the service user:
+Put the ntfy token, or the secret at another `withdraw_secret_file`, in a persistent file
+outside `/run`, the store and `nix-bitcoin.secretsDir`, and make it readable only by the
+service user:
 
 ```bash
 install -o unbeholden-lnurl -g unbeholden-lnurl -m 400 <secret> <file>
 ```
 
-If you changed `services.unbeholden-lnurl.user` or `group`, use these instead. Keep the
-file out of the dirs that the service's sandbox hides, see
+If you changed `services.unbeholden-lnurl.user` or `group`, use these instead. A file that
+a secrets tool like agenix makes at each boot is fine too. Keep the file out of the dirs
+that the service's sandbox hides, see
 [Unbeholden LNURL](../../service/unbeholden-lnurl.md).

@@ -189,6 +189,51 @@ in {
     }; in config.systemd.services.orchard.environment.TOR_PROXY_SERVER or null;
     expected = null;
   };
+  # A setup key in the world-readable store lets every local user create the
+  # first admin account
+  testOrchardRejectsStoredSetupKey = let
+    rejectedBy = module: lib.any (lib.hasPrefix "services.orchard: set setupKeyFile")
+      (failedAssertions (orchard module));
+    rejected = file: etc:
+      rejectedBy { services.orchard.setupKeyFile = file; environment.etc = etc; };
+    storeKey = "${builtins.storeDir}/00000000000000000000000000000000-setup-key";
+  in {
+    expr = {
+      default = rejectedBy {};
+      runtime = rejected "/run/keys/orchard" {};
+      context = rejected "${./orchard-configuration.nix}" {};
+      store = rejected storeKey {};
+      resolved = rejected "/run/..${storeKey}" {};
+      etcText = rejected "/etc/orchard-key"
+        { orchard-key = { text = "key"; mode = "0400"; user = "orchard"; }; };
+      # Whatever the source and mode
+      etcRuntime = rejected "/etc/orchard-key" { orchard-key.source = "/run/keys/orchard"; };
+      etcRuntimeMode = rejected "/etc/orchard-key"
+        { orchard-key = { source = "/run/keys/orchard"; mode = "0400"; }; };
+      chain = rejected "/etc/outer" { outer.source = "/etc/inner"; inner.text = "key"; };
+      overlap = rejectedBy { environment.etc = {
+        key = { target = "nix-bitcoin-secrets/orchard-setup-key"; text = "key"; };
+        nix-bitcoin-secrets.source = "/run/keys";
+      }; };
+      # A glob with the target `.` puts its links straight into /etc
+      globInEtc = rejected "/etc/orchard-key" { keys = { target = "."; source = "/run/keys/*"; }; };
+      # NixOS links into the store
+      static = rejected "/etc/static/orchard-key" {};
+      currentSystem = rejected "/run/current-system/etc/x" {};
+      generation = rejected "/nix/var/nix/profiles/system-3-link/etc/x" {};
+      gcRoot = rejected "/nix/var/nix/gcroots/booted-system/etc/x" {};
+      # Only its store context tells that this is in the store
+      runtimeContext = rejected "/run/keys/${baseNameOf "${./orchard-configuration.nix}"}" {};
+      # Only the assertion for an absolute path applies
+      relative = rejected "relative" {};
+    };
+    expected = {
+      default = false; runtime = false; context = true; store = true; resolved = true;
+      etcText = true; etcRuntime = true; etcRuntimeMode = true; chain = true; overlap = true;
+      globInEtc = true; static = true; currentSystem = true; generation = true; gcRoot = true;
+      runtimeContext = true; relative = false;
+    };
+  };
   testOrchardInvalidOptions = {
     expr = map (module: failedAssertions (orchard module) != []) [
       { services.orchard.setupKeyFile = "relative"; }
