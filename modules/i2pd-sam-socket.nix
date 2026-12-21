@@ -10,9 +10,13 @@
 #
 # The build fails when `PrivateNetwork`, `NetworkNamespacePath`,
 # `BindNetworkInterface` or `BindToDevice` may give i2pd.service or the socket
-# unit a network of its own. The socket would open the port in the host
+# unit a network of its own, or when `BindNetworkInterface` is set on the
+# socket's slice or a parent slice. The socket would open the port in the host
 # namespace, and systemd doesn't order a socket unit after the namespace that
-# it joins. Run i2pd with SAM in the host namespace, or disable SAM.
+# it joins. Run i2pd with SAM in the host namespace, or disable SAM. The build
+# also fails when `SocketBindDeny` or a `BPFProgram` hook that runs when a
+# socket is created, configured or bound is set on one of these slices,
+# because it can block the socket's own bind and leave the port free.
 { config, lib, pkgs, ... }:
 
 with lib;
@@ -38,6 +42,7 @@ let
   # So the name changes with the address and with the settings that systemd
   # applies to the socket when it opens it.
   socket = "i2pd-sam-${nbLib.listenerHash listenAddress listenerSettings}";
+  sliceCheck = nbLib.listenerSliceCheck (config.systemd.sockets.${socket}.socketConfig.Slice or null);
   patch = "sam-socket-activation.patch";
   nbLib = config.nix-bitcoin.lib;
   # i2pd's slice and network filters applied to its own listener
@@ -70,6 +75,46 @@ in {
         or ${socket}.socket a network of their own. bitcoinix reads only one
         plain value of each: write `lib.mkForce false` for `PrivateNetwork`,
         or "" for the others. To run i2pd in a network of its own, set
+        `services.i2pd.settings.sam.enabled = false;`.
+      '';
+    } {
+      assertion = !(sliceCheck ? invalidSlice);
+      message = ''
+        bitcoinix checks the slice of ${socket}.socket for
+        `BindNetworkInterface` and bind policies, but its `Slice` value
+        ${builtins.toJSON (sliceCheck.invalidSlice or null)}
+        is not a plain, well-formed slice name. Set one plain slice name
+        (like `nb-i2p.slice` or `-.slice`), or omit `Slice` to use
+        `system.slice`.
+      '';
+    } {
+      assertion = !(sliceCheck ? boundSlice);
+      message = ''
+        bitcoinix holds i2pd's SAM port with ${socket}.socket in the host
+        network namespace, and `BindNetworkInterface` on
+        ${toString (sliceCheck.boundSlice or "")} binds the held socket to one
+        interface, which breaks reaching the port on the other interfaces
+        (loopback included). bitcoinix reads only a missing setting or one plain
+        `""` as unset, and refuses other spellings such as `[ "eth0" "" ]`. Move
+        `systemd.services.i2pd` to another slice, set
+        `BindNetworkInterface = ""` on ${toString (sliceCheck.boundSlice or "")},
+        or set `services.i2pd.settings.sam.enabled = false;`.
+      '';
+    } {
+      assertion = !(sliceCheck ? bindPolicySlice);
+      message = ''
+        systemd creates the socket that holds i2pd's SAM port in the slice of
+        ${socket}.socket, which bitcoinix copies from `systemd.services.i2pd`.
+        A bind policy on that slice or a parent slice can block the socket
+        unit's own bind and leave the port unheld for another local user. So
+        bitcoinix refuses the bind policy on ${toString (sliceCheck.bindPolicySlice or "")}.
+        It refuses each `SocketBindDeny` entry after the last `""`, also one
+        for another address family, protocol or port, or one that a
+        `SocketBindAllow` entry covers. It also refuses `BPFProgram` hooks that
+        run when a socket is created, configured or bound, like `bind4`,
+        `post_bind4`, `sock_create` and `setsockopt`. Put the bind policy on
+        `systemd.services.i2pd`, which bitcoinix doesn't copy to the socket
+        unit, move `systemd.services.i2pd` to another slice, or set
         `services.i2pd.settings.sam.enabled = false;`.
       '';
     } {
