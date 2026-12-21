@@ -8,7 +8,7 @@ set -euo pipefail
 # This file is updated by ./frontend-assets-update.sh
 
 declare -A revs=(
-    ["mempool/mining-pool-logos"]=72a6819f95b9873997d608b98a7f843dee07a3db
+    ["mempool/mining-pool-logos"]=22b2eb0455fc026dc7e04c2db2da97adfe11e6b4
 )
 
 fetchFile() {

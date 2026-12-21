@@ -19,31 +19,31 @@ rec {
   nodejs = nodejs_24;
   nodejsRuntime = nodejs-slim_24;
 
-  version = "3.3.2";
+  version = "3.3.3";
 
   src = fetchFromGitHub {
     owner = "mempool";
     repo = "mempool";
     tag = "v${version}";
-    hash = "sha256-xMMBr3bSOwVNgpjOPVf7MEcGvhhNneTsE8PH9sLUr30=";
+    hash = "sha256-OUi0P/8MQx5f1tFlv4l6/Wotl/dJWj/Ckge8k/ZD3PA=";
   };
 
   nodeModules = {
     frontend = fetchNodeModules {
       inherit src nodejs;
       sourceRoot = "source/frontend";
-      hash = "sha256-LRK2W5Ypml5QSTWTHtUpilDXm5gIt13wL0pGBgkhhvk=";
+      hash = "sha256-GEjcuhmHneS5JI7r7GrcE795KvTHh8kgOkWdbXWisc0=";
     };
     backend = fetchNodeModules {
       inherit src nodejs;
       sourceRoot = "source/backend";
-      hash = "sha256-jszxFq1+H9D0p0NNB6q0iFoVy2gLAmdlnzPDK8ywJo0=";
+      hash = "sha256-I/mZ+1OB9MCCI0zmQtMISyNirD0+Zq2hbp7O/lRYCmE=";
     };
   };
 
   frontendAssets = fetchFiles {
     name = "mempool-frontend-assets";
-    hash = "sha256-TdO7ycxrYKJhoqzjMITNg31u1Ka2zG92rK0UwOQr8gE=";
+    hash = "sha256-sFinu67CSHEspaWIOGKkqkZfbdHd0toN3HzKHMMXrRE=";
     fetcher = ./frontend-assets-fetch.sh;
   };
 
