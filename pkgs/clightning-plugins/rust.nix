@@ -1,4 +1,4 @@
-{ lib, rustPlatform, clightning, unzip, protobuf }:
+{ lib, rustPlatform, clightning, unzip }:
 
 let
   commonAttrs = {
@@ -18,19 +18,9 @@ in
     pname = "clnrest";
     version = "0.2.0"; # plugins/rest-plugin/Cargo.toml
 
-    cargoBuildFlags = [ "--package clnrest" ];
-
-    nativeCheckInputs = [
-      # Required by lightning/cln-grpc/build.rs
-      protobuf
-    ];
-
-    # `core::lsps2::htlc::tests::polls_until_channel_ready` (in the `cln-lsps`
-    # workspace member) is timing-dependent: it spawns a polling task, sleeps a
-    # real 10 ms, then asserts the loop ran more than once. Under the parallel
-    # test load in CI the spawned task gets starved and the assertion fails.
-    # Skip this single upstream test; the remaining workspace tests still run.
-    checkFlags = [ "--skip=polls_until_channel_ready" ];
+    # Build and test only this plugin, not the other CLN workspace members.
+    cargoBuildFlags = [ "--package" "clnrest" ];
+    cargoTestFlags = [ "--package" "clnrest" ];
 
     passthru.path = lib.getExe finalAttrs.finalPackage;
 
