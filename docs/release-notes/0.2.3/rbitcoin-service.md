@@ -1,6 +1,6 @@
 #### rbitcoin service (experimental)
 
-New service: [rbitcoin](../../service/rbitcoin.md) 0.10.0, an experimental Bitcoin full node
+New service: [rbitcoin](../../service/rbitcoin.md) 0.10.2, an experimental Bitcoin full node
 in Rust with built-in Electrum and Esplora servers. It runs beside bitcoind, in its own
 data directory; enabling it changes no other service.
 
