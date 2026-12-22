@@ -93,15 +93,15 @@
   },
   "mempool-backend": {
     "channel": "local",
-    "version": "3.3.2"
+    "version": "3.3.3"
   },
   "mempool-frontend": {
     "channel": "local",
-    "version": "3.3.2"
+    "version": "3.3.3"
   },
   "mempool-rust-gbt": {
     "channel": "local",
-    "version": "3.3.2"
+    "version": "3.3.3"
   },
   "nbxplorer": {
     "channel": "unstable",
