@@ -1,0 +1,131 @@
+diff --git a/Boss/Mod/Dowser.cpp b/Boss/Mod/Dowser.cpp
+index 322b50071..644c8b5fa 100644
+--- a/Boss/Mod/Dowser.cpp
++++ b/Boss/Mod/Dowser.cpp
+@@ -78,12 +78,15 @@ auto const probe_final_cltv = std::uint32_t(14);
+  */
+ auto const reserve_factor = double(0.985);
+ 
+-/* Is this RpcError the askrene "no flow at this amount" answer
+- * (codes 205 "Unable to find a route" and 206 "Route too
+- * expensive")?  These are answers, not failures: both the fixed
+- * probe before this search and the search itself read them as zero
+- * flow.  lightningd reports the codes as positive numbers; the
+- * negated form is accepted as well.  */
++/* Is this RpcError the askrene "no flow at this amount" answer?
++ * The codes are 205 "Unable to find a route" and 206 "Route too
++ * expensive", and from v26.12 also 215 and 220: the channels of
++ * the source, or those of the destination, hold less in total than
++ * the amount.  A smaller amount may still flow.  These are answers,
++ * not failures: both the fixed probe before this search and the
++ * search itself read them as zero flow.  lightningd reports the
++ * codes as positive numbers; the negated form is accepted as
++ * well.  */
+ bool is_no_flow_error(Boss::Mod::RpcError const& e) {
+ 	auto const& err = e.error;
+ 	if (!err.is_object() || !err.has("code"))
+@@ -92,8 +95,10 @@ bool is_no_flow_error(Boss::Mod::RpcError const& e) {
+ 	if (!code_j.is_number())
+ 		return false;
+ 	auto code = std::int64_t(double(code_j));
+-	return code == -205 || code == -206
+-	    || code == 205 || code == 206
++	if (code < 0)
++		code = -code;
++	return code == 205 || code == 206
++	    || code == 215 || code == 220
+ 	    ;
+ }
+ 
+@@ -253,9 +258,9 @@ class Dowser::Run : public std::enable_shared_from_this<Run> {
+ 			return Ev::lift(delivered);
+ 		}).catching<RpcError>([](RpcError const& e) {
+ 			/* getroutes reports "no flow at this amount" as
+-			 * a failed RPC (205 "Unable to find a route",
+-			 * 206 "Route too expensive"): an answer, not a
+-			 * failure -- map exactly those to zero flow.
++			 * a failed RPC (the codes is_no_flow_error
++			 * lists): an answer, not a failure -- map
++			 * exactly those to zero flow.
+ 			 * Any other RpcError (daemon, request, or
+ 			 * askrene failure) propagates so the dowse
+ 			 * aborts, instead of being misread as "no flow
+diff --git a/tests/boss/test_dowser_search.cpp b/tests/boss/test_dowser_search.cpp
+index d7f25422a..a8926220f 100644
+--- a/tests/boss/test_dowser_search.cpp
++++ b/tests/boss/test_dowser_search.cpp
+@@ -106,9 +106,10 @@ class DummySigner : public Secp256k1::SignerIF {
+ /* A scripted JSON-RPC server for the socketpair's other end.
+  * Requests are newline-delimited (Boss::Mod::Rpc appends "\n\n").
+  * getroutes is answered from the configured scenario:
+- *  - capacity mode: amount > capacity -> error -205 (the askrene
+- *    "no flow at this amount" answer); otherwise a single route
+- *    delivering the full requested amount;
++ *  - capacity mode: amount > capacity -> error no_flow_code (an
++ *    askrene "no flow at this amount" answer, -205 unless the test
++ *    sets another); otherwise a single route delivering the full
++ *    requested amount;
+  *  - error mode: every getroutes fails with the given code.  */
+ class GetroutesServer {
+ private:
+@@ -190,7 +191,7 @@ class GetroutesServer {
+ 					  , "Unexpected error for the test"
+ 					  );
+ 		if (amount_msat > capacity_msat)
+-			return send_error( id, -205
++			return send_error( id, no_flow_code
+ 					  , "Unable to find a route"
+ 					  );
+ 		/* Partial-delivery mode: a successful probe delivers only
+@@ -213,6 +214,8 @@ class GetroutesServer {
+ 
+ public:
+ 	std::uint64_t capacity_msat;
++	/* The code an amount above the capacity is answered with.  */
++	std::int64_t no_flow_code;
+ 	/* Nonzero: every getroutes fails with this code instead of
+ 	 * the capacity rule.  */
+ 	std::int64_t error_code;
+@@ -227,6 +230,7 @@ class GetroutesServer {
+ 	GetroutesServer(Net::Fd socket_)
+ 		: socket(std::move(socket_))
+ 		, capacity_msat(0)
++		, no_flow_code(-205)
+ 		, error_code(0)
+ 		, delivery_num(10)
+ 		, delivery_den(10)
+@@ -494,6 +498,34 @@ int main() {
+ 		assert(server.getroutes_calls == 2);
+ 		assert(r.amount == La::sat(0));
+ 
++		/* 215: the source's channels hold less in total than
++		 * the amount (v26.12).  A smaller amount may flow, so
++		 * the search goes on as after a 205.  */
++		server.error_code = 0;
++		server.no_flow_code = 215;
++		server.capacity_msat = 600000000;
++		server.getroutes_calls = 0;
++		server.getroutes_amounts.clear();
++		return dowse(probe_target);
++	}).then([&](Boss::Msg::ResponseDowser r) {
++		assert(server.getroutes_calls > 2);
++		auto expected = expected_delivered(
++			probe_amount, La::msat(600000000), 10, 10
++		) * 0.985;
++		assert(r.amount == expected);
++
++		/* 220: the same for the destination's channels.  */
++		server.no_flow_code = 220;
++		server.getroutes_calls = 0;
++		server.getroutes_amounts.clear();
++		return dowse(probe_target);
++	}).then([&](Boss::Msg::ResponseDowser r) {
++		assert(server.getroutes_calls > 2);
++		auto expected = expected_delivered(
++			probe_amount, La::msat(600000000), 10, 10
++		) * 0.985;
++		assert(r.amount == expected);
++
+ 		/* Log discrimination: exactly one narrowed Error line
+ 		 * (the -1 abort in the earlier scenario) and at least
+ 		 * two legacy no-flow Debug lines (the -205 and -206

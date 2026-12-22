@@ -5522,6 +5522,29 @@ let
         lnd = true; clnrest = true; both = true; noOnion = false; acknowledged = false; disabledModule = false;
       };
     };
+    # Core Lightning 26.12.1 upgrades its database and changes clnrest's websocket runes
+    testVersioningClightning26121 = let
+      database = "which upgrades its database on the first";
+      rune = "clnrest's websocket notification stream needs";
+      phrasesAt = version: module: map (phrase: hasNoticeAt version phrase module) [ database rune ];
+      phrasesIn = phrasesAt "0.2.2";
+    in {
+      expr = {
+        clightning = phrasesIn { services.clightning.enable = true; };
+        clnrest = phrasesIn { services.clightning = { enable = true; plugins.clnrest.enable = true; }; };
+        noClightning = phrasesIn { services.bitcoind.enable = true; };
+        acknowledged = phrasesAt "0.2.3" {
+          services.clightning = { enable = true; plugins.clnrest.enable = true; };
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = {
+        clightning = [ true false ];
+        clnrest = [ true true ];
+        noClightning = [ false false ];
+        acknowledged = [ false false ];
+      };
+    };
     testOnionAccessRejectsUnknownUser = {
       expr = map (lib.hasInfix "no-such-user") (failedAssertions onionAccessUnknownUser);
       expected = [ true ];
