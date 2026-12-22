@@ -2,7 +2,9 @@
 
 with lib;
 let
-  users = filter (name: config.services.${name}.enable) [ "clightning" "mempool" ];
+  # mempool on rbitcoin calls rbitcoin's RPC socket and has no bitcoind user
+  users = filter (name: config.services.${name}.enable
+    && (name != "mempool" || config.services.mempool.electrumServer != "rbitcoin")) [ "clightning" "mempool" ];
   list = f: concatMapStringsSep ", " f users;
 in
 {

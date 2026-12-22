@@ -717,7 +717,7 @@ let
   '';
 
   # Predicates and option types for network addresses, ranges, hosts and ports.
-  inherit (addressTypes) mkAddressType ipAddressBits isIPv4 isIPv6 isIPAddress;
+  inherit (addressTypes) mkAddressType ipAddressBits canonicalIPAddress isIPv4 isIPv6 isIPAddress;
   # Extends `lib.types`, so that `types.port` still works in code under
   # `with config.nix-bitcoin.lib;`, where the innermost `with` wins
   types = lib.types // addressTypes.types;
