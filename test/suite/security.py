@@ -333,6 +333,30 @@ def clnrest_status(cln, rune, method):
     )
 
 
+def clnrest_socketio_accepts(cln, rune):
+    """Whether clnrest accepts `rune` for its Socket.IO notification stream, which RTL uses"""
+    url = f"https://{ip('clightning')}:{cln['port']}/socket.io/?EIO=4&transport=polling"
+    curl = ("curl -fsS --max-time 30 --insecure "
+            f"-H @<(printf 'rune: %s\\n' {shlex.quote(rune)}) ")
+    # The Engine.IO handshake answers `0` and the session
+    handshake = succeed(curl + shlex.quote(url))
+    assert handshake.startswith("0"), handshake
+    url = shlex.quote(f"{url}&sid={json.loads(handshake[1:])['sid']}")
+    # Connecting to the main namespace makes clnrest check the rune
+    succeed(f"{curl} --data-binary 40 {url}")
+    # `40` accepts the connection, `44` refuses it with an error.
+    # A reply holds the packets queued so far, separated by \x1e. clnrest
+    # queues a ping (`2`) when the session opens, so the connect reply can
+    # come in a later poll.
+    for _ in range(10):
+        reply = succeed(curl + url)
+        connect = [p for p in reply.split("\x1e") if p.startswith(("40", "44"))]
+        if connect:
+            assert len(connect) == 1, reply
+            return connect[0].startswith("40")
+    raise AssertionError(f"clnrest didn't answer the connect request: {reply}")
+
+
 @test("rtl-credentials")
 def test_rtl_credentials():
     # The lnd macaroon and the clightning rune are copied to RTL by root scripts.
@@ -786,6 +810,13 @@ def test_rtl_permissions():
         assert clnrest_status(cln, rune, "getinfo") == "201"
         # A method that RTL doesn't call
         assert clnrest_status(cln, rune, "createrune") == "401"
+        # RTL's live notifications. The method that clnrest checks for them is
+        # clnrest's choice, so test the connection, not only the rune.
+        assert clnrest_socketio_accepts(cln, rune), "clnrest refuses RTL's rune for notifications"
+        # The method before Core Lightning 26.12
+        old_rune = succeed_json("lightning-cli createrune "
+                                "restrictions='[[\"method=listclnrest-notifications\"]]'")["rune"]
+        assert not clnrest_socketio_accepts(cln, old_rune)
 
         def checkrune(method):
             return f"lightning-cli -k checkrune rune={shlex.quote(rune)} method={method}"
