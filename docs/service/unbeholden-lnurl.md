@@ -42,10 +42,14 @@ webhook signing keys in runtime files readable only by the `unbeholden-lnurl` us
 their `token_file` or `secret_file` to the path, as a string. The service opens a relative
 path from its data dir, `services.unbeholden-lnurl.dataDir`. The module rejects `token`
 for ntfy and payments clients, `secret` for webhooks, and Nix paths such as `./token`,
-which copy the file into the store. The module doesn't generate these,
-since the receiving service or client needs the same value. On a public ntfy server,
-anyone who knows the topic can read the notifications, so choose a topic that is hard
-to guess or protect it with a token. The module generates persistent verification,
+which copy the file into the store. It also rejects credentials in the ntfy URL. The
+module doesn't generate the tokens and keys, since the receiving service or client needs
+the same value. On a public ntfy server, anyone who knows the topic can read the
+notifications, and every local user can read the topic in the store. So use a topic with
+access control, and set `token_file` to the file with an ntfy access token that may post
+to it. Don't put tokens in webhook URLs, for example in the query. The URL is
+world-readable, and the service signs every webhook with its `secret_file`, so the
+receiver can check that instead. The module generates persistent verification,
 voucher and Nostr keys through Bitcoinix secrets. It rejects `settings.withdraw_secret`,
 which would put the voucher secret in the world-readable store.
 A `verify_key_file`, `withdraw_secret_file` or `nostr.private_key_file` with another
