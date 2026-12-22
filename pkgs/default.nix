@@ -16,6 +16,7 @@ let self = {
     mempool-frontend
     mempool-rust-gbt
     mempool-nginx-conf;
+  rbitcoin-space = pkgs.callPackage ./rbitcoin-space { };
   unbeholden-wallet = pkgs.callPackage ./unbeholden-wallet {};
   unbeholden-lnurl = pkgs.callPackage ./unbeholden-lnurl { };
   cashu-orchard = pkgs.callPackage ./cashu-orchard { };
@@ -45,6 +46,7 @@ let self = {
       lndconnect
       lndinit
       nbxplorer
+      rbitcoin
       rtl;
 
     inherit pkgs;

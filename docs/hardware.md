@@ -28,6 +28,10 @@ target that Bitcoin Core accepts is 550.
 Not every service works on a pruned node:
 
 - electrs and Fulcrum don't support pruning, and evaluation fails.
-- mempool enables `services.bitcoind.txindex`, and Bitcoin Core doesn't start with both
-  pruning and the transaction index.
+- mempool with `services.mempool.electrumServer` set to `"electrs"` (the default) or
+  `"fulcrum"` enables `services.bitcoind.txindex`, and Bitcoin Core doesn't start with
+  both pruning and the transaction index. With `"rbitcoin"`, mempool uses
+  [rbitcoin](service/rbitcoin.md) as its node and Electrum server instead, and enables
+  neither `txindex` nor electrs, so bitcoind can be pruned. rbitcoin keeps its own copy
+  of the chain in its own data directory, which needs disk space of its own.
 - Core Lightning works. Its `bcli` plugin fetches pruned blocks from peers.
