@@ -150,60 +150,7 @@ let
     "listpeerchannels" "listpeers" "listsendpays" "newaddr" "offer" "pay"
     "setchannel" "signmessage" "withdraw"
   ];
-  # A comment restriction, which clightning ignores when it checks the rune.
-  # It marks the runes that `rtl-create-clnrest-rune-file` creates.
-  runeMarker = "bitcoinix-rtl#";
-  runeRestrictions = builtins.toJSON [
-    (map (method: "method=${method}") clightningMethods)
-    [ runeMarker ]
-  ];
-  # In clightning's network dir, which RTL can't write. RTL had the admin rune
-  # before, so a file that RTL can change must not decide which rune is revoked.
-  clightningRune = "${clightning.networkDir}/rtl-rune";
-  # clightning gives a new rune the next unique ID, also when this ID is
-  # blacklisted. So RTL's start creates up to this many runes in a row.
-  maxRuneAttempts = 10;
-  # Reads the output of `showrunes`, which lists the runes that clightning stored.
-  # Prints "keep" while the stored rune in `rtl-rune` has RTL's restrictions and
-  # isn't blacklisted, else "create". Then it prints the unique IDs of all other
-  # runes with the marker that aren't blacklisted, one per line. These are RTL's
-  # earlier runes, for example ones with other restrictions or ones that a lost
-  # `rtl-rune` left behind. Blacklisting an ID revokes every rune with this ID.
-  # clightning gives each new rune its own ID, but it counts them in its database.
-  # So after a start on a new database, a new rune can get the ID of an older rune
-  # that clightning doesn't list, see `docs/service/rtl.md`.
-  runeAction = pkgs.writeText "rtl-rune-action.jq" ''
-    def restrictions: [.restrictions[] | [.alternatives[] | .fieldname + .condition + .value]];
-    [.runes[] | select(.blacklisted | not)] as $valid
-    | (first($valid[] | select(.rune == $rune and restrictions == $want)) // null) as $kept
-    | (if $kept then "keep" else "create" end),
-      ($valid[] | select((restrictions | any(. == [$marker])) and .unique_id != $kept.unique_id)
-       | .unique_id)
-  '';
-
   runuser = "${pkgs.util-linux}/bin/runuser";
-
-  # Shared by the root scripts that copy lnd/clightning credentials to RTL.
-  # The clightning source dir is writable by the clightning user and `cfg.dataDir`
-  # is writable by the rtl user, so either of them could place symlinks there.
-  # So never access paths in these dirs as root:
-  # - Read the source as the user that owns it (`runuser`), into "$tmpFile",
-  #   a file in a fresh dir that only root can write to.
-  # - Install the file to its destination as the rtl user.
-  #   This only grants the rtl user rights it already has.
-  #   `install --compare` doesn't rewrite unchanged files.
-  installAsRtl = ''
-    umask 077
-    tmpDir=$(mktemp -d)
-    trap 'rm -rf "$tmpDir"' EXIT
-    # Let the rtl user access "$tmpFile" (owned by rtl, mode 600), but not list the dir
-    chmod 711 "$tmpDir"
-    tmpFile=$tmpDir/file
-    installAsRtl() {
-      chown ${cfg.user}:${cfg.group} "$tmpFile"
-      ${runuser} -u ${cfg.user} -- install --compare -m 640 -D "$tmpFile" "$1"
-    }
-  '';
 
   backends = optional cfg.nodes.clightning.enable "clightning" ++
              optional cfg.nodes.lnd.enable "lnd";
@@ -443,96 +390,26 @@ in {
           # Don't follow a symlink, which could make this copy a file of the rtl
           # user, and RTL send it to lnd.
           (nbLib.rootScript "rtl-copy-macaroon" ''
-            ${installAsRtl}
+            ${nbLib.installAsUser cfg.user cfg.group}
             ${runuser} -u ${cfg.user} -- \
               dd if=/run/lnd/rtl.macaroon iflag=nofollow,fullblock bs=65536 count=1 status=none > "$tmpFile"
             if [[ ! -s $tmpFile ]]; then
               echo "Error: '/run/lnd/rtl.macaroon' is empty" >&2
               exit 1
             fi
-            installAsRtl '${macaroonCopy}'
+            installAsUser '${macaroonCopy}'
           '')
         ++ optional cfg.nodes.clightning.enable
-          (nbLib.rootScript "rtl-create-clnrest-rune-file" ''
-            ${installAsRtl}
-            asClightning() {
-              ${runuser} -u ${clightning.user} -- "$@"
-            }
-            cli() {
-              asClightning ${clightning.cli}/bin/lightning-cli "$@"
-            }
-            jq=${pkgs.jq}/bin/jq
-            restrictions=${escapeShellArg runeRestrictions}
-
-            # Create RTL's rune once and keep it, see `runeAction`.
-            # Pass the rune to jq in a file: arguments are visible to all local users.
-            checkRune() {
-              local actions
-              if ! actions=$(cli showrunes | $jq -r --rawfile rune <(printf '%s' "$rune") \
-                               --argjson want "$restrictions" --arg marker ${escapeShellArg runeMarker} \
-                               -f ${runeAction}); then
-                echo "Error: Can't check RTL's rune" >&2
-                exit 1
-              fi
-              { read -r action; mapfile -t earlierRunes; } <<< "$actions"
-            }
-            rune=$(asClightning head -c 65536 '${clightningRune}' 2>/dev/null || true)
-            checkRune
-            # Revoke RTL's earlier runes before it creates a new one, so that a failed
-            # start revokes them too
-            for id in "''${earlierRunes[@]}"; do
-              echo "Revoke RTL's earlier rune with unique ID $id"
-              cli blacklistrune "$id" "$id" > /dev/null
-            done
-            if [[ $action != keep ]]; then
-              if [[ $rune ]]; then
-                echo "'${clightningRune}' holds no stored rune with RTL's restrictions. Create a new one."
-              fi
-              # Check each new rune too, see `maxRuneAttempts`
-              for (( attempt = 1; ; attempt++ )); do
-                if ! response=$(cli createrune restrictions="$restrictions") ||
-                   ! rune=$($jq -er .rune <<< "$response") || [[ ! $rune ]]; then
-                  echo "Error: Can't create RTL's rune: $response" >&2
-                  exit 1
-                fi
-                checkRune
-                if [[ $action == keep ]]; then
-                  break
-                fi
-                id=$($jq -r .unique_id <<< "$response")
-                if (( attempt == ${toString maxRuneAttempts} )); then
-                  echo "Error: The unique IDs of RTL's last $attempt new runes, up to $id, are" \
-                       "blacklisted. RTL's next start tries the next IDs." >&2
-                  exit 1
-                fi
-                echo "RTL's new rune has the blacklisted unique ID $id. Create another one."
-              done
-              # Replace the file in one step, so that a crash can't leave a partial rune
-              tmp=$(asClightning mktemp '${clightningRune}.XXXXXX')
-              asClightning tee "$tmp" <<< "$rune" > /dev/null
-              asClightning mv -fT "$tmp" '${clightningRune}'
-            fi
-            printf 'LIGHTNING_RUNE="%s"\n' "$rune" > "$tmpFile"
-            installAsRtl '${runePath}'
-
-            # Copy clnrest's cert for `pin-backend-certs.cjs`. Ask clightning for
-            # clnrest's cert dir, which `clnrest-certs` can change.
-            # The query fails when clnrest isn't running, for example because
-            # another process took its port. `Restart=on-failure` tries again.
-            if ! response=$(cli listconfigs clnrest-certs) ||
-               ! cert=$(${clightning.plugins.clnrest.serverCertPathFromConfigs} <<< "$response"); then
-              echo "Error: Can't get clnrest's cert dir from clightning: $response" >&2
-              exit 1
-            fi
-            # clnrest creates the cert before it listens, which clightning's start
-            # waits for. When it's still missing, `Restart=on-failure` tries again.
-            asClightning head -c 65536 "$cert" > "$tmpFile"
-            if [[ ! -s $tmpFile ]]; then
-              echo "Error: '$cert' is empty" >&2
-              exit 1
-            fi
-            installAsRtl '${clnrestCertCopy}'
-          '');
+          # RTL's rune, and clnrest's cert for `pin-backend-certs.cjs`
+          (clightning.plugins.clnrest.runeScript {
+            name = "rtl";
+            label = "RTL";
+            inherit (cfg) user group;
+            methods = clightningMethods;
+            runeDest = runePath;
+            runeFormat = ''LIGHTNING_RUNE="%s"\n'';
+            certDest = clnrestCertCopy;
+          });
         ExecStart = "${nbPkgs.rtl}/bin/rtl";
         # Show "rtl" instead of "node" in the journal
         SyslogIdentifier = "rtl";

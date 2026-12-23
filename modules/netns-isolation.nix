@@ -452,9 +452,9 @@ in {
       };
       btcpayserver = {
         id = 24;
-        connections = [ "nbxplorer" ]
-                      ++ optional (config.services.btcpayserver.lightningBackend == "lnd") "lnd";
-        # communicates with clightning over rpc socket
+        connections = let
+          backend = config.services.btcpayserver.lightningBackend;
+        in [ "nbxplorer" ] ++ optional (backend != null) backend;
       };
       charge-lnd = {
         id = 28;

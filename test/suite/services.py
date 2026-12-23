@@ -320,7 +320,7 @@ def test_clightning():
     network = test_data["bitcoinNetwork"]
     assert info["network"] == ("bitcoin" if network == "mainnet" else network), info
 
-    # Group members, like the operator and BTCPay Server, use the RPC socket.
+    # Group members, like the operator, use the RPC socket.
     # They must not write the data dir, which holds the config that lightningd
     # loads and the network dir with hsm_secret.
     data = test_data["clightning"]
@@ -494,6 +494,14 @@ def test_charge_lnd():
         assert error["message"] == "permission denied", (path, response)
 
 
+# The methods that BTCPayServer.Lightning.CLightning calls
+BTCPAY_CLN_METHODS = (
+    "connect", "delinvoice", "fundchannel", "getinfo", "invoice", "listchannels",
+    "listfunds", "listinvoices", "listpays", "listpeerchannels", "newaddr",
+    "waitanyinvoice", "xkeysend", "xpay",
+)
+
+
 @test("btcpayserver")
 def test_btcpayserver():
     assert_running("nbxplorer")
@@ -524,7 +532,8 @@ def test_btcpayserver():
     assert_running("btcpayserver")
     machine.wait_until_succeeds(log_has_string("btcpayserver", "Now listening on"))
     wait_for_open_port(ip("btcpayserver"), 23000)
-    if test_data["btcpayserver"]["lightningBackend"] == "lnd":
+    data = test_data["btcpayserver"]
+    if data["lightningBackend"] == "lnd":
         # test lnd custom macaroon
         info = succeed_json(
             "runuser -u btcpayserver -- curl -fsS --cacert /secrets/lnd-cert "
@@ -532,6 +541,51 @@ def test_btcpayserver():
             f"-X GET https://{ip('lnd')}:8080/v1/getinfo"
         )
         assert info["version"], info
+    if cln := data["clightning"]:
+        # BTCPay Server connects through clnrest with its own rune and pins
+        # clnrest's cert. It can't use lightningd's RPC socket.
+        assert "clightning" not in succeed("id -nG btcpayserver").split()
+        machine.fail("runuser -u btcpayserver -- lightning-cli getinfo")
+        rune_file = f"{data['dataDir']}/clightning-rune"
+        assert_file_metadata(rune_file, owner="btcpayserver", group="btcpayserver",
+                             mode="640", file_type="regular file")
+        machine.fail(f"runuser -u operator -- cat {rune_file}")
+        rune = succeed(f"cat {rune_file}").rstrip("\n")
+        assert rune == succeed(f"cat {cln['networkDir']}/btcpayserver-rune").rstrip("\n")
+        cert = clnrest_cert_file(cln, "server.pem")
+        fingerprint = succeed(f"openssl x509 -noout -fingerprint -sha256 -in {cert}").strip().split("=", 1)[1]
+        env = succeed("tr '\\0' '\\n' </proc/$(systemctl show -P MainPID btcpayserver)/environ"
+                      " | grep ^BTCPAY_BTCLIGHTNING=")
+        assert env == (f"BTCPAY_BTCLIGHTNING=type=clightning;server=https://{ip('clightning')}:{cln['port']}/;"
+                       f"runefilepath={rune_file};certthumbprint={fingerprint}\n"), env
+
+        # The rune allows exactly the methods that BTCPay's client calls
+        assert clnrest_status(cln, rune, "getinfo") == "201"
+        for method in ("withdraw", "listconfigs", "close", "plugin", "createrune"):
+            assert clnrest_status(cln, rune, method) == "401", method
+        info = succeed_json(f"lightning-cli -k showrunes rune={shlex.quote(rune)}")["runes"][0]
+        restrictions = [[a["fieldname"] + a["condition"] + a["value"] for a in r["alternatives"]]
+                        for r in info["restrictions"]]
+        assert restrictions == [[f"method={m}" for m in BTCPAY_CLN_METHODS], ["bitcoinix-btcpayserver#"]], info
+
+        # systemd gives a `+` command the home of `User=`, here BTCPay's data dir,
+        # which BTCPay can write
+        home_file = "/run/btcpayserver-home-test"
+        succeed("systemd-run --wait --collect --quiet -p User=btcpayserver"
+                f" -p \"ExecStartPre=+$(command -v sh) -c '$(command -v printenv) HOME > {home_file}'\""
+                " $(command -v true)")
+        assert_full_match(f"cat {home_file}", f"{re.escape(data['dataDir'])}\n")
+        succeed(f"rm {home_file}")
+        # jq loads `.jq` from the home. This one would make BTCPay's rune script,
+        # which runs as root, revoke other runes.
+        runes = "lightning-cli showrunes | jq -c '[.runes[] | {unique_id, blacklisted}]'"
+        before = succeed(runes)
+        succeed(f"echo 'def select(f): .;' | runuser -u btcpayserver -- tee {data['dataDir']}/.jq >/dev/null",
+                "systemctl restart btcpayserver")
+        machine.wait_until_succeeds(current_run_log_has_string("btcpayserver", "Now listening on"))
+        succeed(f"rm {data['dataDir']}/.jq")
+        assert succeed(runes) == before, (before, succeed(runes))
+        assert succeed(f"cat {rune_file}").rstrip("\n") == rune
     # Test web server response
     assert_matches(f"curl -fsS -L {ip('btcpayserver')}:23000", "Welcome to BTCPay Server")
 
