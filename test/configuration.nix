@@ -1066,7 +1066,7 @@ let
       ];
     };
     testLnurlRejectsStoredSecrets = let
-      rejected = settings: lib.any (lib.hasInfix "instead of `token`, `secret` or a Nix path")
+      rejected = settings: lib.any (lib.hasInfix "instead of `token`, `secret`, a Nix path, a")
         (failedAssertions (evaluate {
           services.unbeholden-lnurl = { enable = true; inherit settings; };
         }));
@@ -1107,7 +1107,7 @@ let
     };
     # A key file in the store would put the key in the world-readable store
     testLnurlRejectsStoredKeyFiles = let
-      rejectedWith = module: lib.any (lib.hasInfix "instead of `token`, `secret` or a Nix path")
+      rejectedWith = module: lib.any (lib.hasInfix "instead of `token`, `secret`, a Nix path, a")
         (failedAssertions (lnurlConfig "lnd" module));
       rejected = settings: rejectedWith { services.unbeholden-lnurl = { inherit settings; }; };
       runtimeAndStored = setting: map (file: rejected (lib.setAttrByPath setting file))
@@ -1142,6 +1142,146 @@ let
         withdraw = [ false true true true true ];
         nostr = [ false true true true true ];
       };
+    };
+    # An `environment.etc` entry can keep its file in the store, and NixOS keeps
+    # links into the store in place, so the module refuses a path through either
+    testLnurlRejectsEtcSecretFiles = let
+      rejectedWith = module: lib.any (lib.hasInfix "instead of `token`, `secret`, a Nix path, a")
+        (failedAssertions (lnurlConfig "lnd" module));
+      rejected = settings: etc: rejectedWith {
+        services.unbeholden-lnurl = { inherit settings; };
+        environment.etc = etc;
+      };
+      # The service opens a relative path from its data dir
+      inStaticDataDir = settings: rejectedWith {
+        services.unbeholden-lnurl = { dataDir = "/etc/static/lnurl"; inherit settings; };
+      };
+      secret = "0123456789abcdef0123456789abcdef";
+      token = file: { payments.clients.shop.token_file = file; };
+      etcToken = rejected (token "/etc/lnurl/token");
+      hook = file: { notifications.webhooks.hook = { url = "https://example.com/hook";
+        events = [ "payment.received" ]; secret_file = file; }; };
+      ntfy = file: { notifications.ntfy = { url = "https://ntfy.sh"; topic = "test"; token_file = file; }; };
+      runtimeSource.source = "/run/keys/lnurl-token";
+    in {
+      expr = {
+        text = etcToken { "lnurl/token".text = secret; };
+        mode = rejected { withdraw_secret_file = "/etc/lnurl-withdraw"; }
+          { lnurl-withdraw = { text = secret; mode = "0400"; user = "unbeholden-lnurl"; }; };
+        target = etcToken { key = { target = "lnurl/token"; text = secret; }; };
+        parentDir = rejected (hook "/etc/lnurl/hook")
+          { lnurl.source = pkgs.writeTextDir "hook" secret; };
+        nixPath = rejected { nostr.private_key_file = "/etc/lnurl-nostr"; }
+          { lnurl-nostr.source = ./configuration.nix; };
+        # Relative to the data dir, /var/lib/unbeholden-lnurl
+        relative = rejected { verify_key_file = "../../../etc/lnurl-verify"; }
+          { lnurl-verify.text = secret; };
+        # Whatever the source and mode
+        runtime = etcToken { "lnurl/token" = runtimeSource; };
+        runtimeMode = etcToken { "lnurl/token" = runtimeSource // { mode = "0400"; }; };
+        directSymlink = etcToken { "lnurl/token" = runtimeSource // { mode = "direct-symlink"; }; };
+        chain = rejected (token "/etc/alias") { alias.source = "/etc/rt"; rt = runtimeSource; };
+        loop = rejected (token "/etc/a") { a.source = "/etc/b"; b.source = "/etc/a"; };
+        overlap = rejected (token "/etc/unbeholden-lnurl/token") {
+          token = { target = "unbeholden-lnurl/token"; text = secret; };
+          unbeholden-lnurl.source = "/run/unbeholden-lnurl";
+        };
+        # A glob with the target `.` puts its links straight into /etc
+        globInEtc = rejected (token "/etc/token")
+          { keys = { target = "."; source = "/run/keys/*"; }; };
+        # nixpkgs makes a real dir `foo` for this target
+        # An entry's target resolves like the path
+        dotDotTarget = rejected (token "/etc/bar") { bar = { target = "foo/../bar"; text = secret; }; };
+        # The kernel walks through /etc/foo before it applies `..`
+        dotDotWalk = rejected (token "/etc/foo/../bar") { foo = runtimeSource; };
+        # This needs neither the source nor the mode of the entry
+        lazy = etcToken { "lnurl/token" = {
+          source = throw "the check forced a source";
+          mode = throw "the check forced a mode";
+        }; };
+        # NixOS links into the store
+        static = rejected (ntfy "/etc/static/lnurl-ntfy") {};
+        currentSystem = rejected { verify_key_file = "/run/current-system/etc/x"; } {};
+        varRun = rejected { withdraw_secret_file = "/var/run/current-system/etc/x"; } {};
+        bootedSystem = rejected { nostr.private_key_file = "/run/booted-system/etc/x"; } {};
+        profile = rejected (token "/nix/var/nix/profiles/system/etc/x") {};
+        generation = rejected (hook "/nix/var/nix/profiles/system-3-link/etc/x") {};
+        gcRoot = rejected (ntfy "/nix/var/nix/gcroots/current-system/etc/x") {};
+        relativeInStatic = inStaticDataDir (ntfy "token");
+        # Only its store context tells that this is in the store
+        context = rejected (token "/run/keys/${baseNameOf "${./configuration.nix}"}") {};
+        noEntry = rejected (token "/run/keys/lnurl-token") { lnurl = runtimeSource; };
+        disabled = etcToken { "lnurl/token" = { enable = false; text = secret; }; };
+        # Entries match whole path components
+        sibling = rejected (token "/etc/lnurl-token") { lnurl.text = secret; };
+        # The default key files are in nix-bitcoin.secretsDir, /etc/nix-bitcoin-secrets
+        secretsDir = rejected { nostr = {}; } { nix-bitcoin.text = secret; };
+        # The check forces only the target of an entry that doesn't match
+        unrelated = rejected (token "/etc/keys/lnurl-token")
+          { other.source = throw "the check forced an unrelated source"; };
+        # The service treats an empty value as unset
+        unsetInStatic = inStaticDataDir (ntfy "");
+      };
+      expected = {
+        text = true; mode = true; target = true; parentDir = true; nixPath = true;
+        relative = true; runtime = true; runtimeMode = true; directSymlink = true; chain = true;
+        loop = true; overlap = true; globInEtc = true; dotDotTarget = true; dotDotWalk = true;
+        lazy = true;
+        static = true; currentSystem = true; varRun = true; bootedSystem = true; profile = true;
+        generation = true; gcRoot = true; relativeInStatic = true; context = true;
+        noEntry = false; disabled = false; sibling = false; secretsDir = false;
+        unrelated = false; unsetInStatic = false;
+      };
+    };
+    # For a path under /etc, `storeOrEtcPath` forces the target of every entry,
+    # but the `enable` only of an entry whose target matches. For another path, it
+    # reads no entry. Otherwise an entry that depends on the warnings, which hold
+    # the 0.2.3 notices, would recurse. NixOS itself reads the names of
+    # `environment.etc` for the warnings, so this gates a target instead.
+    testStoreOrEtcPathReadsOnlyMatchingEtcEntries = let
+      evaluates = module: let
+        config = lnurlConfig "lnd" {
+          imports = [ module ];
+          nix-bitcoin = { configVersion = "0.2.2"; versioning.releasedVersion = "0.2.2"; };
+        };
+      in builtins.deepSeq [ (failedAssertions config) config.warnings ] true;
+      gatedEnable = { config, ... }: {
+        environment.etc.gated-enable = { enable = config.warnings != []; text = ""; };
+      };
+      gatedTarget = { config, ... }: {
+        environment.etc.gated-target = {
+          target = if config.warnings != [] then "gated-a" else "gated-b";
+          text = "";
+        };
+      };
+    in {
+      expr = {
+        runtime = evaluates {
+          imports = [ gatedEnable gatedTarget ];
+          services.unbeholden-lnurl.settings = {
+            verify_key_file = "/run/keys/verify";
+            withdraw_secret_file = "/run/keys/withdraw";
+            nostr.private_key_file = "/run/keys/nostr";
+            notifications.ntfy = { url = "https://ntfy.sh"; topic = "test"; token_file = "/run/keys/ntfy"; };
+            notifications.webhooks.hook = { url = "https://example.com/hook";
+              events = [ "payment.received" ]; secret_file = "/run/keys/hook"; };
+            payments.clients.shop.token_file = "/run/keys/shop";
+          };
+          services.orchard = { enable = true; setupKeyFile = "/run/keys/orchard"; };
+        };
+        # The default files are in nix-bitcoin.secretsDir, /etc/nix-bitcoin-secrets.
+        # A target can have store context.
+        defaults = evaluates {
+          imports = [ gatedEnable ];
+          environment.etc.context-target = {
+            target = "keys/${baseNameOf "${./configuration.nix}"}";
+            text = "";
+          };
+          services.unbeholden-lnurl.settings.nostr = {};
+          services.orchard.enable = true;
+        };
+      };
+      expected = { runtime = true; defaults = true; };
     };
     testLnurlWarnsAboutPaymentsExposure = let
       warnings = module: map (warning: lib.head (lib.splitString "\n" warning))
@@ -1911,8 +2051,9 @@ let
         };
         failed = failedAssertions config;
       in {
-        assertion = inOrder "set verify_key_file to the path" "Unless you trust them all, make a new secret." failed
-          && inOrder "make a new secret." "Otherwise put the same secret in that file." failed;
+        assertion = inOrder "set verify_key_file to the path"
+          "make a new secret unless you trust every local user" failed
+          && inOrder "make a new secret" "Otherwise put the same secret in that file." failed;
         notice = inOrder phrase "Unless you trust every local user, make new secrets." failed
           && inOrder "make new secrets." "install -o" failed;
         warning = lib.any (lib.hasInfix phrase) config.warnings;
@@ -2121,6 +2262,107 @@ let
         storedPaymentsToken = false; names = true; storeName = true;
         withdrawOnly = [ true false ]; tokenOnly = [ false true ];
         install = true; acknowledged = false;
+      };
+    };
+    # Before 0.2.3, a secret file could be one that `environment.etc` makes from the store
+    testVersioningLnurlEtcSecretFiles = let
+      phrase = "Unbeholden LNURL now rejects a secret file at a path through an";
+      notice = hasNoticeAt "0.2.2";
+      lnurl = settings: etc: {
+        services.unbeholden-lnurl = { enable = true; inherit settings; };
+        environment.etc = etc;
+      };
+      etcText = name: { ${name}.text = "0123456789abcdef0123456789abcdef"; };
+      token = file: { payments.clients.shop.token_file = file; };
+      payments = lnurl (token "/etc/lnurl-token") (etcText "lnurl-token");
+      verify = lnurl { verify_key_file = "/etc/lnurl-verify"; } (etcText "lnurl-verify");
+      nostr = lnurl { nostr.private_key_file = "/etc/lnurl-nostr"; } (etcText "lnurl-nostr");
+      advice = [ "With a payments token" "With the verify key" "For a key, you can remove the setting"
+        "`settings.nostr = {};`" ];
+      inStaticDataDir = file: {
+        services.unbeholden-lnurl = { enable = true; dataDir = "/etc/static/lnurl";
+          settings.notifications.ntfy = { url = "https://ntfy.sh"; topic = "test"; token_file = file; }; };
+      };
+    in {
+      expr = {
+        payments = notice phrase payments;
+        verify = notice phrase verify;
+        # Relative to the data dir, /var/lib/unbeholden-lnurl
+        relative = notice phrase
+          (lnurl { withdraw_secret_file = "../../../etc/lnurl-withdraw"; } (etcText "lnurl-withdraw"));
+        runtimeSource = notice phrase
+          (lnurl (token "/etc/lnurl-token") { lnurl-token.source = "/run/keys/lnurl-token"; });
+        runtimeMode = notice phrase (lnurl (token "/etc/lnurl-token")
+          { lnurl-token = { source = "/run/keys/lnurl-token"; mode = "0400"; }; });
+        runtime = notice phrase (lnurl (token "/run/keys/lnurl-token") {});
+        disabled = notice phrase {
+          services.unbeholden-lnurl.settings = token "/etc/lnurl-token";
+          environment.etc = etcText "lnurl-token";
+        };
+        # 0.2.2 already rejects this, and only its notice applies
+        store = notice phrase
+          (lnurl (token "${builtins.storeDir}/00000000000000000000000000000000-secret") {});
+        currentSystem = notice phrase (lnurl { verify_key_file = "/run/current-system/etc/x"; } {});
+        # Relative to the data dir. As in the module, an empty value is unset.
+        relativeInStatic = notice phrase (inStaticDataDir "token");
+        unsetInStatic = notice phrase (inStaticDataDir "");
+        # The notice names the settings that apply, and gives advice only for them
+        names = notice "This applies to verify_key_file, payments.clients.shop.token_file."
+          { imports = [ payments verify ]; };
+        paymentsOnly = map (text: notice text payments) advice;
+        verifyOnly = map (text: notice text verify) advice;
+        nostrOnly = map (text: notice text nostr) advice;
+        # The copy must be readable only by the service user
+        install = notice "install -o lnurl -g lnurl -m 400 <secret> <file>" {
+          imports = [ payments ];
+          services.unbeholden-lnurl.user = "lnurl";
+        };
+        acknowledged = hasNoticeAt "0.2.3" phrase {
+          imports = [ payments ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = {
+        payments = true; verify = true; relative = true; runtimeSource = true;
+        runtimeMode = true; runtime = false; disabled = false; store = false; currentSystem = true;
+        relativeInStatic = true; unsetInStatic = false; names = true;
+        paymentsOnly = [ true false false false ]; verifyOnly = [ false true true false ];
+        nostrOnly = [ false false true true ]; install = true; acknowledged = false;
+      };
+    };
+    # Before 0.2.3, Orchard's setup key could be in the Nix store
+    testVersioningOrchardStoredSetupKey = let
+      phrase = "Orchard now rejects a `setupKeyFile` in the Nix store";
+      notice = hasNoticeAt "0.2.2";
+      orchard = file: etc: {
+        services.orchard = { enable = true; setupKeyFile = file; };
+        environment.etc = etc;
+      };
+      storeKey = "${builtins.storeDir}/00000000000000000000000000000000-setup-key";
+    in {
+      expr = {
+        context = notice phrase (orchard "${./configuration.nix}" {});
+        store = notice phrase (orchard storeKey {});
+        etc = notice phrase (orchard "/etc/orchard-key" { orchard-key.text = "key"; });
+        currentSystem = notice phrase (orchard "/run/current-system/etc/x" {});
+        runtimeSource = notice phrase
+          (orchard "/etc/orchard-key" { orchard-key.source = "/run/keys/orchard"; });
+        runtime = notice phrase (orchard "/run/keys/orchard" {});
+        default = notice phrase { services.orchard.enable = true; };
+        disabled = notice phrase { services.orchard.setupKeyFile = storeKey; };
+        # The copy must be readable only by the service user
+        install = notice "install -o web -g web -m 400 <key> <file>" {
+          imports = [ (orchard storeKey {}) ];
+          services.orchard.user = "web";
+        };
+        acknowledged = hasNoticeAt "0.2.3" phrase {
+          imports = [ (orchard storeKey {}) ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = {
+        context = true; store = true; etc = true; currentSystem = true; runtimeSource = true;
+        runtime = false; default = false; disabled = false; install = true; acknowledged = false;
       };
     };
     # Before 0.2.2, BTCPay Server used `services.tor.client.socksListenAddress`
