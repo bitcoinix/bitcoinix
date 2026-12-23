@@ -5508,6 +5508,68 @@ let
       };
       expected = { preset = true; noPreset = false; before = true; acknowledged = false; };
     };
+    # lightning-cli reads a Nix store config and invokes lightning-cli-helper
+    # with the cleaned dataDir, network, and clightning user via runAsUserIfRoot.
+    testClightningCli = let
+      inspect = module: let
+        cfg = evaluate {
+          imports = [ module ];
+          services.clightning.enable = true;
+        };
+        script = cfg.services.clightning.cli.drvAttrs.content;
+        lines = lib.splitString "\n" script;
+      in {
+        hasRunAsUser = lib.hasInfix "run-as-user-if-root" script;
+        hasHelper = lib.hasInfix "lightning-cli-helper" script;
+        hasStoreConf = lib.hasInfix "-lightning-cli.conf" script;
+        dataDir = lib.any (lib.hasInfix (lib.escapeShellArg (lib.removeSuffix "/" (toString cfg.services.clightning.dataDir)))) lines;
+        user = lib.any (lib.hasInfix (lib.escapeShellArg cfg.services.clightning.user)) lines;
+        network = let
+          net = if cfg.services.bitcoind.network == "mainnet" then "bitcoin" else cfg.services.bitcoind.network;
+        in lib.any (lib.hasInfix (lib.escapeShellArg net)) lines;
+        noTrailingSlash = !lib.hasInfix "/custom/cln/" script;
+      };
+    in {
+      expr = {
+        default = inspect {};
+        custom = inspect {
+          services.bitcoind.network = "regtest";
+          services.clightning = {
+            dataDir = "/custom/cln/";
+            user = "clnuser";
+          };
+        };
+        netns = inspect { nix-bitcoin.netns-isolation.enable = true; };
+      };
+      expected = let ok = {
+        hasRunAsUser = true;
+        hasHelper = true;
+        hasStoreConf = true;
+        dataDir = true;
+        user = true;
+        network = true;
+        noTrailingSlash = true;
+      }; in { default = ok; custom = ok; netns = ok; };
+    };
+    # Before 0.2.3, lightning-cli read data-dir configs and followed lightning-rpc symlinks
+    testVersioningLightningCliConfigAndSocket = let
+      phrase = "reads a config in the Nix store instead of";
+      # From released 0.2.2, so a notice left in 0.2.2 doesn't count
+      upgrade = module: hasNoticeAt "0.2.2" phrase {
+        imports = [ module ];
+        nix-bitcoin.versioning.releasedVersion = "0.2.2";
+      };
+    in {
+      expr = {
+        clightning = upgrade { services.clightning.enable = true; };
+        bitcoindOnly = upgrade { services.bitcoind.enable = true; };
+        acknowledged = hasNoticeAt "0.2.3" phrase {
+          services.clightning.enable = true;
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = { clightning = true; bitcoindOnly = false; acknowledged = false; };
+    };
     # Before 0.2.1, root ran bitcoin-cli and lightning-cli as root
     testVersioningCliRunsAsServiceUser = let
       bitcoinCli = "When root runs `bitcoin-cli`, it now runs as user";

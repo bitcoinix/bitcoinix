@@ -104,11 +104,19 @@ let
     };
     cli = mkOption {
       readOnly = true;
-      # lightning-cli reads the config files in the data dir, which the clightning
-      # user owns. So root runs it as that user.
+      # Read only a Nix store config and open the RPC socket without following
+      # symlinks, so a compromised clightning user can't point the operator's
+      # lightning-cli at arbitrary files or Unix sockets via config `include` or
+      # `rpc-file` or a symlinked `lightning-rpc`.
+      # Root still runs it as the clightning user.
       default = pkgs.writers.writeBashBin "lightning-cli" ''
-        exec ${nbLib.runAsUserIfRoot cfg.user} ${cfg.package}/bin/lightning-cli \
-          --lightning-dir='${cfg.dataDir}' "$@"
+        exec ${nbLib.runAsUserIfRoot cfg.user} ${cliHelper}/bin/lightning-cli-helper \
+          ${escapeShellArg "${cfg.package}/bin/lightning-cli"} \
+          ${escapeShellArg "${cliConfigFile}"} \
+          ${escapeShellArg cfg.user} \
+          ${escapeShellArg cleanDataDir} \
+          ${escapeShellArg network} \
+          -- "$@"
       '';
       defaultText = "(See source)";
       description = "Binary to connect with the Core Lightning instance.";
@@ -133,6 +141,17 @@ let
   inherit (config.services) bitcoind;
 
   network = nbLib.networkName { mainnet = "bitcoin"; };
+  cleanDataDir = let
+    strip = s: if s != "/" && hasSuffix "/" s then strip (removeSuffix "/" s) else s;
+  in strip (toString cfg.dataDir);
+  # Holds only what lightning-cli needs, so `--conf` skips both `<dataDir>/config`
+  # and `<dataDir>/<network>/config`, which the clightning user can write.
+  cliConfigFile = pkgs.writeText "lightning-cli.conf" ''
+    network=${network}
+    lightning-dir=${cleanDataDir}
+    rpc-file=lightning-rpc
+  '';
+  cliHelper = pkgs.writeCBin "lightning-cli-helper" (readFile ./clightning/cli-helper.c);
   configFile = pkgs.writeText "config" ''
     network=${network}
     ${optionalString (!cfg.useBcliPlugin) "disable-plugin=bcli"}
