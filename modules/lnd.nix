@@ -326,6 +326,8 @@ in {
       # keeps every dependent down, with no restart that could pull bitcoind
       # back up.
       wantedBy = [ "multi-user.target" "bitcoind.service" ];
+      # Also covers `dataDir` and a mount between it and the wallet
+      unitConfig.RequiresMountsFor = [ (nbLib.unitPath cfg.networkDir) ];
       requires = [ "bitcoind.service" ];
       # A switch starts units one at a time. With only `after`, lnd can start
       # before setup-secrets gets a start job, and read the old cert. Like

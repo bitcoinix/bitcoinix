@@ -457,7 +457,7 @@ let
   replicationRequiredMounts = replication: let
     services = replicationUnits replication;
   in lib.genAttrs [ "clightning" "clightning-replication-mounts" ]
-    (unit: services.${unit}.unitConfig.RequiresMountsFor or null);
+    (unit: lib.sort lib.lessThan (services.${unit}.unitConfig.RequiresMountsFor or []));
   # A local replica directory, with disks declared at `mountPoints`
   replicationToLocalMounts = directory: mountPoints: {
     imports = [ (clightningReplication { local.directory = directory; }) ];
@@ -5973,17 +5973,26 @@ let
       ];
       expected = [ [ true true ] [ true false ] [ true false ] [ true false ] [ false false ] ];
     };
+    testWalletDataDirMounts = {
+      expr = map (name: (evaluate {
+        services.${name} = { enable = true; dataDir = "/mnt/wallet disk %i"; };
+      }).systemd.services.${name}.unitConfig.RequiresMountsFor) [ "lnd" "clightning" "barkd" ];
+      expected = map (dir: [ ''"/mnt/wallet disk %%i${dir}"'' ]) [ "/chain/bitcoin/mainnet" "/bitcoin" "" ];
+    };
     # Without its disk, a local replica would land on the disk below the mount point
-    testReplicationRequiresLocalMounts = {
+    testReplicationRequiresLocalMounts = let
+      networkDir = ''"/var/lib/clightning/bitcoin"'';
+      replica = ''"/mnt/replica"'';
+    in {
       expr = map replicationRequiredMounts [
         { local.directory = "/mnt/replica"; }
         { local.directory = "/mnt/replica"; encrypt = true; }
         { sshfs.destination = "user@host:dir"; encrypt = true; }
       ];
       expected = [
-        { clightning = [ ''"/mnt/replica"'' ]; clightning-replication-mounts = null; }
-        { clightning = [ ''"/mnt/replica"'' ]; clightning-replication-mounts = [ ''"/mnt/replica"'' ]; }
-        { clightning = null; clightning-replication-mounts = null; }
+        { clightning = [ replica networkDir ]; clightning-replication-mounts = []; }
+        { clightning = [ replica networkDir ]; clightning-replication-mounts = [ replica ]; }
+        { clightning = [ networkDir ]; clightning-replication-mounts = []; }
       ];
     };
     # systemd splits these paths at whitespace and expands `%` specifiers, and `$`
@@ -5995,11 +6004,11 @@ let
       localDirMode = builtins.head clightning.serviceConfig.ExecStartPre;
     in {
       expr = {
-        requiresMountsFor = clightning.unitConfig.RequiresMountsFor;
+        requiresMountsFor = lib.elem quoted clightning.unitConfig.RequiresMountsFor;
         readWritePaths = lib.elem quoted clightning.serviceConfig.ReadWritePaths;
         localDirMode = lib.hasPrefix "-:" localDirMode && lib.hasSuffix "/bin/chmod ug-s,go-w ${quoted}" localDirMode;
       };
-      expected = { requiresMountsFor = [ quoted ]; readWritePaths = true; localDirMode = true; };
+      expected = { requiresMountsFor = true; readWritePaths = true; localDirMode = true; };
     };
     # Like testReplicationQuotesLocalDirectory, for barkd and its backup unit.
     # With the bitcoind chain source, a switch runs setup-secrets before barkd,
@@ -6033,6 +6042,40 @@ let
         startsAfterSecrets = map (builtins.elem "nix-bitcoin-secrets.target") [ barkd.wants barkd.after ];
       };
       expected = { execStart = true; readWritePaths = [ true true ]; tmpfiles = true; startsAfterSecrets = [ true true ]; };
+    };
+    testVersioningWalletDataDirMounts = let
+      phrase = "now require the mounts for their data directories";
+      notice = hasNoticeAt "0.2.2" phrase;
+      disk = { device = "/dev/vdb"; fsType = "ext4"; };
+      wallet = dataDir: {
+        fileSystems."/mnt/wallet" = disk;
+        services.lnd = { enable = true; inherit dataDir; };
+      };
+    in {
+      expr = {
+        onlyLnd = hasNoticeAt "0.2.2" "This applies to `services.lnd.dataDir`." {
+          imports = [ (wallet "/mnt/wallet") ];
+          services.barkd.enable = true;
+        };
+        below = notice { fileSystems."/var/lib" = disk; services.clightning.enable = true; };
+        network = notice { fileSystems."/var/lib/lnd/chain" = disk; services.lnd.enable = true; };
+        storePath = notice { fileSystems.chroot = disk // { mountPoint = "/srv${pkgs.hello}"; }; services.lnd.enable = true; };
+        native = notice {
+          systemd.mounts = [ { what = disk.device; where = "/mnt/wallet"; type = disk.fsType; } ];
+          services.barkd = { enable = true; dataDir = "/mnt/wallet/barkd"; };
+        };
+        default = notice { fileSystems."/" = disk; services.lnd.enable = true; };
+        sibling = notice (wallet "/mnt/wallet2");
+        disabled = notice { fileSystems."/var/lib" = disk; };
+        acknowledged = hasNoticeAt "0.2.3" phrase {
+          imports = [ (wallet "/mnt/wallet") ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = {
+        onlyLnd = true; below = true; network = true; native = true;
+        storePath = false; default = false; sibling = false; disabled = false; acknowledged = false;
+      };
     };
     # Before 0.2.0, clightning started without the mount of its local replica
     testVersioningReplicationLocalMounts = let

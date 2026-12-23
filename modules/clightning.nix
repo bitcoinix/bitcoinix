@@ -203,6 +203,8 @@ in {
       # keeps every dependent down, with no restart that could pull bitcoind
       # back up.
       wantedBy = [ "multi-user.target" "bitcoind.service" ];
+      # Also covers `dataDir` and a mount between it and the wallet
+      unitConfig.RequiresMountsFor = [ (nbLib.unitPath cfg.networkDir) ];
       requires = [ "bitcoind.service" ];
       # Connect to the Tor SOCKS port only while systemd holds it
       bindsTo = torSocksUnits;
