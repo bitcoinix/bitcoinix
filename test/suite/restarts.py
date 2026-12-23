@@ -949,3 +949,39 @@ def test_netns_bridge_restart():
         succeed("ip link del nb-br")
     succeed("systemctl reset-failed nb-netns-bridge", "systemctl start nb-netns-bridge")
     assert nat_rules() == rules
+
+    # A failed netns-<service> start cleans up its namespace and veth pair, so
+    # that the next start works
+    if services["bitcoind"]:
+        bitcoind_netns = test_data["netns"]["bitcoind"]
+        netns_name = bitcoind_netns["netnsName"]
+        veth_id = bitcoind_netns["id"]
+        veth = f"nb-veth-{veth_id}"
+        peer = f"nb-veth-br-{veth_id}"
+
+        # Hide nb-br while nb-netns-bridge stays active so netns-bitcoind fails
+        # after creating the namespace and veth pair (`ip link set ... master nb-br`).
+        succeed("ip link set nb-br down", "ip link set nb-br name nb-br-tmp")
+        try:
+            machine.fail("systemctl start bitcoind")
+            assert_full_match("systemctl show -P ActiveState netns-bitcoind", "failed\n")
+            assert_full_match("systemctl show -P ActiveState bitcoind", "inactive\n")
+            machine.wait_until_succeeds(current_run_log_has_string("netns-bitcoind", "nb-br"))
+            machine.fail(f"test -e /run/netns/{netns_name}")
+            machine.fail(f"ip link show {peer}")
+            machine.fail(f"ip link show {veth}")
+        finally:
+            succeed("ip link set nb-br-tmp name nb-br", "ip link set nb-br up")
+
+        # The next start works without manual cleanup and sets up the firewall.
+        succeed("systemctl start bitcoind")
+        assert_full_match("systemctl show -P ActiveState netns-bitcoind", "active\n")
+        machine.wait_until_succeeds("runuser -u operator -- bitcoin-cli getnetworkinfo")
+        assert_matches(f"ip netns exec {netns_name} iptables -w -S INPUT", r"(?m)^-P INPUT DROP$")
+
+        # A normal stop still cleans up. Leave only the bridge running, as before.
+        wait_for_lnd()
+        succeed("systemctl stop nb-netns-bridge")
+        machine.fail(f"test -e /run/netns/{netns_name}")
+        machine.fail(f"ip link show {peer}")
+        succeed("systemctl start nb-netns-bridge")

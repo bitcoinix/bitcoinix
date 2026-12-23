@@ -4047,6 +4047,30 @@ let
         { drops = false; bridge = false; }
       ];
     };
+    # Namespace teardown runs in ExecStopPost so a failed start still cleans up,
+    # and the service restarts whenever either netns script changes
+    testNetnsFailedStartCleanup = let
+      unit = netns.systemd.services.netns-bitcoind;
+      triggers = map toString netns.systemd.services.bitcoind.restartTriggers;
+      execStart = map toString (lib.toList (unit.serviceConfig.ExecStart or []));
+      execStop = map toString (lib.toList (unit.serviceConfig.ExecStop or []));
+      execStopPost = map toString (lib.toList (unit.serviceConfig.ExecStopPost or []));
+    in {
+      expr = {
+        hasPreStop = unit.preStop != "";
+        hasExecStop = execStop != [];
+        hasExecStopPost = execStopPost != [];
+        triggersOnStart = execStart != [] && lib.all (cmd: builtins.elem cmd triggers) execStart;
+        triggersOnStop = execStopPost != [] && lib.all (cmd: builtins.elem cmd triggers) execStopPost;
+      };
+      expected = {
+        hasPreStop = false;
+        hasExecStop = false;
+        hasExecStopPost = true;
+        triggersOnStart = true;
+        triggersOnStop = true;
+      };
+    };
     testWireguardRejectsNftablesWithIptablesBackend = {
       expr = map (lib.hasInfix "need `iptables` on the firewall service's PATH")
         (failedAssertions wireguardNftablesIptablesBackend);
