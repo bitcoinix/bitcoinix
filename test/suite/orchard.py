@@ -197,3 +197,48 @@ def test_orchard():
     succeed("systemctl start orchard")
     machine.wait_until_succeeds(f"curl -fsS {url}/config.json")
     assert query_ok('{ mint_keysets { id } }', login())["mint_keysets"]
+
+    if data["backups"]:
+        check_orchard_backup(data, url)
+        # The account is in the restored database
+        assert query_ok('{ mint_keysets { id } }', login())["mint_keysets"]
+
+
+def check_orchard_backup(data, url):
+    """The backup has a consistent copy of Orchard's database, never the live one or
+    a copy of the mint's database. Orchard runs again after a restore."""
+    data_dir, user, group = data["dataDir"], data["user"], data["group"]
+    database, key, copy = (f"{data_dir}/{name}" for name in ["orchard.db", "crypto.key", "orchard-backup.db"])
+    duplicity = "export $(cat /secrets/backup-encryption-env); duplicity"
+    destination = "file:///var/lib/localBackups"
+    # An interrupted download of the mint's database leaves this file
+    mint_copy = f"{data_dir}/tmp/sqlite-backup.db"
+    succeed(f"install -o {user} -g {group} -m 600 /dev/null {mint_copy}")
+
+    succeed("systemctl reset-failed orchard", "systemctl start duplicity")
+    listing = succeed(f"{duplicity} list-current-files {destination}").splitlines()
+    files = {f"/{line.split()[-1]}" for line in listing if line.strip()}
+    for path in [copy, key, f"{data_dir}/config.json"]:
+        assert path in files, f"Backup has no '{path}'"
+    for path in [database, f"{database}-journal", mint_copy]:
+        assert path not in files, f"Backup includes '{path}'"
+    assert_file_metadata(copy, owner=user, mode="600")
+
+    # The mint's backup has restarted the mint, which starts Orchard again. Wait for
+    # it, so that it doesn't start during the restore.
+    machine.wait_until_succeeds("systemctl is-active orchard")
+    machine.wait_until_succeeds(f"curl -fsS {url}/config.json")
+    key_hash = succeed(f"sha256sum < {key}")
+    restored = "/tmp/orchard-restored"
+    succeed(
+        f"{duplicity} restore --path-to-restore {data_dir.lstrip('/')} {destination} {restored}",
+        "systemctl stop orchard",
+        f"rm -rf {data_dir}/*",
+        f"install -o {user} -g {group} -m 600 {restored}/crypto.key {key}",
+        f"install -o {user} -g {group} -m 600 {restored}/orchard-backup.db {database}",
+    )
+    assert_full_match(f"runuser -u {user} -- sqlite3 {database} 'PRAGMA integrity_check'", "ok\n")
+    succeed("systemctl reset-failed orchard", "systemctl start orchard")
+    machine.wait_until_succeeds(f"curl -fsS {url}/config.json")
+    assert succeed(f"sha256sum < {key}") == key_hash
+    succeed(f"rm -r {restored}")

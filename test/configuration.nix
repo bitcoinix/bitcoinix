@@ -4750,6 +4750,43 @@ let
         noWallet = { unit = false; started = false; };
       };
     };
+    # The backup has a copy of Orchard's database instead of the live one, and no
+    # copy of the mint's database from Orchard's `tmp`, also with `extraFiles`
+    testBackupsCopyOrchardDatabase = let
+      backupsWith = module: let
+        config = evaluate {
+          imports = [ module ];
+          services.backups = { enable = true; extraFiles = [ "/srv" ]; };
+        };
+        unit = config.systemd.services.orchard-backup or null;
+      in {
+        lines = lib.filter (line: lib.hasInfix "rchard" line || line == "/srv")
+          (map lib.strings.trim (lib.splitString "\n" (builtins.readFile config.services.duplicity.includeFileList)));
+        started = lib.hasInfix "orchard-backup.service" config.systemd.services.duplicity.preStart;
+        entersDataDir = unit != null && lib.hasInfix "cd -- '/srv/My Orchard[1] %c'" unit.script;
+        readWritePaths = if unit == null then null else unit.serviceConfig.ReadWritePaths;
+      };
+    in {
+      expr = {
+        enabled = backupsWith { services.orchard = { enable = true; dataDir = "/srv//My Orchard[1] %c/"; }; };
+        disabled = backupsWith {};
+      };
+      expected = {
+        enabled = {
+          lines = [
+            "- /srv/My Orchard[[]1] %c/orchard.db"
+            "- /srv/My Orchard[[]1] %c/orchard.db-*"
+            "- /srv/My Orchard[[]1] %c/tmp"
+            "/srv"
+            "/srv/My Orchard[[]1] %c"
+          ];
+          started = true;
+          entersDataDir = true;
+          readWritePaths = [ ''"/srv/My Orchard[1] %%c"'' ];
+        };
+        disabled = { lines = [ "/srv" ]; started = false; entersDataDir = false; readWritePaths = null; };
+      };
+    };
     # Before 0.2.0, the backups included the Lightning channel databases and no
     # consistent wallet copies
     testVersioningBackupsContent = {

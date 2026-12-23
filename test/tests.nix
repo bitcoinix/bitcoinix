@@ -57,7 +57,7 @@ let
         (mkIfTest "unbeholden-wallet" [ websocat ])
         # Check that initialization guards reject ACL write access.
         (mkIfTest "cdk-mintd" [ acl ])
-        (mkIfTest "orchard" [ grpcurl acl ])
+        (mkIfTest "orchard" [ grpcurl acl sqlite ])
         # Calls the barkd REST API and listens on its port, reads Bark's database
         (mkIfTest "barkd" [ curl netcat sqlite ])
         # Plants and reads the barkd database
@@ -303,6 +303,7 @@ let
         mintPort = cfg.cdk-mintd.port;
         mintApi = config.systemd.services.orchard.environment.MINT_API;
         clnNetworkDir = cfg.clightning.networkDir;
+        backups = cfg.backups.enable;
       } // optionalAttrs config.test.features.orchardProxy {
         socksAddress = removeSuffix "]" (removePrefix "[" cfg.tor.client.socksListenAddress.addr);
         socksPort = cfg.tor.client.socksListenAddress.port;
@@ -881,6 +882,10 @@ let
       # Keep this scenario focused on Orchard; the CDK scenarios cover payments
       # and recovery. Orchard tests exercise both RPC and database access.
       tests.cdk-mintd = mkForce false;
+      # The orchard test checks the backup of Orchard's data. The general backups
+      # test is mainnet-only.
+      services.backups.enable = true;
+      tests.backups = mkForce false;
     };
 
     orchard-netns = {
