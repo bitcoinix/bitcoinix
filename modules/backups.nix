@@ -23,6 +23,9 @@ let
         stopping barkd, together with the mnemonic that belongs to it. Only the
         copies are archived, never the live database or mnemonic.
 
+        When Orchard is enabled, copy its database consistently, without stopping
+        Orchard, and archive the copy with the rest of its data directory.
+
         The backup leaves out the Lightning channel databases, because restoring a
         copy of them can lose all funds in their channels. See
         docs/service/backups.md.
@@ -169,6 +172,19 @@ let
     "- ${barkdBackupDir}"
   ];
 
+  # Before extraFiles: never include Orchard's live database, which Orchard writes
+  # while the backup runs. `orchard-backup` writes a copy next to it. The rest of the
+  # data dir, with the key of the encrypted settings, is part of `nodeDataPaths`.
+  orchardLines = let
+    dir = escapeGlob (dataPath orchard.dataDir);
+  in optionals orchard.enable [
+    "- ${dir}/orchard.db"
+    # Its rollback journal
+    "- ${dir}/orchard.db-*"
+    # Orchard's own database downloads and restores put copies of the mint's database here
+    "- ${dir}/tmp"
+  ];
+
   # duplicity reads each line as a glob and rejects `//`, so normalise the paths and
   # escape their glob chars. `toString` keeps a path literal out of the store.
   dataPath = path: normalisePath (toString path);
@@ -182,6 +198,8 @@ let
     ++ optional config.services.rtl.enable config.services.rtl.dataDir
     # `barkdLines` handle the Bark wallet's mnemonic and database
     ++ optional barkd.enable barkd.dataDir
+    # `orchardLines` handle its database
+    ++ optional orchard.enable orchard.dataDir
     ++ optional config.nix-bitcoin.generateSecrets config.nix-bitcoin.secretsDir
     ++ [ "/var/lib/tor" "/var/lib/nixos" ]
     ++ postgresqlBackupPaths);
@@ -200,7 +218,7 @@ let
 
     ${concatStringsSep "\n" (filter matchesBackupRoot mintLines)}
 
-    ${concatStringsSep "\n" (filter matchesBackupRoot barkdLines)}
+    ${concatStringsSep "\n" (filter matchesBackupRoot (barkdLines ++ orchardLines))}
 
     ${builtins.concatStringsSep "\n" cfg.extraFiles}
 
@@ -305,8 +323,13 @@ let
   barkd = config.services.barkd;
   barkdBackupDir = "/var/lib/barkd-backup";
 
+  orchard = config.services.orchard;
+
   dumpServices = postgresqlBackupServices
     ++ optional (backupWallets && localBitcoind) "bitcoind-wallet-backup.service"
+    # Before the mint's backup, which restarts Orchard. The copy blocks Orchard's
+    # writes, and a blocked database migration could fail its start.
+    ++ optional orchard.enable "orchard-backup.service"
     ++ optional mint.enable "cdk-mintd-backup.service"
     ++ optional barkd.enable "barkd-backup.service";
 in {
@@ -448,6 +471,35 @@ in {
           # sqlite3 rolls back a transaction that an interrupted barkd left in the
           # database, like barkd itself does on its next start
           ReadWritePaths = [ (nbLib.unitPath barkd.dataDir) ];
+          PrivateNetwork = true;
+          RestrictAddressFamilies = "AF_UNIX";
+        };
+      };
+
+      systemd.services.orchard-backup = mkIf orchard.enable {
+        description = "Copy Orchard's database for the backup";
+        path = [ pkgs.sqlite ];
+        # The copy stays in the data dir, which the web proxy that runs as the same
+        # user can't access, see ./web-interface-proxy.nix
+        script = ''
+          cd -- ${escapeShellArg (dataPath orchard.dataDir)}
+          # The backup excludes `tmp`, so it never has a partial copy
+          rm -f orchard-backup.db tmp/orchard-backup.db
+          # Orchard creates the database on its first start. sqlite3 would create an empty one.
+          if [[ ! -e orchard.db ]]; then
+            exit 0
+          fi
+          mkdir -p tmp
+          # Writes a consistent copy in one read transaction, like `barkd-backup`
+          sqlite3 -bail orchard.db '.timeout 60000' "VACUUM INTO 'tmp/orchard-backup.db'"
+          mv -T tmp/orchard-backup.db orchard-backup.db
+        '';
+        serviceConfig = nbLib.defaultHardening // {
+          Type = "oneshot";
+          User = orchard.user;
+          Group = orchard.group;
+          UMask = "0077";
+          ReadWritePaths = [ (nbLib.unitPath (dataPath orchard.dataDir)) ];
           PrivateNetwork = true;
           RestrictAddressFamilies = "AF_UNIX";
         };
