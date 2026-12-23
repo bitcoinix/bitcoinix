@@ -233,6 +233,32 @@ makeTestVM {
           check_dir_modes("/var/backup/clightning")
           check_mount_lifecycle("/var/cache/clightning-replication/plaintext")
 
+      with subtest("a missing main database leaves the encrypted replica intact"):
+          main_db = "/var/lib/clightning/bitcoin/lightningd.sqlite3"
+          replica_db = "/var/cache/clightning-replication/plaintext/lightningd.sqlite3"
+          checksum = f"runuser -u clightning -- sha256sum {replica_db}"
+          client.succeed("systemctl stop clightning")
+          before = client.succeed(checksum)
+          # The guard must run after gocryptfs mounts, as the mounting user.
+          client.succeed("systemctl stop clightning-replication-mounts", f"rm {main_db}")
+          client.fail("systemctl start clightning")
+          # An interrupted first start can leave an empty main database
+          client.succeed("systemctl stop clightning", f"runuser -u clightning -- touch {main_db}")
+          client.fail("systemctl start clightning")
+          client.succeed(f"test ! -s {main_db}", f"rm {main_db}")
+          # Cancel automatic restarts while restoring.
+          client.succeed(
+              "systemctl stop clightning",
+              f"journalctl -u clightning -b | grep -F 'Starting would overwrite {replica_db}'",
+              f"test ! -e {main_db}",
+          )
+          assert client.succeed(checksum) == before
+          client.succeed(
+              f"runuser -u clightning -- install -m 600 {replica_db} {main_db}",
+              "systemctl start clightning",
+              "runuser -u clightning -- lightning-cli getinfo",
+          )
+
       switch_to_system("replicationRemote")
       server.wait_for_unit("sshd.service")
       with subtest("remote replication"):

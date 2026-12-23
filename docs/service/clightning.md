@@ -204,3 +204,35 @@ destination (e.g., an NFS or SMB share) to `local.directory`. Declare the share 
 `fileSystems`, so that `clightning` doesn't start without it.\
 You might want to disable `local.setupDirectory` in order to create the mount directory
 yourself with custom permissions.
+
+### Restore from a replica
+
+With replication enabled, `clightning` refuses to start if the main database is
+missing or empty and the replica isn't. An older main database can still overwrite
+a newer replica. The steps use the default user, group and data directory.
+
+1. Run `systemctl stop clightning` as root to stop automatic retries. Keep the
+   original node offline. Only restore a replica you know has the latest channel
+   state for this node and network. Otherwise you risk losing funds. To start a
+   new node instead, move the replica and its journals aside as `clightning`. Step 3
+   says where they are.
+2. On a new installation, create the network directory (by default
+   `/var/lib/clightning/bitcoin` on mainnet) with
+   `install -d -o clightning -g clightning -m 700 <dir>`. Restore the matching
+   `hsm_secret` to it, owned by `clightning` and with mode `400`. Move any
+   leftover `lightningd.sqlite3` and `lightningd.sqlite3-*` files out of that
+   directory, so that an interrupted restore can't mix two databases.
+3. For SSHFS or encryption, run `systemctl restart clightning-replication-mounts`
+   as root after restoring the replication secrets. Use the replica in
+   `/var/cache/clightning-replication/plaintext/` with encryption,
+   `/var/cache/clightning-replication/sshfs/` with plain SSHFS, or
+   `local.directory` for a plain local replica.
+4. As `clightning` (`runuser -u clightning --` from root), copy
+   [the network's replica](#core-lightning-database-replication) to
+   `lightningd.sqlite3-restore` in the network directory. Copy any
+   [SQLite journals](https://www.sqlite.org/howtocorrupt.html#_backup_or_restore_while_a_transaction_is_active)
+   to `lightningd.sqlite3-wal` or `lightningd.sqlite3-journal`, keeping the
+   corresponding suffix. Use mode `600` for all copies. Once they all succeed,
+   rename `lightningd.sqlite3-restore` to `lightningd.sqlite3`.
+5. Run `systemctl start clightning` as root. Skip `lightning-cli emergencyrecover`
+   when restoring a current replica.

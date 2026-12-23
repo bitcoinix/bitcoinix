@@ -127,6 +127,8 @@ let
       sshfsDir
     else
       localDir;
+  mainDB = "${clightning.networkDir}/lightningd.sqlite3";
+  replicaDB = "${destDir}/${replicaFiles.${config.services.bitcoind.network}}";
 
   # systemd splits these path settings at whitespace, unquotes the words and
   # expands `%` specifiers. So quote the path, which keeps it as one word.
@@ -183,14 +185,30 @@ in {
       "d '${localDir}' 0750 ${user} ${group} - -"
       ++ optional useMounts "d '${mountsDir}' 0750 ${user} ${group} - -";
 
-    services.clightning.wallet = let
-      mainDB = "${clightning.networkDir}/lightningd.sqlite3";
-      replicaDB = "${destDir}/${replicaFiles.${config.services.bitcoind.network}}";
-    in "sqlite3://${mainDB}:${replicaDB}";
+    services.clightning.wallet = "sqlite3://${mainDB}:${replicaDB}";
 
     systemd.services.clightning = {
       bindsTo = mkIf useMounts [ "clightning-replication-mounts.service" ];
       unitConfig = localDirMounts;
+      # With no main database, lightningd would create an empty one and copy
+      # it over the replica. An interrupted first start can leave an empty file.
+      # Only the mounting user can see the files on FUSE.
+      preStart = mkBefore ''
+        mainDB=${escapeShellArg mainDB}
+        replicaDB=${escapeShellArg replicaDB}
+        if [[ ! -s $mainDB ]]; then
+          # Fail when the replica can't be read, e.g. on a dead SSHFS mount.
+          # The check below would take it for a missing one.
+          ls -- "''${replicaDB%/*}" > /dev/null
+        fi
+        if [[ ! -s $mainDB && -s $replicaDB ]]; then
+          echo "Not starting clightning because $mainDB is missing or empty. Starting would overwrite $replicaDB." >&2
+          echo "Run 'systemctl stop clightning' to stop retries. See docs/service/clightning.md." >&2
+          echo "As ${user}, copy the current replica and any SQLite journals into place." >&2
+          echo "To start a new node, move the replica and its journals aside first." >&2
+          exit 1
+        fi
+      '';
       # With `encrypt`, clightning writes to gocryptfs, and clightning-replication-mounts
       # writes the local dir
       serviceConfig.ExecStartPre = mkIf (setsLocalDirMode && !cfg.encrypt) localDirMode;
