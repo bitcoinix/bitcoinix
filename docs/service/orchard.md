@@ -126,11 +126,12 @@ provider connection checks remain available for configuration while AI is off.
 ## State and recovery
 
 Orchard stores accounts, settings and `crypto.key` in
-`services.orchard.dataDir` (default `/var/lib/orchard`). Back up this
+`services.orchard.dataDir` (default `/var/lib/orchard`). `services.backups`
+includes them, with a consistent copy of the database; see
+[how to restore them](backups.md#orchard). To back up by hand instead, copy this
 whole directory while `orchard.service` is stopped, together with
 `orchard-setup-key` if you want to keep the initial setup secret. Restore the
-directory with the configured Orchard user/group and mode `0700`. Orchard state
-is not automatically included in `services.backups`.
+directory with the configured Orchard user/group and mode `0700`.
 
 Use the [CDK backup and recovery procedure](cdk-mint.md#automated-backups) for
 mint state. Orchard's database download does not include the signing secrets or
