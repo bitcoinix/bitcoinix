@@ -60,9 +60,16 @@ let
 
     # Currently, this is used only by ../deployment/nixops.nix
     deployment.secretsDir = mkOption {
-      type = types.path;
+      # `toString` keeps a path value from being copied into the store when
+      # nixops.nix interpolates it. An assertion in ../deployment/nixops.nix
+      # refuses a dir that's in the store.
+      type = types.coercedTo types.path toString types.path;
       description = ''
-        Directory of local secrets that are transferred to the bitcoinix node on deployment
+        Directory of local secrets on the machine that deploys, as a plain string
+        outside the Nix store. NixOps reads the secret files from it and transfers
+        them to the bitcoinix node. A Nix path value outside the store becomes a
+        plain string, so Nix doesn't copy the dir into the store. A dir in the
+        store, like an interpolated path or a path inside a flake, fails an assertion.
       '';
     };
 
