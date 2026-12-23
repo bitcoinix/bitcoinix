@@ -228,8 +228,12 @@ let
             syncedRename "$keyTmp" "$name-key"
           else
             checkKey "$name-key" "clients that pinned the $name certificate"
-            # Also replace a missing, empty or broken cert
-            if ! ${pkgs.openssl}/bin/openssl x509 -noout -in "$name-cert" 2>/dev/null \
+            # lnd can't replace an expired cert in the read-only secrets dir.
+            # Allow 30 days for a boot or another run of setup-secrets.
+            local -r renewBeforeSeconds=$((30 * 24 * 60 * 60))
+            # A missing, empty or broken cert also fails this check.
+            if ! ${pkgs.openssl}/bin/openssl x509 -noout -in "$name-cert" \
+                   -checkend "$renewBeforeSeconds" >/dev/null 2>&1 \
                || [[ $(cat "$name-cert-alt-names" 2>/dev/null) != "$extraAltNames" ]]; then
               # Create cert from existing key
               doMakeCert -key "$name-key"

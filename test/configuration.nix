@@ -3191,6 +3191,19 @@ let
         { rpcEndpoint = "localhost.:10010"; extraIPs = []; extraDomains = []; }
       ];
     };
+    testVersioningLndCertRenewal = let
+      notice = hasNoticeAt "0.2.2" "Secret generation now renews lnd's TLS certificate";
+      setup.nix-bitcoin.secretsSetupMethod = lib.mkForce "setup-secrets";
+      lnd.services.lnd.enable = true;
+    in {
+      expr = {
+        generated = notice { imports = [ setup lnd ]; nix-bitcoin.generateSecrets = true; };
+        krops = notice { imports = [ setup lnd ../modules/deployment/krops.nix ]; };
+        supplied = notice { imports = [ setup lnd ]; nix-bitcoin.setupSecrets = true; };
+        noLnd = notice { imports = [ setup ]; nix-bitcoin.generateSecrets = true; };
+      };
+      expected = { generated = true; krops = true; supplied = false; noLnd = false; };
+    };
     # A switch restarts a unit only when the unit changes. setup-secrets'
     # restart writes the new cert. lnd reads its cert only at start, so it
     # must restart too, and wait for setup-secrets.
@@ -6136,6 +6149,22 @@ else
         || { echo "makeCert made the new cert with another key" >&2; exit 1; }
       [[ $(< lnd-cert-alt-names) == ',DNS:*.example.com' ]] \
         || { echo "makeCert left lnd-cert-alt-names at '$(< lnd-cert-alt-names)'" >&2; exit 1; }
+
+      # Same key and alt names, but only a day left before the cert expires
+      cp lnd-key original-key
+      ${pkgs.openssl}/bin/openssl x509 -in lnd-cert -key lnd-key -days 1 -out short-cert
+      mv short-cert lnd-cert
+      ${lndCertGenerator "*.example.com"}
+      ${pkgs.openssl}/bin/openssl x509 -in lnd-cert -noout -checkend $((30 * 24 * 60 * 60)) >/dev/null \
+        || { echo "makeCert kept the expiring cert" >&2; exit 1; }
+      cmp original-key lnd-key
+      [[ $(${pkgs.openssl}/bin/openssl x509 -in lnd-cert -noout -pubkey) == "$keyPub" ]] \
+        || { echo "makeCert renewed the cert with another key" >&2; exit 1; }
+
+      # Another run must leave the fresh cert alone
+      cp lnd-cert renewed-cert
+      ${lndCertGenerator "*.example.com"}
+      cmp renewed-cert lnd-cert
     )
 
     # The public address read stops the script when the command fails, also after
