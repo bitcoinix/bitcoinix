@@ -26,9 +26,8 @@ RETRY_SECONDS = 60  # the tests set this to 0
 KEV_MIRROR = ("https://raw.githubusercontent.com/cisagov/kev-data/refs/heads/develop/"
               "known_exploited_vulnerabilities.csv")
 NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
-SCAN_TARGET = ("representative node toplevel (secure-node preset: tor, operator, nodeinfo; "
-               "bitcoind + clightning/clnrest + lnd + charge-lnd + electrs + fulcrum + "
-               "btcpayserver/nbxplorer + mempool + rtl + unbeholden-wallet + backups), runtime closure")
+SCAN_TARGET = ("runtime closure of a node with the secure-node preset and all shipped services "
+               "and Core Lightning plugins, except hardware wallets (`test/ci/scan-node.nix`)")
 TRIAGE = [
     "Triage: fix the package upstream in nixpkgs and move the pin (`helper/update-flake.sh`),",
     "or override it in `pkgs/` until nixpkgs catches up; whitelist only vulnix pname collisions",

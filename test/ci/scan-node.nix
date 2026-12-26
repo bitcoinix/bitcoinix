@@ -1,6 +1,6 @@
-# Representative bitcoinix node: the secure-node preset plus the shipped
-# services and backups, i.e. the recommended deployment. Hardware wallets are
-# host tooling, not node services.
+# The secure-node preset plus all shipped services, Core Lightning plugins and
+# backups. This combines optional features to scan their packages, it isn't a
+# recommended config. Hardware wallets are host tooling, not node services.
 #
 # CVE-scan target (test/ci/cve.py): vulnix scans this system's RUNTIME
 # closure, the software a user actually runs (bitcoind, clightning, lnd,
@@ -31,9 +31,20 @@ in
       nix-bitcoin.nodeinfo.enable = true;
       services.backups.enable = true;
       services.bitcoind.enable = true;
+      # Adds i2pd
+      services.bitcoind.i2p = true;
 
       services.clightning.enable = true;
-      services.clightning.plugins.clnrest.enable = true;
+      services.clightning.plugins = {
+        clboss.enable = true;
+        clnrest.enable = true;
+        currencyrate.enable = true;
+        feeadjuster.enable = true;
+        monitor.enable = true;
+        rebalance.enable = true;
+        trustedcoin.enable = true;
+        zmq.enable = true;
+      };
       # Encrypted replication pulls in gocryptfs (and sshfs for remote targets)
       services.clightning.replication = {
         enable = true;
@@ -49,6 +60,15 @@ in
       services.cdk-mintd.enable = true;
       # Include the BIP39 mnemonic generator used for the optional BDK wallet.
       services.cdk-mintd.onchain.enable = true;
+      services.orchard.enable = true;
+      services.unbeholden-lnurl.enable = true;
+      services.unbeholden-lnurl.settings.addresses.scan = {
+        description = "CVE scan";
+        min_sendable = 1000;
+        max_sendable = 1000000;
+      };
+      # Uses the default signet servers. The network doesn't change the package.
+      services.barkd.enable = true;
 
       services.electrs.enable = true;
       services.fulcrum.enable = true;
