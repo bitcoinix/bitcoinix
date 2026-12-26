@@ -68,7 +68,7 @@ let
           If `local.setupDirectory` is disabled, the directory
             - must already exist when `clightning.service` (or `clightning-replication-mounts.service`
               if `encrypt` is `true`) starts.
-            - must have write permissions for the `clightning` user.
+            - must have read and write permissions for the `clightning` user.
 
           This option is also useful if you want to use a custom remote destination,
           like a NFS or SMB share.
@@ -197,16 +197,34 @@ in {
         mainDB=${escapeShellArg mainDB}
         replicaDB=${escapeShellArg replicaDB}
         if [[ ! -s $mainDB ]]; then
-          # Fail when the replica can't be read, e.g. on a dead SSHFS mount.
-          # The check below would take it for a missing one.
-          ls -- "''${replicaDB%/*}" > /dev/null
-        fi
-        if [[ ! -s $mainDB && -s $replicaDB ]]; then
-          echo "Not starting clightning because $mainDB is missing or empty. Starting would overwrite $replicaDB." >&2
-          echo "Run 'systemctl stop clightning' to stop retries. See docs/service/clightning.md." >&2
-          echo "As ${user}, copy the current replica and any SQLite journals into place." >&2
-          echo "To start a new node, move the replica and its journals aside first." >&2
-          exit 1
+          # `find` fails when it can't read the dir or the replica, e.g. on a dead
+          # SSHFS mount. `[[ -s ]]` would take such a replica for a missing one.
+          # SQLite journals can hold data that isn't in the replica yet.
+          replicaName=''${replicaDB##*/}
+          if ! replica=$(${pkgs.findutils}/bin/find -H "''${replicaDB%/*}" -mindepth 1 -maxdepth 1 -size +0 \
+               \( -name "$replicaName" -o -name "$replicaName-wal" -o -name "$replicaName-journal" \)); then
+            echo "Not starting clightning because $mainDB is missing or empty and $replicaDB can't be read." >&2
+            echo "Run 'systemctl stop clightning' to stop retries. See docs/service/clightning.md." >&2
+            exit 1
+          fi
+          if [[ $replica ]]; then
+            echo "Not starting clightning because $mainDB is missing or empty. Starting would overwrite $replicaDB." >&2
+            echo "Run 'systemctl stop clightning' to stop retries. See docs/service/clightning.md." >&2
+            echo "Then restore from the replica as described there, or start a new node as described there." >&2
+            exit 1
+          fi
+          # clightning-replication-mounts stays active when a mount goes away. sshfs
+          # unmounts when its connection drops and `sshOptions` has no `reconnect`.
+          # The dir below the mount point has no replica. Check this last: a mount
+          # that is still there was also there for the check above.
+          for mount in ${toString (optional useSshfs sshfsDir ++ optional cfg.encrypt plaintextDir)}; do
+            if ! ${pkgs.util-linux}/bin/findmnt --mountpoint "$mount" > /dev/null; then
+              echo "Not starting clightning because $mainDB is missing or empty and the replica isn't mounted at $mount." >&2
+              echo "Run 'systemctl stop clightning', then 'systemctl restart clightning-replication-mounts'." >&2
+              echo "See docs/service/clightning.md before you start clightning again." >&2
+              exit 1
+            fi
+          done
         fi
       '';
       # With `encrypt`, clightning writes to gocryptfs, and clightning-replication-mounts

@@ -80,6 +80,12 @@ makeTestVM {
       services.clightning.replication.sshfs.destination = "nb-replication@server:writable";
     };
 
+    # Without `reconnect`, sshfs unmounts when its connection drops
+    replicationRemoteNoReconnect = {
+      imports = [ nodes.replicationRemote ];
+      services.clightning.replication.sshfs.sshOptions = [ "ServerAliveInterval=5" ];
+    };
+
     replicationRemoteEncrypted = {
       imports = [ nodes.replicationRemote ];
       services.clightning.replication.encrypt = true;
@@ -246,6 +252,17 @@ makeTestVM {
           client.succeed("systemctl stop clightning", f"runuser -u clightning -- touch {main_db}")
           client.fail("systemctl start clightning")
           client.succeed(f"test ! -s {main_db}", f"rm {main_db}")
+          # The data can be in a journal, next to an empty replica
+          client.succeed(
+              "systemctl stop clightning",
+              f"runuser -u clightning -- mv {replica_db} {replica_db}-wal",
+          )
+          client.fail("systemctl start clightning")
+          client.succeed(
+              "systemctl stop clightning",
+              f"test ! -e {main_db}",
+              f"runuser -u clightning -- mv {replica_db}-wal {replica_db}",
+          )
           # Cancel automatic restarts while restoring.
           client.succeed(
               "systemctl stop clightning",
@@ -270,6 +287,37 @@ makeTestVM {
           server.succeed("ls /var/backup/nb-replication/writable/lightningd.sqlite3")
           check_dir_modes("/var/cache/clightning-replication")
           check_mount_lifecycle("/var/cache/clightning-replication/sshfs")
+
+      switch_to_system("replicationRemoteNoReconnect")
+      with subtest("a dropped SSHFS connection leaves the remote replica intact"):
+          mountpoint = "/var/cache/clightning-replication/sshfs"
+          main_db = "/var/lib/clightning/bitcoin/lightningd.sqlite3"
+          checksum = "sha256sum /var/backup/nb-replication/writable/lightningd.sqlite3"
+          client.succeed("systemctl stop clightning")
+          before = server.succeed(checksum)
+          client.succeed(f"mv {main_db} /tmp/main-db", f"findmnt --mountpoint {mountpoint}")
+          server.succeed("pkill -KILL -u nb-replication")
+          client.wait_until_fails(f"findmnt --mountpoint {mountpoint}")
+          client.succeed("systemctl is-active clightning-replication-mounts")
+          client.fail("systemctl start clightning")
+          client.succeed(
+              "systemctl stop clightning",
+              f"test ! -e {main_db}",
+          )
+          client.wait_until_succeeds(
+              f"journalctl -u clightning -b | grep -F \"the replica isn't mounted at {mountpoint}\"",
+              timeout=60,
+          )
+          # With the mount back, the guard sees the replica
+          client.succeed("systemctl restart clightning-replication-mounts", f"findmnt --mountpoint {mountpoint}")
+          client.fail("systemctl start clightning")
+          client.succeed("systemctl stop clightning", f"test ! -e {main_db}")
+          client.wait_until_succeeds(
+              f"journalctl -u clightning -b | grep -F 'Starting would overwrite {mountpoint}/lightningd.sqlite3'",
+              timeout=60,
+          )
+          assert server.succeed(checksum) == before
+          client.succeed(f"mv /tmp/main-db {main_db}", "systemctl start clightning")
 
       switch_to_system("replicationRemoteEncrypted")
       with subtest("remote replication encrypted"):

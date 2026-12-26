@@ -208,22 +208,23 @@ yourself with custom permissions.
 ### Restore from a replica
 
 With replication enabled, `clightning` refuses to start if the main database is
-missing or empty and the replica isn't. An older main database can still overwrite
-a newer replica. The steps use the default user, group and data directory.
+missing or empty and there is a replica, or the replica can't be read or isn't mounted.
+An older main database can still overwrite a newer replica. The steps use the default
+user, group and data directory.
 
 1. Run `systemctl stop clightning` as root to stop automatic retries. Keep the
    original node offline. Only restore a replica you know has the latest channel
-   state for this node and network. Otherwise you risk losing funds. To start a
-   new node instead, move the replica and its journals aside as `clightning`. Step 3
-   says where they are.
-2. On a new installation, create the network directory (by default
-   `/var/lib/clightning/bitcoin` on mainnet) with
-   `install -d -o clightning -g clightning -m 700 <dir>`. Restore the matching
-   `hsm_secret` to it, owned by `clightning` and with mode `400`. Move any
+   state for this node and network. Otherwise you risk losing funds.
+2. If the network directory (by default `/var/lib/clightning/bitcoin` on mainnet)
+   is missing, create it with
+   `install -d -o clightning -g clightning -m 700 <dir>`. If it has no `hsm_secret`,
+   restore the matching one to it, owned by `clightning` and with mode `400`. Move any
    leftover `lightningd.sqlite3` and `lightningd.sqlite3-*` files out of that
-   directory, so that an interrupted restore can't mix two databases.
+   directory, so that the restore can't mix two databases.
 3. For SSHFS or encryption, run `systemctl restart clightning-replication-mounts`
-   as root after restoring the replication secrets. Use the replica in
+   as root after restoring the replication secrets. If `local.directory` is on a disk
+   or share of its own, check with `findmnt --mountpoint <mount point>` that it's
+   mounted. Use the replica in
    `/var/cache/clightning-replication/plaintext/` with encryption,
    `/var/cache/clightning-replication/sshfs/` with plain SSHFS, or
    `local.directory` for a plain local replica.
@@ -236,3 +237,7 @@ a newer replica. The steps use the default user, group and data directory.
    rename `lightningd.sqlite3-restore` to `lightningd.sqlite3`.
 5. Run `systemctl start clightning` as root. Skip `lightning-cli emergencyrecover`
    when restoring a current replica.
+
+To start a new node instead, do steps 1 and 3. Then, as `clightning`, move the old
+`hsm_secret`, the replica and its journals to another place, and start `clightning`.
+Keep these files, because they control the funds of the old node.
