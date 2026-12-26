@@ -68,7 +68,7 @@ let
           If `local.setupDirectory` is disabled, the directory
             - must already exist when `clightning.service` (or `clightning-replication-mounts.service`
               if `encrypt` is `true`) starts.
-            - must have write permissions for the `clightning` user.
+            - must have read and write permissions for the `clightning` user.
 
           This option is also useful if you want to use a custom remote destination,
           like a NFS or SMB share.
@@ -127,6 +127,8 @@ let
       sshfsDir
     else
       localDir;
+  mainDB = "${clightning.networkDir}/lightningd.sqlite3";
+  replicaDB = "${destDir}/${replicaFiles.${config.services.bitcoind.network}}";
 
   # systemd splits these path settings at whitespace, unquotes the words and
   # expands `%` specifiers. So quote the path, which keeps it as one word.
@@ -183,14 +185,48 @@ in {
       "d '${localDir}' 0750 ${user} ${group} - -"
       ++ optional useMounts "d '${mountsDir}' 0750 ${user} ${group} - -";
 
-    services.clightning.wallet = let
-      mainDB = "${clightning.networkDir}/lightningd.sqlite3";
-      replicaDB = "${destDir}/${replicaFiles.${config.services.bitcoind.network}}";
-    in "sqlite3://${mainDB}:${replicaDB}";
+    services.clightning.wallet = "sqlite3://${mainDB}:${replicaDB}";
 
     systemd.services.clightning = {
       bindsTo = mkIf useMounts [ "clightning-replication-mounts.service" ];
       unitConfig = localDirMounts;
+      # With no main database, lightningd would create an empty one and copy
+      # it over the replica. An interrupted first start can leave an empty file.
+      # Only the mounting user can see the files on FUSE.
+      preStart = mkBefore ''
+        mainDB=${escapeShellArg mainDB}
+        replicaDB=${escapeShellArg replicaDB}
+        if [[ ! -s $mainDB ]]; then
+          # `find` fails when it can't read the dir or the replica, e.g. on a dead
+          # SSHFS mount. `[[ -s ]]` would take such a replica for a missing one.
+          # SQLite journals can hold data that isn't in the replica yet.
+          replicaName=''${replicaDB##*/}
+          if ! replica=$(${pkgs.findutils}/bin/find -H "''${replicaDB%/*}" -mindepth 1 -maxdepth 1 -size +0 \
+               \( -name "$replicaName" -o -name "$replicaName-wal" -o -name "$replicaName-journal" \)); then
+            echo "Not starting clightning because $mainDB is missing or empty and $replicaDB can't be read." >&2
+            echo "Run 'systemctl stop clightning' to stop retries. See docs/service/clightning.md." >&2
+            exit 1
+          fi
+          if [[ $replica ]]; then
+            echo "Not starting clightning because $mainDB is missing or empty. Starting would overwrite $replicaDB." >&2
+            echo "Run 'systemctl stop clightning' to stop retries. See docs/service/clightning.md." >&2
+            echo "Then restore from the replica as described there, or start a new node as described there." >&2
+            exit 1
+          fi
+          # clightning-replication-mounts stays active when a mount goes away. sshfs
+          # unmounts when its connection drops and `sshOptions` has no `reconnect`.
+          # The dir below the mount point has no replica. Check this last: a mount
+          # that is still there was also there for the check above.
+          for mount in ${toString (optional useSshfs sshfsDir ++ optional cfg.encrypt plaintextDir)}; do
+            if ! ${pkgs.util-linux}/bin/findmnt --mountpoint "$mount" > /dev/null; then
+              echo "Not starting clightning because $mainDB is missing or empty and the replica isn't mounted at $mount." >&2
+              echo "Run 'systemctl stop clightning', then 'systemctl restart clightning-replication-mounts'." >&2
+              echo "See docs/service/clightning.md before you start clightning again." >&2
+              exit 1
+            fi
+          done
+        fi
+      '';
       # With `encrypt`, clightning writes to gocryptfs, and clightning-replication-mounts
       # writes the local dir
       serviceConfig.ExecStartPre = mkIf (setsLocalDirMode && !cfg.encrypt) localDirMode;

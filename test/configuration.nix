@@ -5936,6 +5936,40 @@ let
       ];
       expected = [ 0 1 1 0 ];
     };
+    testReplicationGuardUsesWalletPaths = let
+      checksPaths = network: replication: let
+        config = evaluate {
+          imports = [ (clightningReplication replication) ];
+          services.bitcoind.network = network;
+          services.clightning.dataDir = "/srv/cln";
+        };
+        paths = lib.splitString ":" (lib.removePrefix "sqlite3://" config.services.clightning.wallet);
+      in lib.all (path: lib.hasInfix (lib.escapeShellArg path) config.systemd.services.clightning.preStart) paths;
+      localDir.local.directory = "/mnt/replica disk $name";
+      remote.sshfs.destination = "user@host:dir";
+    in {
+      expr = [
+        (checksPaths "mainnet" localDir)
+        (checksPaths "signet" remote)
+        (checksPaths "testnet4" (localDir // { encrypt = true; }))
+        (checksPaths "regtest" (remote // { encrypt = true; }))
+      ];
+      expected = [ true true true true ];
+    };
+    testVersioningClightningReplica = let
+      phrase = "clightning now refuses to start if the main database is missing";
+      local = clightningReplication { local.directory = "/mnt/replica"; };
+    in {
+      expr = {
+        enabled = hasNoticeAt "0.2.2" phrase local;
+        disabled = hasNoticeAt "0.2.2" phrase { services.clightning.enable = true; };
+        acknowledged = hasNoticeAt "0.2.3" phrase {
+          imports = [ local ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = { enabled = true; disabled = false; acknowledged = false; };
+    };
     # Before 0.2.1, group clightning could write the replication dirs
     testVersioningClightningReplicationDirs = let
       phrase = "can no longer write the Core Lightning replication";

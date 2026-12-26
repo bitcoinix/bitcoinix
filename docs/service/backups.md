@@ -27,10 +27,17 @@ the SQLite files set by `services.clightning.wallet` and each network's replica
 at the configured replication destination. The daemons write these files while
 the backup runs, so a copy can be torn. A copy is also outdated as soon as a channel changes.
 A node that runs from an outdated channel database can broadcast a revoked channel
-state, and the peer can then take all funds in that channel. Never restore a copied
-channel database. Backups made before bitcoinix 0.2.0 contain them.
+state, and the peer can then take all funds in that channel. Never restore a channel
+database from a periodic backup. Backups made before bitcoinix 0.2.0 contain them.
 
-To recover Lightning funds, use these files from the backup instead. Both ways ask
+If you have a current Core Lightning replica,
+[restore from the replica](clightning.md#restore-from-a-replica) before starting
+Core Lightning and skip its emergency recovery below. If the replica may be
+outdated, run `systemctl stop clightning` as root, then move the replica and its
+journals aside as the `clightning` user. The restore steps say where they are. Keep
+`clightning` stopped until the recovery files are in place.
+
+For emergency recovery, use these files from the backup. Both methods ask
 each peer to force close its channel, so they need the peer to be reachable. They
 get back settled funds, but not funds in pending payments.
 
@@ -47,7 +54,7 @@ get back settled funds, but not funds in pending payments.
   first starts on the node. Then run `lightning-cli emergencyrecover`. See Core
   Lightning's [recovery guide](https://docs.corelightning.org/docs/recovery).
 
-For a copy of the Core Lightning database that's always current, use
+For a live copy of the Core Lightning database, use
 [database replication](clightning.md#core-lightning-database-replication). When Core Lightning
 stores its database in PostgreSQL, don't add it to
 `services.backups.postgresqlDatabases`. Its dump is an outdated copy of the channel
