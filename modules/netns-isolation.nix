@@ -385,18 +385,32 @@ in {
           ${iptables} -w -P OUTPUT DROP
           ${iptables} -w -A OUTPUT -d ${allowedAddresses} -j ACCEPT
         '';
+        # Link deletion is implicit in netns deletion, but it sometimes only happens
+        # after `netns delete` finishes. Add an extra `link del` to ensure that
+        # the link is deleted before the service stops, which is needed for service
+        # restart to succeed.
+        # Run in ExecStopPost rather than preStop (ExecStop) so a failed start also
+        # cleans up the namespace and veth pair instead of leaving them behind and
+        # breaking later starts.
+        stop = ''
+          if [ -e /run/netns/${netnsName} ]; then
+            ${ip} netns delete ${netnsName}
+          fi
+          ${ip} link del ${peer} 2> /dev/null || true
+        '';
         script = name: src: pkgs.writers.writeDash name ''
           set -e
           ${src}
         '';
         setupScript = script "setup" setup;
+        stopScript = script "stop" stop;
       in {
         "${n}" = {
           serviceConfig.NetworkNamespacePath = "/var/run/netns/${netnsName}";
-          # A changed setup script restarts netns-${n}, which stops this
-          # service because it requires netns-${n}. Restart this service
-          # too, so that a switch starts it again.
-          restartTriggers = [ setupScript ];
+          # A changed setup or stop script restarts netns-${n}, which stops this
+          # service because it requires netns-${n}. Restart this service too,
+          # so that a switch starts it again.
+          restartTriggers = [ setupScript stopScript ];
         };
 
         "netns-${n}" = rec {
@@ -408,16 +422,8 @@ in {
             Type = "oneshot";
             RemainAfterExit = true;
             ExecStart = setupScript;
+            ExecStopPost = stopScript;
           };
-          # Link deletion is implicit in netns deletion, but it sometimes only happens
-          # after `netns delete` finishes. Add an extra `link del` to ensure that
-          # the link is deleted before the service stops, which is needed for service
-          # restart to succeed.
-          preStop = ''
-            ${ip} netns delete ${netnsName}
-            ${ip} link del ${peer} 2> /dev/null || true
-          '';
-
         };
       };
     in
