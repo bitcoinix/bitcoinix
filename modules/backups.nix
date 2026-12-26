@@ -585,6 +585,12 @@ in {
         enable = mkIf (cfg.postgresqlDatabases != []) true;
         databases = cfg.postgresqlDatabases;
       };
+      # duplicity starts these dumps itself. A dump moves the previous file away
+      # first, so one that a timer starts during a backup can make duplicity skip
+      # the database without an error.
+      systemd.timers = listToAttrs (map (db:
+        nameValuePair "postgresqlBackup-${db}" { enable = mkDefault false; }
+      ) cfg.postgresqlDatabases);
 
       nix-bitcoin.secrets.backup-encryption-env = {
         user = "root";
