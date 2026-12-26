@@ -88,13 +88,23 @@ let nbLib = config.nix-bitcoin.lib; in {
         defaultText = "(See source)";
       };
 
-      # A helper for using doas instead of sudo when doas is enabled
+      # Runs a command as another user: `${runAsUserCmd} <user> <command>...`.
+      # Uses doas instead of sudo when doas is enabled.
+      # NixOS lets root keep its environment with doas, and the user can read it in
+      # /proc while the command runs. So root switches the user like
+      # `runAsUserIfRoot`, which passes on only PATH and TERM.
       runAsUserCmd = mkOption {
         internal = true;
         readOnly = true;
-        default = if config.security.doas.enable
-                  then "doas -u"
-                  else "sudo -u";
+        default = pkgs.writers.writeBash "run-as-user" ''
+          user=$1
+          shift
+          if [[ $EUID == 0 ]]; then
+            exec ${pkgs.coreutils}/bin/env -i PATH="$PATH" ''${TERM:+"TERM=$TERM"} \
+              ${pkgs.util-linux}/bin/runuser -u "$user" -- "$@"
+          fi
+          exec ${if config.security.doas.enable then "doas" else "sudo"} -u "$user" -- "$@"
+        '';
         defaultText = "(See source)";
       };
     };

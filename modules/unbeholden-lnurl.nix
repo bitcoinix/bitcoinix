@@ -267,7 +267,7 @@ let
   listVouchers = pkgs.writers.writeBashBin "unbeholden-lnurl-vouchers" ''
     # A relative key file starts at the data dir, as for the service
     cd ${escapeShellArg cfg.dataDir} || exit
-    exec ${runuser} -u ${cfg.user} -- \
+    exec ${nbLib.runAsUserIfRoot cfg.user} \
       ${getExe cfg.package} -config ${configFile} -list-vouchers
   '';
   removeNulls = value:

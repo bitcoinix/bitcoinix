@@ -395,6 +395,10 @@ def check_lightning_cli_config(data_dir, user):
 def test_lnd():
     assert_running("lnd")
     info = succeed_json("runuser -u operator -- lncli getinfo")
+    assert succeed_json("lncli getinfo")["identity_pubkey"] == info["identity_pubkey"]
+    # lncli, lndconnect and barkd-cli don't pass root's environment to the service user
+    env = succeed(f"TEST_SECRET=leaked {test_data['runAsUserCmd']} lnd env")
+    assert "PATH=" in env and "TEST_SECRET" not in env, env
     assert info["version"], info
     assert_no_failure("lnd")
 
