@@ -47,8 +47,8 @@ should be reported to the respective upstream project first.
 ## Dependency CVE scan
 
 A CI job runs every Monday and Thursday at 06:00 UTC. It scans the runtime closure of a
-representative node (the secure-node preset with all shipped services, defined in
-`test/ci/scan-node.nix`) for known CVEs with
+representative node (the secure-node preset with all shipped services except hardware
+wallets, defined in `test/ci/scan-node.nix`) for known CVEs with
 [vulnix](https://github.com/nix-community/vulnix). These are known issues in upstream
 packages, not private reports.
 
