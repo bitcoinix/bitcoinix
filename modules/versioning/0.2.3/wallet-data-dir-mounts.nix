@@ -5,11 +5,15 @@ let
   asPath = path: /. + builtins.unsafeDiscardStringContext (toString path);
   mounts = map (fs: asPath fs.mountPoint) (lib.attrValues config.fileSystems)
     ++ map (mount: asPath mount.where) (lib.filter (mount: mount.enable) config.systemd.mounts);
-  affected = name: let
-    service = config.services.${name};
-    # The wallets of lnd and clightning are in `networkDir`, below `dataDir`
-    dir = asPath (service.networkDir or service.dataDir);
-  in service.enable && lib.any (mount: mount != /. && lib.path.hasPrefix mount dir) mounts;
+  # The dirs in `RequiresMountsFor` of each service
+  dirs = with config.services; {
+    lnd = [ lnd.networkDir "${toString lnd.dataDir}/graph/${bitcoind.network}" ];
+    clightning = [ clightning.networkDir ];
+    barkd = [ barkd.dataDir ];
+  };
+  affected = name: config.services.${name}.enable && lib.any (dir:
+    lib.any (mount: mount != /. && lib.path.hasPrefix mount (asPath dir)) mounts
+  ) dirs.${name};
   services = lib.filter affected [ "lnd" "clightning" "barkd" ];
 in
 {
@@ -17,8 +21,12 @@ in
   message = ''
     Wallet services now require the mounts for their data directories.
     This applies to ${lib.concatMapStringsSep ", " (name: "`services.${name}.dataDir`") services}.
-    Check that the mounted disk contains the expected wallet data before starting
-    the service. A failed mount blocks startup even with `nofail`. Starting the
-    service also pulls in `noauto` mounts.
+    Deploying restarts these services and mounts a missing disk first. A service that
+    now runs from the directory below the mount point would then use the wallet and
+    channel state on the disk, which can be older, or create a new wallet there.
+    An older channel state can lose the funds in the channels. Before you deploy, do
+    the checks in "Wallet services wait for their data disks" in the upgrade notes.
+    From now on, a failed mount blocks startup even with `nofail`, and starting the
+    service also starts `noauto` mounts.
   '';
 }

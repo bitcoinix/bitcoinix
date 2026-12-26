@@ -5977,7 +5977,8 @@ let
       expr = map (name: (evaluate {
         services.${name} = { enable = true; dataDir = "/mnt/wallet disk %i"; };
       }).systemd.services.${name}.unitConfig.RequiresMountsFor) [ "lnd" "clightning" "barkd" ];
-      expected = map (dir: [ ''"/mnt/wallet disk %%i${dir}"'' ]) [ "/chain/bitcoin/mainnet" "/bitcoin" "" ];
+      expected = map (map (dir: ''"/mnt/wallet disk %%i${dir}"''))
+        [ [ "/chain/bitcoin/mainnet" "/graph/mainnet" ] [ "/bitcoin" ] [ "" ] ];
     };
     # Without its disk, a local replica would land on the disk below the mount point
     testReplicationRequiresLocalMounts = let
@@ -6059,6 +6060,7 @@ let
         };
         below = notice { fileSystems."/var/lib" = disk; services.clightning.enable = true; };
         network = notice { fileSystems."/var/lib/lnd/chain" = disk; services.lnd.enable = true; };
+        graph = notice { fileSystems."/var/lib/lnd/graph" = disk; services.lnd.enable = true; };
         storePath = notice { fileSystems.chroot = disk // { mountPoint = "/srv${pkgs.hello}"; }; services.lnd.enable = true; };
         native = notice {
           systemd.mounts = [ { what = disk.device; where = "/mnt/wallet"; type = disk.fsType; } ];
@@ -6073,7 +6075,7 @@ let
         };
       };
       expected = {
-        onlyLnd = true; below = true; network = true; native = true;
+        onlyLnd = true; below = true; network = true; graph = true; native = true;
         storePath = false; default = false; sibling = false; disabled = false; acknowledged = false;
       };
     };
