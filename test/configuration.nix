@@ -4594,6 +4594,43 @@ let
         none = [ true true false ];
       };
     };
+    # Only duplicity starts the dumps of its databases
+    testBackupsDisableDumpTimers = let
+      timers = module: lib.mapAttrs (_: timer: timer.enable) (lib.filterAttrs
+        (name: _: lib.hasPrefix "postgresqlBackup-" name) (evaluate {
+          imports = [ module ];
+          services.btcpayserver.enable = true;
+          services.backups.enable = true;
+          services.postgresqlBackup.databases = [ "other" ];
+        }).systemd.timers);
+    in {
+      expr = {
+        default = timers {};
+        kept = timers { systemd.timers.postgresqlBackup-nbxplorer.enable = true; };
+      };
+      expected = {
+        default = { postgresqlBackup-btcpaydb = false; postgresqlBackup-nbxplorer = false; postgresqlBackup-other = true; };
+        kept = { postgresqlBackup-btcpaydb = false; postgresqlBackup-nbxplorer = true; postgresqlBackup-other = true; };
+      };
+    };
+    testVersioningBackupsDumpTimers = let
+      phrase = "no longer dumped to `/var/backup/postgresql` every night";
+      notice = module: hasNoticeAt "0.2.2" phrase {
+        imports = [ module ];
+        services.btcpayserver.enable = true;
+      };
+    in {
+      expr = {
+        manual = notice { services.backups.enable = true; };
+        scheduled = notice { services.backups = { enable = true; frequency = "daily"; }; };
+        kept = notice {
+          services.backups.enable = true;
+          systemd.timers = lib.genAttrs [ "postgresqlBackup-btcpaydb" "postgresqlBackup-nbxplorer" ] (_: { enable = true; });
+        };
+        noBackups = notice {};
+      };
+      expected = { manual = true; scheduled = false; kept = false; noBackups = false; };
+    };
     # duplicity applies the first matching entry, so these exclusions also win over `extraFiles`
     testBackupsExcludeChannelDatabasesFirst = let
       # The first block of the filelist, before `extraFiles`
