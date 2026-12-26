@@ -343,6 +343,7 @@ let
       };
 
       tests.lnd = cfg.lnd.enable;
+      test.data.runAsUserCmd = config.nix-bitcoin.runAsUserCmd;
       tests.lnd-wallet-init = cfg.lnd.enable;
       test.data.lnd-wallet-init = if cfg.lnd.enable then {
         inherit (cfg.lnd) dataDir networkDir user group;
