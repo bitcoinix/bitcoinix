@@ -111,6 +111,21 @@ In the module of the `flake.nix` example, which is a plain attribute set, use th
 })
 ```
 
+## Wallet data directories on separate mounts
+
+If `lnd`, `clightning` or `barkd` stores its wallet on a separate disk or share,
+declare the mount in `fileSystems` or `systemd.mounts`. For a new wallet, set
+`dataDir` to the mount point or a directory below it. With an existing wallet, keep
+`dataDir`, since a mount anywhere on the path to the wallet works and another
+`dataDir` would start a new wallet. systemd doesn't follow symlinks here, so the path
+must not have any. If `services.clightning.wallet` names a database in
+another directory than the network directory in `dataDir`, also add its directory to
+`systemd.services.clightning.unitConfig.RequiresMountsFor`. The service pulls in
+`noauto` mounts and stays stopped if a mount fails, even with `nofail`.
+Without a mount unit it can create a new wallet on the underlying filesystem.
+On a new disk, create `dataDir` yourself, owned by the service's user and group,
+because `systemd-tmpfiles` can run before a `nofail` disk is mounted.
+
 ## Raw service configuration (`extraConfig`)
 
 Prefer dedicated NixOS options when available. Settings you supply through
