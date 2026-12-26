@@ -39,11 +39,11 @@
     "nixos-infra": {
       "flake": false,
       "locked": {
-        "lastModified": 1797093846,
-        "narHash": "sha256-5MWNSDC9UQDHuKe4Gd0SB0gL+iYJHXSy59fley7nrQw=",
+        "lastModified": 1797871440,
+        "narHash": "sha256-9SvafUlq5lZxuXru+ZZHYzKvqyecUqsZUdXHtNJZ22U=",
         "owner": "NixOS",
         "repo": "infra",
-        "rev": "0a05bde7872e08ba12892034e67a1ab037e4e9b4",
+        "rev": "1eb3541aa124fb013d76ba1f7a5ed892c5d7d0ce",
         "type": "github"
       },
       "original": {
@@ -62,11 +62,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1797596366,
-        "narHash": "sha256-DgAV40Uwo5TgyQr9eT7BWkJw6hosnxHQ7Ok2iGSbr+c=",
+        "lastModified": 1798201216,
+        "narHash": "sha256-6qsoFFEkKWYES5n9D1Bn+fIqRUSUwJ+NOm3dhivZHBI=",
         "owner": "nixos",
         "repo": "nixos-search",
-        "rev": "0169479485c8d3beecda6c67160c3ff8b0cc3fd4",
+        "rev": "5629cc35ce05289e3f3c34921c25cbc76445f63a",
         "type": "github"
       },
       "original": {
