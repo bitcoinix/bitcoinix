@@ -85,6 +85,8 @@ Server copies the rune to `clightning-rune` in its data dir and revokes all othe
 with this comment. BTCPay Server pins clnrest's certificate, `server.pem` in clnrest's
 cert dir. When Core Lightning starts with another certificate, it restarts BTCPay Server.
 
+The script gives everything that it runs as Core Lightning's user 60 seconds in total.
+If it can't read the stored rune, it stops before revoking any runes.
 When the copying fails, BTCPay Server starts with the copies that it has and logs the
 error. The rune is copied first, so a failure can leave a new rune with the old
 certificate. While a copy is missing, empty, unreadable or invalid, for example on its
@@ -92,7 +94,7 @@ first start while Core Lightning is down, BTCPay Server starts without its Light
 and Core Lightning's next start restarts it. That start also restarts BTCPay Server when
 its rune copy differs from the stored rune. When the copying fails while Core Lightning
 runs, fix the cause and run `systemctl restart btcpayserver`. Until then, BTCPay Server
-keeps a revoked rune or runs without its Lightning node.
+can keep using a valid copy, keep a revoked rune or run without its Lightning node.
 
 To revoke the rune, for example after a leak, run `lightning-cli blacklistrune <id> <id>`
 with the `unique_id` that `lightning-cli showrunes` shows for it. Then, while Core

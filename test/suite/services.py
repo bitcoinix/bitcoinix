@@ -554,8 +554,9 @@ def test_btcpayserver():
         assert rune == succeed(f"cat {cln['networkDir']}/btcpayserver-rune").rstrip("\n")
         cert = clnrest_cert_file(cln, "server.pem")
         fingerprint = succeed(f"openssl x509 -noout -fingerprint -sha256 -in {cert}").strip().split("=", 1)[1]
-        env = succeed("tr '\\0' '\\n' </proc/$(systemctl show -P MainPID btcpayserver)/environ"
-                      " | grep ^BTCPAY_BTCLIGHTNING=")
+        read_env = ("tr '\\0' '\\n' </proc/$(systemctl show -P MainPID btcpayserver)/environ"
+                    " | grep ^BTCPAY_BTCLIGHTNING=")
+        env = succeed(read_env)
         assert env == (f"BTCPAY_BTCLIGHTNING=type=clightning;server=https://{ip('clightning')}:{cln['port']}/;"
                        f"runefilepath={rune_file};certthumbprint={fingerprint}\n"), env
 
@@ -586,6 +587,39 @@ def test_btcpayserver():
         succeed(f"rm {data['dataDir']}/.jq")
         assert succeed(runes) == before, (before, succeed(runes))
         assert succeed(f"cat {rune_file}").rstrip("\n") == rune
+
+        def check_timeout():
+            """Start BTCPay while clightning holds its rune script. It must start in
+            time, with its existing copies and without a process of clightning."""
+            succeed("timeout 80 systemctl start btcpayserver")
+            machine.wait_until_succeeds(
+                current_run_log_has_string("btcpayserver", "Timed out preparing BTCPay Server"), timeout=30)
+            users = unit_users("btcpayserver")
+            assert users == {"btcpayserver"}, users
+            machine.wait_until_succeeds(current_run_log_has_string("btcpayserver", "Now listening on"), timeout=60)
+            assert succeed(read_env) == env
+            assert succeed(f"cat {rune_file}").rstrip("\n") == rune
+
+        # A hanging RPC
+        succeed("systemctl stop btcpayserver")
+        try:
+            succeed("systemctl kill -s STOP clightning")
+            check_timeout()
+        finally:
+            succeed("systemctl kill -s CONT clightning")
+
+        # clightning's user replaces the cert with a FIFO and stops the reader that
+        # blocks on it. `[d]` keeps the pattern from matching the test's own shell.
+        reader = f"-u {cln['user']} -f 'hea[d] -c 65536 {cert}'"
+        succeed("systemctl stop btcpayserver", f"mv {cert} {cert}.saved")
+        try:
+            succeed(f"runuser -u {cln['user']} -- mkfifo {cert}",
+                    "systemctl start --no-block btcpayserver")
+            machine.wait_until_succeeds(f"pkill -STOP {reader}", timeout=15)
+            check_timeout()
+        finally:
+            succeed(f"pkill -KILL {reader} || true", f"mv -fT {cert}.saved {cert}")
+        assert succeed(runes) == before
     # Test web server response
     assert_matches(f"curl -fsS -L {ip('btcpayserver')}:23000", "Welcome to BTCPay Server")
 

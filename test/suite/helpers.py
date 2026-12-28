@@ -59,6 +59,11 @@ def current_run_log_has_string(unit, str):
     invocation = f"$(systemctl show -p InvocationID --value {unit})"
     return f"journalctl -b --output=cat _SYSTEMD_INVOCATION_ID={invocation} --grep='{str}'"
 
+def unit_users(unit):
+    """The users that run the processes in the unit's cgroup"""
+    cgroup = succeed(f"systemctl show -P ControlGroup {unit}").strip()
+    return set(succeed(f"ps -o user:32= -p $(paste -sd, /sys/fs/cgroup{cgroup}/cgroup.procs)").split())
+
 def assert_no_failure(unit):
     """Unit should not have failed since the system is running"""
     machine.fail(log_has_string(unit, "Failed with result"))

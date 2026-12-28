@@ -146,8 +146,10 @@ let
     storedRune = "${clightning.networkDir}/${name}-rune";
   in nbLib.rootScript "${name}-create-clnrest-rune-file" ''
     ${nbLib.installAsUser user group}
+    # Leaves time for the service's startup within systemd's 90 s
+    ${nbLib.runAsBounded { seconds = 60; task = "preparing ${label}'s clnrest credentials"; }}
     asClightning() {
-      ${pkgs.util-linux}/bin/runuser -u ${clightning.user} -- "$@"
+      runAs ${clightning.user} "$@"
     }
     cli() {
       asClightning ${clightning.cli}/bin/lightning-cli "$@"
@@ -157,23 +159,40 @@ let
 
     # Create the service's rune once and keep it, see `runeAction`.
     # Pass the rune to jq in a file: arguments are visible to all local users.
+    # lightning-cli can succeed without an answer, which must not count as "create".
     checkRune() {
       local actions
       if ! actions=$(cli showrunes | $jq -r --rawfile rune <(printf '%s' "$rune") \
                        --argjson want "$restrictions" --arg marker ${escapeShellArg marker} \
-                       -f ${runeAction}); then
+                       -f ${runeAction}) ||
+         [[ ''${actions%%$'\n'*} != @(keep|create) ]]; then
         echo "Error: Can't check ${label}'s rune" >&2
         exit 1
       fi
       { read -r action; mapfile -t earlierRunes; } <<< "$actions"
     }
-    rune=$(asClightning head -c 65536 '${storedRune}' 2>/dev/null || true)
+    # Only an absent directory entry means no rune. A failed lookup or read
+    # must stop the script before checkRune can schedule a valid rune for revocation.
+    # The trailing /. also searches the directory when its name is a symlink.
+    kind=$(asClightning ${pkgs.findutils}/bin/find '${clightning.networkDir}/.' \
+      -maxdepth 1 -name '${name}-rune' -printf %y)
+    rune=
+    if [[ $kind ]]; then
+      if [[ $kind != f ]]; then
+        echo "Error: '${storedRune}' is not a regular file." >&2
+        exit 1
+      fi
+      rune=$(asClightning head -c 65536 '${storedRune}')
+    fi
     checkRune
     # Revoke the service's earlier runes before it creates a new one, so that a
     # failed start revokes them too
     for id in "''${earlierRunes[@]}"; do
       echo "Revoke ${label}'s earlier rune with unique ID $id"
-      cli blacklistrune "$id" "$id" > /dev/null
+      if ! response=$(cli blacklistrune "$id" "$id"); then
+        echo "Error: Can't revoke ${label}'s rune with unique ID $id: $response" >&2
+        exit 1
+      fi
     done
     if [[ $action != keep ]]; then
       if [[ $rune ]]; then

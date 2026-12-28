@@ -205,45 +205,34 @@ let
       restart "${name}'s cert differs from the cert that BTCPay Server pinned."
     fi
   '';
-  # Bash code for the root scripts that run at clightning's start. It defines
-  # `readAs <user> <file>`, which prints up to 64 KiB of the file, read as the
-  # user who can write its dir. The user's own processes, like a reader blocked
-  # on a FIFO in place of the file or one that the user stopped, must not hold
-  # clightning's start. So root bounds the read, and the reader writes to a temp
-  # file of root's instead of the pipe that the caller waits on.
-  readAs = let
-    coreutils = "${pkgs.coreutils}/bin";
-  in ''
-    readTmp=$(${coreutils}/mktemp)
-    trap 'rm -f "$readTmp"' EXIT
+  # Bash code for the root scripts that run at clightning's start, which they must
+  # not hold. `readAs <user> <file>` prints up to 64 KiB of the file, read as the
+  # user who can write its dir.
+  readAs = seconds: ''
+    ${nbLib.runAsBounded { inherit seconds; task = "checking BTCPay Server's clnrest credentials"; }}
     readAs() {
-      ${coreutils}/timeout -k 2 10 ${pkgs.util-linux}/bin/runuser -u "$1" -- \
-        ${coreutils}/head -c 65536 -- "$2" > "$readTmp" || return
-      ${coreutils}/cat "$readTmp"
+      runAs "$1" ${pkgs.coreutils}/bin/head -c 65536 -- "$2"
     }
   '';
   # BTCPay's client rejects a rune copy that differs from clightning's stored
   # rune, for example a truncated one, and its cert pin can still match. So
   # restart BTCPay, whose start rewrites the copy. Compare without whitespace.
   checkRuneCopy = ''
-    ${readAs}
+    ${readAs 10}
     stored=$(readAs ${cfg.clightning.user} '${storedRune}') || stored=
     copy=$(readAs ${cfg.btcpayserver.user} '${runeCopy}') || copy=
-    if [[ ! $copy || ''${copy//[[:space:]]/} != "''${stored//[[:space:]]/}" ]]; then
+    copy=''${copy//[[:space:]]/}
+    if [[ ! $copy || $copy != "''${stored//[[:space:]]/}" ]]; then
       restart "BTCPay Server's rune copy differs from Core Lightning's stored rune."
       exit 0
     fi
   '';
   # Root asks clightning and reads clnrest's cert as the clightning user, who
   # can write lightningd's RPC socket and clnrest's cert dir. Ask clightning
-  # for clnrest's cert dir, which `clnrest-certs` can change. The timeout keeps
-  # a hanging RPC from failing clightning's start.
+  # for clnrest's cert dir, which `clnrest-certs` can change.
   printClnrestCert = nbLib.script "btcpayserver-print-clnrest-cert" ''
-    ${readAs}
-    asClightning() {
-      ${pkgs.util-linux}/bin/runuser -u ${cfg.clightning.user} -- "$@"
-    }
-    if ! response=$(asClightning ${pkgs.coreutils}/bin/timeout 60 \
+    ${readAs 60}
+    if ! response=$(runAs ${cfg.clightning.user} \
                       ${cfg.clightning.cli}/bin/lightning-cli listconfigs clnrest-certs) ||
        ! cert=$(${clnrest.serverCertPathFromConfigs} <<< "$response"); then
       echo "Error: Can't get clnrest's cert dir from clightning: $response" >&2

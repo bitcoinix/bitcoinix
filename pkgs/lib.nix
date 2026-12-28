@@ -237,6 +237,57 @@ let
     ${src}
   ''}";
 
+  # Bash code for root scripts that run commands as users who may be compromised.
+  # It defines `runAs <user> <command>...`, which prints the command's output.
+  # The user can stop the command, or change what it talks to. So root bounds the
+  # size of each output and the time of all calls together, `seconds` from here on.
+  # `task` completes the error message "Timed out ...".
+  runAsBounded = { seconds, task }: let
+    coreutils = "${pkgs.coreutils}/bin";
+    utilLinux = "${pkgs.util-linux}/bin";
+    # clightning's `showrunes` also lists revoked runes, and needs about 12 KiB for
+    # each rune with many methods. Root's bash and jq process 4 MiB in about a second.
+    maxOutputMiB = 4;
+  in ''
+    # Seconds since boot, which don't jump when the wall clock changes
+    read -r up _ < /proc/uptime
+    deadline=$(( ''${up%.*} + ${toString seconds} ))
+    # - The output goes to a file, because a stopped command would hold a pipe open.
+    # - `setpriv` execs the command, so `timeout` watches it directly. `runuser` would
+    #   stay in between, and stop itself when the command is stopped.
+    # - `env -i` keeps the caller's environment from the user.
+    # - `env -C /`, because `find` fails when the user can't access the working directory.
+    # - lightning-cli ignores write errors, so the signal must end it at the size limit.
+    runAs() (
+      user=$1
+      shift
+      gid=$(${coreutils}/id -g "$user") || exit
+      read -r up _ < /proc/uptime || exit
+      remaining=$(( deadline - ''${up%.*} ))
+      status=124
+      if (( remaining > 0 )); then
+        output=$(${coreutils}/mktemp) || exit
+        trap '${coreutils}/rm -f "$output"' EXIT
+        status=0
+        ${coreutils}/timeout -k 2 "$remaining" \
+          ${coreutils}/env -C / -i --default-signal=XFSZ PATH="$PATH" HOME=/var/empty \
+          ${utilLinux}/prlimit --fsize=${toString (maxOutputMiB * 1024 * 1024)} \
+          ${utilLinux}/setpriv --reuid="$user" --regid="$gid" --init-groups \
+          -- "$@" > "$output" || status=$?
+        # With status 1, lightning-cli prints lightningd's error, which the callers show
+        if (( status <= 1 )); then
+          ${coreutils}/cat "$output" || exit
+        fi
+      fi
+      case $status in
+        124|137) echo "Error: Timed out ${task}." >&2 ;;
+        # 128 + SIGXFSZ
+        153) echo "Error: The output of '$1' exceeds ${toString maxOutputMiB} MiB." >&2 ;;
+      esac
+      exit "$status"
+    )
+  '';
+
   # Bash code for root scripts that copy a credential to a dir of `user`.
   # The source dir can be writable by the user that owns the source, and the
   # destination dir by `user`, so either of them could place symlinks there.

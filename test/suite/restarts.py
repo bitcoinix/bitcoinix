@@ -734,7 +734,8 @@ def test_btcpayserver_clnrest_cert():
             "systemctl restart clightning")
     new = cert_fingerprint(cert)
     assert new != old, "clnrest kept its cert"
-    succeed(current_run_log_has_string("clightning", "cert differs from the cert that BTCPay Server pinned"))
+    machine.wait_until_succeeds(
+        current_run_log_has_string("clightning", "cert differs from the cert that BTCPay Server pinned"), timeout=30)
     wait_for_btcpayserver_pin(new)
 
     # clightning's start leaves BTCPay running when clnrest's cert is the pinned one
@@ -763,15 +764,18 @@ def test_btcpayserver_clnrest_cert():
     }
     for case, change_copies in cases.items():
         with machine.nested(case):
-            succeed("systemctl stop clightning", change_copies,
+            # This test starts BTCPay more often than its start limit may allow
+            succeed("systemctl reset-failed btcpayserver", "systemctl stop clightning", change_copies,
                     # Otherwise BTCPay's `wants` would start clightning too
                     "systemctl restart --job-mode=ignore-requirements btcpayserver")
             machine.wait_until_succeeds(current_run_log_has_string("btcpayserver", "Now listening on"))
-            succeed(current_run_log_has_string("btcpayserver", "Start BTCPay Server without its Lightning node"),
-                    f"! {environ} | grep -q ^BTCPAY_BTCLIGHTNING=")
+            machine.wait_until_succeeds(
+                current_run_log_has_string("btcpayserver", "Start BTCPay Server without its Lightning node"), timeout=30)
+            succeed(f"! {environ} | grep -q ^BTCPAY_BTCLIGHTNING=")
             assert_full_match("systemctl is-active clightning || true", "inactive\n")
             succeed("systemctl start clightning")
-            succeed(current_run_log_has_string("clightning", "BTCPay Server runs without its Lightning node"))
+            machine.wait_until_succeeds(
+                current_run_log_has_string("clightning", "BTCPay Server runs without its Lightning node"), timeout=30)
             wait_for_btcpayserver_pin(new)
             succeed(f"cmp {rune_copy} {cln['networkDir']}/btcpayserver-rune", f"openssl x509 -noout -in {cert_copy}")
 
@@ -787,7 +791,8 @@ def test_btcpayserver_clnrest_cert():
     succeed(f"{environ} | grep -qx 'BTCPAY_BTCLIGHTNING=.*;certthumbprint={new}'")
     machine.fail(f"cmp {rune_copy} {stored_rune}")
     succeed("systemctl start clightning")
-    succeed(current_run_log_has_string("clightning", "rune copy differs from Core Lightning"))
+    machine.wait_until_succeeds(
+        current_run_log_has_string("clightning", "rune copy differs from Core Lightning"), timeout=30)
     machine.wait_until_succeeds(f"cmp {rune_copy} {stored_rune}")
     wait_for_btcpayserver_pin(new)
 
@@ -802,11 +807,13 @@ def test_btcpayserver_clnrest_cert():
             " \"while :; do $(command -v pkill) -e -STOP -u btcpayserver -f 'hea[d] -c 65536';"
             " $(command -v sleep) 0.1; done\"",
             "timeout 120 systemctl restart clightning",
-            f"systemctl stop {stopper}",
-            # It stopped a reader, which a session of its own can keep from the kill
-            f"journalctl -u {stopper} --grep 'killed \\(pid'",
-            "pkill -KILL -u btcpayserver -f 'hea[d] -c 65536' || true")
-    succeed(current_run_log_has_string("clightning", "rune copy differs from Core Lightning"))
+            f"systemctl stop {stopper}")
+    # It stopped a reader, which clightning's unit no longer holds
+    machine.wait_until_succeeds(f"journalctl -u {stopper} --grep 'killed \\(pid'", timeout=30)
+    users = unit_users("clightning")
+    assert users == {cln["user"]}, users
+    machine.wait_until_succeeds(
+        current_run_log_has_string("clightning", "rune copy differs from Core Lightning"), timeout=30)
     # `cmp` would block on the FIFO
     machine.wait_until_succeeds(f"test -f {rune_copy} && cmp {rune_copy} {stored_rune}")
     wait_for_btcpayserver_pin(new)
