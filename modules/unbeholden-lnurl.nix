@@ -110,7 +110,8 @@ let
               ntfy settlement notifications. For a token, set `token_file` to the path
               of a runtime file, as a string. The module rejects `token` and a Nix path,
               which would put the token in the Nix store. The URL and topic are
-              world-readable in the store, and the module rejects credentials in the URL.
+              world-readable in the store, and the module rejects credentials in the URL
+              and a query (`?`) in either one.
             '';
           };
           notifications.webhooks = mkOption {
@@ -208,6 +209,9 @@ let
   # store all the same, so this counts it too.
   hasUserinfo = url: isString url
     && builtins.match "([a-zA-Z][a-zA-Z0-9+.-]*:)?//[^/?#]*@.*" url != null;
+  # The service posts to `<url>/<topic>` without escaping, so a `?` in either one
+  # starts the query, where ntfy also accepts credentials (`auth`)
+  hasQuery = value: isString value && hasInfix "?" value;
   storedSecrets =
     mapAttrsToList (name: _: "payments.clients.${name}.token_file")
       (filterAttrs (_: client: client ? token || !isRuntimePath (client.token_file or null))
@@ -445,6 +449,17 @@ in {
         if the URL holds one. Use an ntfy access token instead. Set `token_file` to
         the path of a runtime file with the token, as a string. See the 0.2.3 upgrade
         notes.
+      '';
+    } {
+      assertion = !hasQuery (ntfyConfig.url or null) && !hasQuery (ntfyConfig.topic or null);
+      message = ''
+        services.unbeholden-lnurl: remove the `?` and the query after it from
+        `notifications.ntfy.url` and `notifications.ntfy.topic`. ntfy accepts
+        credentials in the query, and every local user can read both settings in the
+        Nix store. The module rejects every query, also one with only ntfy options
+        like `priority`. If the query held credentials, replace them unless you trust
+        every local user, and set `token_file` to the path of a runtime file with an
+        ntfy access token, as a string. See the 0.2.3 upgrade notes.
       '';
     } {
       assertion = torTrustedProxies == [];

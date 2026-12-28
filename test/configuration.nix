@@ -1347,13 +1347,22 @@ let
       rejected = url: map
         (lib.hasPrefix "services.unbeholden-lnurl: remove the credentials from `notifications.ntfy.url`.")
         (failed url);
+      queryRejected = ntfy: map
+        (lib.hasPrefix "services.unbeholden-lnurl: remove the `?` and the query after it")
+        (failedAssertions (lnurlConfig "lnd" {
+          services.unbeholden-lnurl.settings.notifications = { inherit ntfy; };
+        }));
     in {
       expr = {
         password = rejected "https://user:password@ntfy.example.com";
         user = rejected "https://user@ntfy.example.com";
         # As for Go's url.Parse, an `@` after the host isn't userinfo
         path = failed "https://ntfy.example.com/user@example.com";
-        query = failed "https://ntfy.example.com?user=user@example.com";
+        # ntfy accepts credentials in the query. The service appends the topic to the URL.
+        # The `@` in the query must not count as userinfo
+        urlQuery = queryRejected { url = "https://ntfy.example.com?auth=dGVzdA&email=user@example.com"; topic = "test"; };
+        topicQuery = queryRejected { url = "https://ntfy.example.com"; topic = "test?auth=dGVzdA"; };
+        topicNotString = queryRejected { url = "https://ntfy.example.com"; topic = 1; };
         fragment = failed "https://ntfy.example.com#user@example.com";
         notString = failed 1;
         plain = failed "https://ntfy.example.com";
@@ -1361,7 +1370,8 @@ let
       };
       expected = {
         password = [ true ]; user = [ true ];
-        path = []; query = []; fragment = []; notString = []; plain = []; noNtfy = [];
+        urlQuery = [ true ]; topicQuery = [ true ]; topicNotString = [];
+        path = []; fragment = []; notString = []; plain = []; noNtfy = [];
       };
     };
     # A key file at another path replaces the secret
@@ -2161,7 +2171,13 @@ let
         user = notice (lnurl "https://user@ntfy.example.com");
         # As for Go's url.Parse, an `@` after the host isn't userinfo
         path = notice (lnurl "https://ntfy.example.com/user@example.com");
-        query = notice (lnurl "https://ntfy.example.com?user=user@example.com");
+        urlQuery = notice (lnurl "https://ntfy.example.com/test?auth=dGVzdA&x=");
+        topicQuery = notice {
+          services.unbeholden-lnurl = {
+            enable = true;
+            settings.notifications.ntfy = { url = "https://ntfy.example.com"; topic = "test?auth=dGVzdA"; };
+          };
+        };
         fragment = notice (lnurl "https://ntfy.example.com#user@example.com");
         notString = notice (lnurl 1);
         noUrl = notice {
@@ -2181,7 +2197,7 @@ let
         };
       };
       expected = {
-        password = true; user = true; path = false; query = false; plain = false;
+        password = true; user = true; urlQuery = true; topicQuery = true; path = false; plain = false;
         fragment = false; notString = false; noUrl = false;
         noNtfy = false; disabled = false; install = true; acknowledged = false;
       };

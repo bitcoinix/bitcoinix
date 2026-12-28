@@ -42,7 +42,8 @@ webhook signing keys in runtime files readable only by the `unbeholden-lnurl` us
 their `token_file` or `secret_file` to the path, as a string. The service opens a relative
 path from its data dir, `services.unbeholden-lnurl.dataDir`. The module rejects `token`
 for ntfy and payments clients, `secret` for webhooks, and Nix paths such as `./token`,
-which copy the file into the store. It also rejects credentials in the ntfy URL. The
+which copy the file into the store. It also rejects credentials in the ntfy URL, and a
+`?` in the ntfy URL or topic, since ntfy accepts credentials in the query. The
 module doesn't generate the tokens and keys, since the receiving service or client needs
 the same value. On a public ntfy server, anyone who knows the topic can read the
 notifications, and every local user can read the topic in the store. So use a topic with
