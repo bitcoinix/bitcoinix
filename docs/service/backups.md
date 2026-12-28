@@ -9,11 +9,11 @@ and the [module](https://github.com/bitcoinix/bitcoinix/blob/master/modules/back
 for the options.
 
 The backup includes the data directories of bitcoind, lnd, Core Lightning, NBXplorer,
-BTCPay Server, RTL, barkd and Orchard, dumps of the BTCPay Server databases, `/var/lib/tor`,
+BTCPay Server, RTL and barkd, dumps of the BTCPay Server databases, `/var/lib/tor`,
 `/var/lib/nixos` and, with `nix-bitcoin.generateSecrets`, the secrets directory.
 RTL's data directory holds its 2FA secret. Instead of barkd's live wallet database and
 mnemonic, the backup has a consistent copy of both; see [Bark](barkd.md#wallet-and-backups).
-Orchard's live database is also replaced by a copy; see [Orchard](#orchard).
+For Orchard, it has a copy of the database and settings key; see [Orchard](#orchard).
 It leaves out the mainnet, signet and testnet4 blockchains and their indexes
 unless `with-bulk-data` is set. This also covers networks previously used on the node.
 With a narrower `services.duplicity.root`, the backup has only the parts of these paths
@@ -83,43 +83,70 @@ for the snapshot layout, custom secrets and the risks of restoring outdated spen
 
 ## Orchard
 
-Orchard writes its database while the backup runs. Before each backup, the
-`orchard-backup` unit writes a consistent copy to `orchard-backup.db` in
-`services.orchard.dataDir` (default `/var/lib/orchard`), without stopping Orchard. The
-backup includes this copy and the rest of the directory, such as `crypto.key`, which
-decrypts Orchard's encrypted settings. It leaves out the live `orchard.db` and the `tmp`
-directory, which can hold copies of the mint's database. If the copy fails, the
-`duplicity` unit fails after the backup.
+Before each backup, `orchard-backup` stages a consistent copy of `orchard.db`
+with `crypto.key` in `/var/lib/orchard-backup/current`. The key decrypts Orchard's
+settings. The backup leaves out Orchard's data directory itself. The rest of it is
+temporary, or Orchard generates it at startup. If a file is missing or the
+copy fails, `duplicity` backs up the other files and then fails.
 
-Orchard needs the mint, and on a new node the mint creates a new identity when it first
-starts. So first follow the [mint recovery procedure](cdk-mint.md#restore-a-snapshot),
-which starts before the first deployment. Its deployment can also enable Orchard.
+On a replacement node, start with the [mint recovery procedure](cdk-mint.md#restore-a-snapshot)
+before the first deployment. Its step 1 also masks Orchard. Enable Orchard with the mint,
+and restore it during step 5, while the backup masks are still in place.
 
-Then restore Orchard's database copy and `crypto.key` from the same backup. Set `backup`
-to the directory with the restored backup. For the default user, group and directory, run
-this as root. It stops at the first error and keeps the replaced files in `old`:
+Restore the staged files to a root-only directory, as root. Use your
+`services.backups.destination` and the `backup-encryption-env` secret that belongs to it:
+
+```bash
+install -d -m 700 /root/orchard-restore
+(
+  set -a
+  . /etc/nix-bitcoin-secrets/backup-encryption-env
+  duplicity restore --path-to-restore var/lib/orchard-backup/current \
+    file:///var/lib/localBackups /root/orchard-restore/snapshot
+)
+```
+
+Then run this as root for the default Orchard user, group and data directory. Wait for
+running backups to finish. Do not start backups or deploy during the restore.
 
 ```shell
 (
   set -e
-  backup=/root/restored-backup
-  old=/root/orchard-$(date +%Y%m%d-%H%M%S)
-  cd /var/lib/orchard
-  # A backup would start Orchard again. The timer exists only with scheduled backups.
-  systemctl stop duplicity.timer || true
-  systemctl stop duplicity orchard
-  install -o orchard -g orchard -m 600 "$backup/var/lib/orchard/orchard-backup.db" orchard.db-restore
-  install -o orchard -g orchard -m 600 "$backup/var/lib/orchard/crypto.key" crypto.key-restore
-  mkdir -m 700 "$old"
-  # A journal or WAL of the replaced database would damage the restored one
-  for file in orchard.db orchard.db-journal orchard.db-wal orchard.db-shm crypto.key; do
-    if [ -e "$file" ]; then mv "$file" "$old"; fi
+  snapshot=/root/orchard-restore/snapshot
+  if [ -L "$snapshot" ]; then
+    echo "Expected a directory at $snapshot" >&2
+    exit 1
+  fi
+  for file in "$snapshot/orchard.db" "$snapshot/crypto.key"; do
+    if [ -L "$file" ] || [ ! -f "$file" ] || [ ! -s "$file" ]; then
+      echo "Expected a regular file at $file" >&2
+      exit 1
+    fi
   done
-  mv crypto.key-restore crypto.key
-  mv orchard.db-restore orchard.db
+
+  if systemctl is-active --quiet duplicity.timer; then systemctl stop duplicity.timer; fi
+  # A mint backup can restart Orchard. Block starts even if a job is queued.
+  masks=/run/systemd/system.control
+  install -d -m 755 "$masks"
+  ln -sfn /dev/null "$masks/orchard.service"
+  ln -sfn /dev/null "$masks/orchard-backup.service"
+  systemctl daemon-reload
+  systemctl stop orchard
+  if [ "$(systemctl show -P ActiveState orchard-backup)" != inactive ]; then systemctl stop orchard-backup; fi
+
+  cd /var/lib/orchard
+  old=$(mktemp -d /root/orchard-old.XXXXXXXX)
+  echo "Saving previous files in $old"
+  # Start from an empty, private directory. An old journal would damage the restored database.
+  install -d -o orchard -g orchard -m 700 .
+  find . -mindepth 1 -maxdepth 1 -exec mv -t "$old" -- {} +
+  install -o orchard -g orchard -m 600 "$snapshot/orchard.db" "$snapshot/crypto.key" .
+  rm "$masks/orchard.service" "$masks/orchard-backup.service"
+  systemctl daemon-reload
   systemctl start orchard
 )
 ```
 
-If you use scheduled backups, run `systemctl start duplicity.timer` when Orchard works.
-Orchard writes `config.json` again on each start.
+If the restore stops with an error, fix the cause and run it again. Orchard stays masked
+until both files are restored. Each run saves the files that it replaces in a new directory.
+Check Orchard before resuming mint recovery or restarting `duplicity.timer`.

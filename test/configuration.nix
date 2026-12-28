@@ -4821,8 +4821,26 @@ let
         noWallet = { unit = false; started = false; };
       };
     };
-    # The backup has a copy of Orchard's database instead of the live one, and no
-    # copy of the mint's database from Orchard's `tmp`, also with `extraFiles`
+    testOrchardBackupStaging = let
+      conflicts = services: lib.any (lib.hasInfix "reserved for backup staging") (failedAssertions (evaluate {
+        services = lib.recursiveUpdate {
+          orchard.enable = true;
+          backups.enable = true;
+        } services;
+      }));
+    in {
+      expr = map conflicts [
+        {}
+        { orchard.dataDir = "/var/lib/orchard-backup"; }
+        { orchard.setupKeyFile = "/var/lib/orchard-backup/current/setup"; }
+        { orchard.dataDir = "/var/lib/cdk-mintd-backup/current"; }
+        { orchard.dataDir = "/var/lib/barkd-backup/./data"; }
+        { cdk-mintd.dataDir = "/var/lib/orchard-backup/mint"; }
+        { barkd = { enable = true; dataDir = "/var/lib/orchard-backup/bark"; }; }
+      ];
+      expected = [ false true true true true true true ];
+    };
+    # The backup has the staged copy and never Orchard's data dir, also with `extraFiles`
     testBackupsCopyOrchardDatabase = let
       backupsWith = module: let
         config = evaluate {
@@ -4845,11 +4863,10 @@ let
       expected = {
         enabled = {
           lines = [
-            "- /srv/My Orchard[[]1] %c/orchard.db"
-            "- /srv/My Orchard[[]1] %c/orchard.db-*"
-            "- /srv/My Orchard[[]1] %c/tmp"
+            "- /srv/My Orchard[[]1] %c"
+            "/var/lib/orchard-backup/current"
+            "- /var/lib/orchard-backup"
             "/srv"
-            "/srv/My Orchard[[]1] %c"
           ];
           started = true;
           entersDataDir = true;
@@ -4857,6 +4874,14 @@ let
         };
         disabled = { lines = [ "/srv" ]; started = false; entersDataDir = false; readWritePaths = null; };
       };
+    };
+    testVersioningBackupsIncludeOrchard = {
+      expr = map (hasNotice "Backups now include Orchard's data.") [
+        { services.orchard.enable = true; services.backups.enable = true; }
+        { services.orchard.enable = true; }
+        { services.backups.enable = true; }
+      ];
+      expected = [ true false false ];
     };
     # Before 0.2.0, the backups included the Lightning channel databases and no
     # consistent wallet copies

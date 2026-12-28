@@ -205,40 +205,140 @@ def test_orchard():
 
 
 def check_orchard_backup(data, url):
-    """The backup has a consistent copy of Orchard's database, never the live one or
-    a copy of the mint's database. Orchard runs again after a restore."""
-    data_dir, user, group = data["dataDir"], data["user"], data["group"]
-    database, key, copy = (f"{data_dir}/{name}" for name in ["orchard.db", "crypto.key", "orchard-backup.db"])
+    """The backup has a consistent copy of Orchard's database and key, and nothing from
+    its data dir. Orchard runs again after a restore."""
+    data_dir, user = data["dataDir"], data["user"]
+    database, key = f"{data_dir}/orchard.db", f"{data_dir}/crypto.key"
+    stage = "/var/lib/orchard-backup"
+    copy, key_copy = f"{stage}/current/orchard.db", f"{stage}/current/crypto.key"
     duplicity = "export $(cat /secrets/backup-encryption-env); duplicity"
     destination = "file:///var/lib/localBackups"
-    # An interrupted download of the mint's database leaves this file
-    mint_copy = f"{data_dir}/tmp/sqlite-backup.db"
-    succeed(f"install -o {user} -g {group} -m 600 /dev/null {mint_copy}")
+    as_user = f"runuser -u {user} --"
+    marker = "/var/lib/nixos/orchard-backup-other"
 
-    succeed("systemctl reset-failed orchard", "systemctl start duplicity")
-    listing = succeed(f"{duplicity} list-current-files {destination}").splitlines()
-    files = {f"/{line.split()[-1]}" for line in listing if line.strip()}
-    for path in [copy, key, f"{data_dir}/config.json"]:
-        assert path in files, f"Backup has no '{path}'"
-    for path in [database, f"{database}-journal", mint_copy]:
-        assert path not in files, f"Backup includes '{path}'"
-    assert_file_metadata(copy, owner=user, mode="600")
+    def backup_files():
+        listing = succeed(f"{duplicity} list-current-files {destination}").splitlines()
+        return {f"/{line.split()[-1]}" for line in listing if line.strip()}
 
-    # The mint's backup has restarted the mint, which starts Orchard again. Wait for
-    # it, so that it doesn't start during the restore.
-    machine.wait_until_succeeds("systemctl is-active orchard")
-    machine.wait_until_succeeds(f"curl -fsS {url}/config.json")
+    # Make a live snapshot. Only the backup unit may access it as Orchard's user.
+    succeed("systemctl reset-failed orchard", "systemctl start orchard-backup", f"{as_user} test -r {copy}",
+            f"cmp {key} {key_copy}")
+    assert_full_match(f"{as_user} sqlite3 {copy} 'PRAGMA integrity_check'", "ok\n")
+    for unit in ["orchard"] + ([] if "netns-isolation" in enabled_tests else ["orchard-proxy"]):
+        pid = succeed(f"systemctl show -P MainPID {unit}").strip()
+        assert int(pid) > 0
+        succeed(f"nsenter -t {pid} -m -- test ! -e {stage}/current")
+        # The /proc check below relies on this
+        assert_full_match(f"systemctl show -P PrivateUsers {unit}", "yes\n")
+
+    # Keep Orchard stopped so it cannot remove the rollback journal or reopen a FIFO.
+    succeed("systemctl stop cdk-mintd",
+            f"{as_user} sqlite3 {database} 'PRAGMA journal_mode=PERSIST; BEGIN; CREATE TABLE journal_test(x); ROLLBACK;'",
+            f"test -s {database}-journal", "systemctl start duplicity", f"test -s {database}-journal")
+    files = backup_files()
+    assert {copy, key_copy} <= files, files
+    assert not [path for path in files if path.startswith(data_dir + "/")]
+    for path in (copy, key_copy):
+        assert_file_metadata(path, owner=user, mode="600")
     key_hash = succeed(f"sha256sum < {key}")
-    restored = "/tmp/orchard-restored"
-    succeed(
-        f"{duplicity} restore --path-to-restore {data_dir.lstrip('/')} {destination} {restored}",
-        "systemctl stop orchard",
-        f"rm -rf {data_dir}/*",
-        f"install -o {user} -g {group} -m 600 {restored}/crypto.key {key}",
-        f"install -o {user} -g {group} -m 600 {restored}/orchard-backup.db {database}",
-    )
-    assert_full_match(f"runuser -u {user} -- sqlite3 {database} 'PRAGMA integrity_check'", "ok\n")
-    succeed("systemctl reset-failed orchard", "systemctl start orchard")
+    # As in the documented restore
+    restored = "/root/orchard-restore/snapshot"
+    restore = data["restore"]
+    succeed("install -d -m 700 /root/orchard-restore",
+            f"{duplicity} restore --path-to-restore {stage.lstrip('/')}/current {destination} {restored}")
+
+    # Missing one or both files must fail
+    for path in (database, key):
+        succeed(f"mv {path} {path}.saved")
+        machine.fail("systemctl start orchard-backup")
+        machine.fail(f"test -e {stage}/current")
+        succeed("systemctl reset-failed orchard-backup", f"mv {path}.saved {path}")
+    succeed(f"mv {database} {database}.saved", f"mv {key} {key}.saved")
+    machine.fail("systemctl start orchard-backup")
+    machine.fail(f"test -e {database}")
+    machine.fail(f"test -e {stage}/current")
+    succeed(f"mv {key}.saved {key}", f"{as_user} mkfifo -m 400 {database}", f"touch {marker}")
+    machine.fail("systemctl start duplicity")
+    succeed("systemctl is-failed orchard-backup", current_run_log_has_string("orchard-backup", "Expected a regular file"))
+    files = backup_files()
+    assert marker in files and copy not in files and key_copy not in files
+    succeed(f"rm {marker}", f"mv -T {database}.saved {database}", "systemctl reset-failed orchard-backup duplicity")
+
+    # A huge sparse key must fail at once instead of filling the backup
+    succeed(f"mv {key} {key}.saved", f"{as_user} truncate -s 1T {key}")
+    machine.fail("timeout 30 systemctl start orchard-backup")
+    machine.fail(f"test -e {stage}/current")
+    succeed(f"mv -T {key}.saved {key}", "systemctl reset-failed orchard-backup")
+
+    # systemd ends a stopped copy, here at a shorter deadline. The lock keeps the
+    # copy waiting until the test has stopped it.
+    assert_full_match("systemctl show -P TimeoutStartUSec orchard-backup", "2min\n")
+    dropin = "/run/systemd/system/orchard-backup.service.d"
+    succeed(f"mkdir -p {dropin}",
+            f"""cat > {dropin}/timeout.conf <<'EOF'
+[Service]
+TimeoutStartSec=15s
+EOF""", "systemctl daemon-reload",
+            f"systemd-run --unit orchard-lock $(type -P sqlite3) {database} '.timeout 5000' 'BEGIN EXCLUSIVE' \".shell $(type -P sleep) 60\"")
+    copy_process = f"-u {user} -x sqlite3"
+    try:
+        machine.wait_until_succeeds(f"({as_user} sqlite3 {database} 'BEGIN IMMEDIATE' 2>&1 || true) | grep -q locked", timeout=10)
+        succeed("systemctl start --no-block orchard-backup")
+        machine.wait_until_succeeds(f"pkill -STOP {copy_process}", timeout=8)
+        # Orchard runs as the same user. Only PrivateUsers keeps it from reaching the
+        # staging directory through the copy's root directory.
+        root = f"/proc/{succeed(f'pgrep {copy_process}').strip()}/root{stage}"
+        probe = f"systemd-run --wait --pipe -p User={user} -p PrivateUsers=true $(type -P ls) {root} 2>&1"
+        succeed(f"ls {root}")
+        output = machine.fail(probe)
+        assert "Permission denied" in output, output
+        machine.wait_until_succeeds("systemctl is-failed orchard-backup", timeout=20)
+        assert_full_match("systemctl show -P Result orchard-backup", "timeout\n")
+        machine.fail(f"pgrep {copy_process}")
+        for name in ("current", ".next"):
+            machine.fail(f"test -e {stage}/{name}")
+    finally:
+        succeed("systemctl stop orchard-lock || true", f"rm {dropin}/timeout.conf", "systemctl daemon-reload",
+                "systemctl reset-failed orchard-backup || true")
+
+    succeed("systemctl start cdk-mintd")
     machine.wait_until_succeeds(f"curl -fsS {url}/config.json")
+    # The documented restore must reject source links before stopping Orchard.
+    for source, kind in ((f"{restored}/orchard.db", "regular file"), (f"{restored}/crypto.key", "regular file"),
+                         (restored, "directory")):
+        succeed(f"mv {source} {source}.saved", f"ln -s {source}.saved {source}")
+        assert f"Expected a {kind} at {source}" in machine.fail(f"{restore} 2>&1")
+        succeed("systemctl is-active orchard", f"rm {source}", f"mv {source}.saved {source}")
+
+    # Restore over changed files, and masks and leftovers from a previous attempt.
+    succeed("systemctl stop orchard", f"{as_user} sqlite3 {database} 'CREATE TABLE restore_test(x)'",
+            f"head -c 32 /dev/urandom > {key}", f"chmod 777 {data_dir}")
+    assert succeed(f"sha256sum < {key}") != key_hash
+    # Orchard writes config.json at startup, through the link if it is still there.
+    succeed(f"ln -sf crypto.key {data_dir}/config.json", f"ln -s missing {database}-shm",
+            "mkdir -p /run/systemd/system.control")
+    for unit in ("orchard", "orchard-backup"):
+        succeed(f"ln -s /dev/null /run/systemd/system.control/{unit}.service")
+    succeed("systemctl daemon-reload", restore)
+    machine.wait_until_succeeds(f"curl -fsS {url}/config.json")
+    succeed(f"test ! -L {database}-shm", "test -L /root/orchard-old.*/orchard.db-shm", "rm -r /root/orchard-restore")
+    assert_file_metadata(data_dir, owner=user, mode="700")
+    assert_full_match(f"{as_user} sqlite3 {database} 'PRAGMA integrity_check'", "ok\n")
+    assert_full_match(f"{as_user} sqlite3 {database} \"SELECT count(*) FROM sqlite_master WHERE name = 'restore_test'\"", "0\n")
     assert succeed(f"sha256sum < {key}") == key_hash
-    succeed(f"rm -r {restored}")
+
+    # A masked dump must not archive the previous or a partial snapshot.
+    succeed("systemctl start orchard-backup", f"test -f {copy}",
+            f"mkdir {stage}/.next", f"touch {stage}/.next/partial {marker}")
+    mask = "/run/systemd/system.control/orchard-backup.service"
+    succeed("mkdir -p /run/systemd/system.control", f"ln -s /dev/null {mask}", "systemctl daemon-reload")
+    try:
+        assert_full_match("systemctl show -P LoadState orchard-backup", "masked\n")
+        machine.fail("systemctl start duplicity")
+        machine.fail(f"test -e {stage}/current")
+        files = backup_files()
+        assert copy not in files and key_copy not in files and f"{stage}/.next/partial" not in files
+        assert marker in files
+    finally:
+        succeed(f"rm {mask} {marker}", f"rm -r {stage}/.next", "systemctl daemon-reload", "systemctl reset-failed duplicity")
+    machine.wait_until_succeeds(f"curl -fsS {url}/config.json")

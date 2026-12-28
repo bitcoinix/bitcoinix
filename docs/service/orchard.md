@@ -127,7 +127,8 @@ provider connection checks remain available for configuration while AI is off.
 
 Orchard stores accounts, settings and `crypto.key` in
 `services.orchard.dataDir` (default `/var/lib/orchard`). `services.backups`
-includes them, with a consistent copy of the database; see
+stages `crypto.key` and a consistent copy of `orchard.db` together in
+`/var/lib/orchard-backup/current`. See
 [how to restore them](backups.md#orchard). To back up by hand instead, copy this
 whole directory while `orchard.service` is stopped, together with
 `orchard-setup-key` if you want to keep the initial setup secret. Restore the

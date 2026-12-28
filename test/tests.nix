@@ -304,6 +304,10 @@ let
         mintApi = config.systemd.services.orchard.environment.MINT_API;
         clnNetworkDir = cfg.clightning.networkDir;
         backups = cfg.backups.enable;
+        restore = let
+          section = last (splitString "## Orchard" (builtins.readFile ../docs/service/backups.md));
+          script = head (splitString "```" (last (splitString "```shell" section)));
+        in "${pkgs.writeShellScript "restore-orchard" script}";
       } // optionalAttrs config.test.features.orchardProxy {
         socksAddress = removeSuffix "]" (removePrefix "[" cfg.tor.client.socksListenAddress.addr);
         socksPort = cfg.tor.client.socksListenAddress.port;

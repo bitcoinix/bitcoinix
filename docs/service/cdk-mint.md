@@ -162,8 +162,9 @@ first deployment on a new host:
 nix-bitcoin.onionServices.cdk-mintd.enable = false;
 ```
 
-Also remove the mint from your reverse proxy. Tor keeps running for other
-services. Keep `/var/lib/tor/onion/cdk-mintd`: its key defines the onion
+Also remove the mint from your reverse proxy. Do the same for
+[Orchard](orchard.md), which can manage the mint: an old password works again after
+the restore. Tor keeps running for other services. Keep `/var/lib/tor/onion/cdk-mintd`: its key defines the onion
 address, and re-enabling the onion service reuses it. On a new host, restore
 that directory from the backup's `var/lib/tor` before re-enabling the onion
 service, or the mint gets a new address.
@@ -187,7 +188,11 @@ service, or the mint gets a new address.
    systemctl stop cdk-mintd.service
    ```
 
-   Confirm all three show `LoadState=masked` before continuing. On a new host,
+   With [Orchard](orchard.md), add `orchard` and `orchard-backup` to both lists of units
+   and run `systemctl stop orchard`. Otherwise the mint starts Orchard in step 5 with
+   its old or a new, empty database.
+
+   Confirm all units show `LoadState=masked` before continuing. On a new host,
    now deploy the configuration enabling the mint to create its user, group and
    data directory. Keep the masks in place, and check `LoadState=masked` again
    after deployment. If a backup timer is configured, stop `duplicity.timer`
@@ -248,8 +253,13 @@ service, or the mint gets a new address.
    `secretsDir` locked to mode `0700` because supplied secrets were missing.
 5. Remove `/run/systemd/system.control/cdk-mintd.service`, run
    `systemctl daemon-reload`, and start the mint while external access remains
-   blocked. Check its journal, mint keys, quotes and wallet state. Only after
-   resolving any state lost since the snapshot, remove the `duplicity.service`
+   blocked. Check its journal, mint keys, quotes and wallet state. If you masked
+   Orchard, [restore it](backups.md#orchard) now, before you remove the
+   backup masks or restart the timer. The restore also removes Orchard's masks.
+   To keep Orchard's current data instead, remove `orchard.service` and
+   `orchard-backup.service` from the same directory, run `systemctl daemon-reload`
+   and start Orchard. Only after resolving any state lost since the
+   snapshot, remove the `duplicity.service`
    and `cdk-mintd-backup.service` masks from the same directory, run
    `systemctl daemon-reload`, run `systemctl reset-failed duplicity.timer` and
    `systemctl start duplicity.timer` if scheduled backups are configured, and
