@@ -239,5 +239,7 @@ user, group and data directory.
    when restoring a current replica.
 
 To start a new node instead, do steps 1 and 3. Then, as `clightning`, move the old
-`hsm_secret`, the replica and its journals to another place, and start `clightning`.
-Keep these files, because they control the funds of the old node.
+`hsm_secret` and `emergency.recover`, the replica and its journals to another place, and
+start `clightning`. Keep these files, because they control the funds of the old node.
+Without `emergency.recover`, you can't ask the peers to close the old channels if the
+replica is outdated.
