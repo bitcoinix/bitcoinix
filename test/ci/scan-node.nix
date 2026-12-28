@@ -45,11 +45,11 @@ in
         trustedcoin.enable = true;
         zmq.enable = true;
       };
-      # Encrypted replication pulls in gocryptfs (and sshfs for remote targets)
+      # Encrypted replication to a remote target pulls in gocryptfs and sshfs
       services.clightning.replication = {
         enable = true;
         encrypt = true;
-        local.directory = "/var/backup/clightning";
+        sshfs.destination = "user@backup.example.com:";
       };
       services.lnd.enable = true;
       # clightning and lnd both default to 9735 (asserted in modules/lnd.nix)
