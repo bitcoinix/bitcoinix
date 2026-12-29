@@ -379,6 +379,17 @@ alter. A failing daily run means the latest release no longer verifies, e.g. aft
 was revoked: cut a new release signed by a valid key. The same workflow flags `v*` tags that
 are not `vX.Y.Z`.
 
+After the tag is pushed, update [`test/last-release.nix`](../test/last-release.nix), so that
+the [upgrade tests](../test/README.md#upgrade-tests) start from the new release.
+`releaseVersion=<version> helper/fetch-release.sh` verifies the tag and prints the values: `rev`
+is the commit in `url`, and `narHash` is `sha256`. The release-preparation commit can't include
+this update, because the file would have to contain that commit's own hash. Until the update, the
+tests upgrade from the previous release, so in the preparation PR they test the upgrade that
+users are about to do. If you forget the update, `helper/check-release-notes.py` fails in the first PR
+after the tag that adds a draft or migration notice for a later version, also when that version's
+pages are already open. It also fails if `rev` is not the commit of the release's tag. The `module-config`
+check accepts only the version in `version.nix` and the release before it.
+
 To add or retire a maintainer key, edit `helper/release-keys/ssh-allowed-signers` and
 `SECURITY.md` together; `test/release-keys-test.sh` fails if the two drift apart. Retire a
 key by appending `valid-before="YYYYMMDD"` to its line rather than deleting it, so that tags

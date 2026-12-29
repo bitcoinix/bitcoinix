@@ -116,7 +116,8 @@
           test-runner = pkgs.runCommand "nix-bitcoin-test-runner" {
             nativeBuildInputs = [ pkgs.python3 ];
           } ''
-            python ${./test/runner-tests.py} ${pkgs.writeText "test-suite.py" (import ./test/lib/test-script.nix)}
+            python ${./test/runner-tests.py} ${pkgs.writeText "test-suite.py" (import ./test/lib/test-script.nix)} \
+              ${./test/upgrade.py}
             touch "$out"
           '';
           lnd-macaroon-filters = pkgs.runCommand "nix-bitcoin-lnd-macaroon-filters" {

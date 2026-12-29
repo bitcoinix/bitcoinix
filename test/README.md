@@ -147,6 +147,31 @@ The `i2pLocal` and `i2p` VM scenarios check the I2P SAM handshake on localhost
 and from Bitcoin's network namespace. The latter uses a custom bridge address
 and SAM port. Both scenarios run in CI and in `./run-tests.sh buildable`.
 
+### Upgrade tests
+
+`./run-tests.sh -s upgrade` and `-s upgrade-switch` start a regtest node on the last release,
+upgrade it to the checkout and check that it lost nothing and still works. Before the upgrade,
+the node gets a channel between lnd and Core Lightning, payments, open invoices, a BTCPay store
+with an on-chain wallet, and API credentials. Afterwards, the secrets, the lnd seed, onion
+addresses, node IDs, balances, channels and invoices must be the same. The channel
+backups of both Lightning nodes must cover their channels. The old credentials must work, the open
+invoices and new ones can be paid, BTCPay can spend from its wallet, and the targets of the onion
+services accept connections. All services must run the new packages, keep running and log no
+unexpected errors.
+
+- `upgrade` boots the new system from the old system's disk, like `nixos-rebuild boot` and a
+  reboot. `upgrade-switch` activates it on the running node, like `nixos-rebuild switch`.
+- [last-release.nix](./last-release.nix) pins the release. [upgrade.nix](./upgrade.nix) evaluates
+  it with its own modules, packages and nixpkgs, and both systems with the same user config.
+- The steps are in [upgrade.py](./upgrade.py), the table of services and their state in
+  [upgrade-state.py](./upgrade-state.py). To cover another service, enable it in `upgrade.nix`
+  and add its state to the table.
+- A change that a release documents, such as a replaced credential, needs an exception in
+  `upgrade.py` next to a link to its upgrade note.
+
+In CI, job `upgrade_test` runs both tests on pushes to master and on PRs that change `modules/`,
+`pkgs/`, the flake, the release version or the files that these tests use.
+
 ### Tutorial
 #### Running tests
 ```bash
@@ -253,7 +278,9 @@ PRs that change only `docs/`, `theme/`, `assets/`, `README.md`, `dev/README.md`
 or `book.toml` skip VM scenarios, deployment examples and nixos-search extraction.
 Fast checks, including generated-version checks, still run. Changes to any other
 path and all pushes to master run the full test workflow. The required `ci_gate`
-checks that jobs succeed or are skipped for the expected reason.
+checks that jobs succeed or are skipped for the expected reason. The
+[upgrade tests](#upgrade-tests) run only on master and on PRs that change the paths of
+filter `upgrade` in the `changes` job.
 
 The `changes` job uses a commit-pinned `dorny/paths-filter` action with job-scoped
 `pull-requests: read` permission. It reads changed paths from the PR files API,

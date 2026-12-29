@@ -85,6 +85,7 @@ EOF
     echo '"0.0.0"' > "$work/version.nix"
     prepare_notes 0.1.0
     set_release_version 0.1.0
+    set_upgrade_test_pin 0.1.0
     echo content > "$work/file"
     git -C "$work" add -A
     git -C "$work" commit -q -m "initial commit"
@@ -128,6 +129,12 @@ set_release_version() {
             -e "s|github:bitcoinix/bitcoinix/v[0-9.]*|github:bitcoinix/bitcoinix/v$1|" \
             "$work/$example"
     done
+}
+
+set_upgrade_test_pin() {
+    mkdir -p "$work/test"
+    printf '{ version = "%s"; rev = "%s"; }\n' "$1" "${2:-$(git -C "$work" rev-parse -q --verify "v$1^{commit}")}" \
+        > "$work/test/last-release.nix"
 }
 
 push_to_origin() {
@@ -338,6 +345,60 @@ if run_make --yes 0.1.0; then
 else
     fail "drafts for later versions can remain"; sed 's/^/       /' "$err"
 fi
+
+# The pin of the upgrade test can only follow after the tag
+new_world
+open_notes 0.3.0
+git -C "$work" add docs
+add_commit "open a later version"
+prepare_notes 0.2.0
+set_release_version 0.2.0
+git -C "$work" commit -qam "prepare 0.2.0"
+if run_notes 0.2.0 HEAD^1; then
+    pass "a release can be prepared with the previous pin and open later versions"
+else
+    fail "a release can be prepared with the previous pin and open later versions"; sed 's/^/       /' "$err"
+fi
+open_notes 0.4.0
+git -C "$work" add docs
+git -C "$work" commit -qm "open another version"
+if run_notes 0.2.0 HEAD~2; then
+    pass "a release preparation can open the next version"
+else
+    fail "a release preparation can open the next version"; sed 's/^/       /' "$err"
+fi
+
+# After the tag, the pin must follow, also if the next version is already open
+stalePin='last-release.nix: update the pin from 0.1.0 to the released version 0.2.0'
+if run_notes 0.2.0 HEAD^1; then
+    pass "another version can be opened before the tag exists"
+else
+    fail "another version can be opened before the tag exists"; sed 's/^/       /' "$err"
+fi
+git -C "$work" tag v0.2.0
+expect_rejection "opening another version after the tag needs the new pin" "$stalePin" run_notes 0.2.0 HEAD^1
+git -C "$work" commit -q --allow-empty -m "a change without notes"
+if run_notes 0.2.0 HEAD^1; then
+    pass "a change without notes doesn't need the new pin"
+else
+    fail "a change without notes doesn't need the new pin"; sed 's/^/       /' "$err"
+fi
+mkdir -p "$work/docs/release-notes/0.3.0" "$work/modules/versioning/0.3.0"
+echo '#### A change' > "$work/docs/release-notes/0.3.0/change.md"
+git -C "$work" add docs
+expect_rejection "a draft for an open version needs the new pin" "$stalePin" run_notes 0.2.0 HEAD
+git -C "$work" rm -qf docs/release-notes/0.3.0/change.md
+echo 'notice' > "$work/modules/versioning/0.3.0/change.nix"
+git -C "$work" add modules
+expect_rejection "a notice for an open version needs the new pin" "$stalePin" run_notes 0.2.0 HEAD
+set_upgrade_test_pin 0.2.0
+if run_notes 0.2.0 HEAD; then
+    pass "a notice for an open version passes with the new pin"
+else
+    fail "a notice for an open version passes with the new pin"; sed 's/^/       /' "$err"
+fi
+set_upgrade_test_pin 0.2.0 "$(git -C "$work" rev-parse HEAD)"
+expect_rejection "the pinned commit must be the tagged one" 'last-release.nix: rev must be .* the commit of tag v0.2.0' run_notes 0.2.0 HEAD
 
 new_world
 mkdir -p "$work/docs/"{release-notes,upgrading}/0.2.0 "$work/modules/versioning/0.1.0"

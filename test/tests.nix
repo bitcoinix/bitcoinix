@@ -1292,6 +1292,8 @@ in {
         clightning-replication = import ./clightning-replication.nix makeTestVM pkgs;
         lndconnect-onion-switch = import ./lndconnect-onion-switch.nix makeTestVM pkgs;
         unbeholden-lnurl-key-switch = import ./unbeholden-lnurl-key-switch.nix makeTestVM pkgs;
+        upgrade = import ./upgrade.nix { inherit flake pkgs makeTestVM; method = "boot"; };
+        upgrade-switch = import ./upgrade.nix { inherit flake pkgs makeTestVM; method = "switch"; };
         wireguard-lndconnect = import ./wireguard-lndconnect.nix makeTestVM pkgs;
       } // mainTests;
 
