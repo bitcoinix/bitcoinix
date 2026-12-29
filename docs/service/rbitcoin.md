@@ -44,6 +44,9 @@ Things to know before enabling it:
   `/var/lib/rbitcoin-<network>` otherwise, so switching `network` starts
   from that network's own directory instead of failing with
   `Wrong datadir for network?`.
+  Use dedicated directories for both the node and its archive. The module
+  changes their ownership and permissions. On a second disk mounted at
+  `/mnt`, use a subdirectory such as `/mnt/rbitcoin`, not `/mnt` itself.
 - **Splitting the archive.** `services.rbitcoin.coldDataDir` puts the large,
   rarely read files (the witness archive and its transaction and input
   tables) in a second directory, e.g. on slower storage. rbitcoin does not
@@ -73,8 +76,9 @@ Things to know before enabling it:
   [network namespace isolation](../configuration.md#network-namespace-isolation),
   any other local user who listens on the Electrum port first, or while
   rbitcoin restarts, sees the addresses looked up in the explorer and can
-  answer with forged data. Enable it when other users have accounts on the
-  host.
+  answer with forged data. If the port is occupied when rbitcoin tries to
+  open it, the node exits and systemd repeatedly restarts it until the port
+  is free. Enable namespace isolation on shared hosts.
 - **RPC.** rbitcoin always serves its Bitcoin Core compatible JSON-RPC subset
   on the unix socket `/run/rbitcoin-rpc-socket/rpc.sock`
   (`services.rbitcoin.rpcSocket`), for group `rbitcoinrpc`, without a
@@ -114,10 +118,14 @@ Things to know before enabling it:
   until Tor starts again. Tor refuses connections to local and private
   addresses, so evaluation fails if `services.rbitcoin.connect` lists one
   (like a local bitcoind, at `127.0.0.1` or its netns address). To sync from
-  such a peer, set `services.rbitcoin.tor.proxy = false;`. With `connect`
-  set, rbitcoin makes no other connections. A peer on another host of your network also
-  needs `services.rbitcoin.tor.enforce = false;`, which otherwise allows only
-  local addresses.
+  such a peer, set `services.rbitcoin.tor.proxy = false;`. A peer on another
+  host of your network also needs `services.rbitcoin.tor.enforce = false;`,
+  which otherwise allows only local addresses.
+
+  `connect` limits regular outbound connections to the listed peers. With
+  the Tor proxy enabled, rbitcoin can still broadcast locally submitted
+  transactions to up to two other peers from its address book. It also
+  accepts incoming connections unless you set `services.rbitcoin.listen = false;`.
 - **Large addresses.** `services.rbitcoin.maxShCreates` (default 10000)
   refuses unpaged history and balance queries for scripts with more outputs,
   so mempool cannot show such addresses. Each of these queries loads every

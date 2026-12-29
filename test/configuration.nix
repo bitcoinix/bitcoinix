@@ -3463,9 +3463,13 @@ let
         { coldDataDir = "/srv/x/../"; }
         { dataDir = "/"; }
         { coldDataDir = "/."; }
+        { coldDataDir = "/mnt"; }
+        { dataDir = "/var/lib/rbitcoin/.."; }
+        { coldDataDir = "/var/run/."; }
+        { coldDataDir = "/mnt/rbitcoin"; }
         { dataDir = "/srv/rbitcoin"; coldDataDir = "/srv/./rbitcoin-cold"; }
       ];
-      expected = [ true true true true true true false ];
+      expected = (lib.replicate 9 true) ++ [ false false ];
     };
     # rbitcoin exits when the cold directory is the data directory, also when
     # only the normalized paths are equal

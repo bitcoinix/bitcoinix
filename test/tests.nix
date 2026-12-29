@@ -64,7 +64,8 @@ let
         (mkIfTest "backups" [ sqlite ])
         # Take rbitcoin's RPC port before rbitcoin does, one of them while
         # churning fds
-        (mkIfTest "rbitcoin" [ socat python3 ])
+        # TODO-EXTERNAL: Avoid Python's broken doc output (NixOS/nixpkgs#607229).
+        (mkIfTest "rbitcoin" [ socat (linkFarm "python3" { "bin/python3" = "${python3}/bin/python3"; }) ])
       ]);
 
       tests.bitcoind = cfg.bitcoind.enable;

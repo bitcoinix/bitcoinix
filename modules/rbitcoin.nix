@@ -44,8 +44,10 @@ let
       default = [ ];
       example = [ "127.0.0.1:18444" ];
       description = ''
-        Peers (`host:port`) to connect to exclusively. When set, rbitcoin makes
-        no other outbound connections.
+        When nonempty, restrict regular outbound peer connections to these
+        peers (`host:port`). With `tor.proxy`, rbitcoin can still broadcast
+        locally submitted transactions to up to two other peers from its
+        address book. Incoming connections are controlled by `listen`.
       '';
     };
     dataDir = mkOption {
@@ -477,21 +479,11 @@ let
     rm -f '${cfg.rpc.cookieFile}'
     exit 1
   '';
-  # An absolute path without empty, `.` and `..` components, so that equal
-  # directories compare equal. Only the text: links are not resolved.
-  normalizePath = path: "/" + concatStringsSep "/" (foldl (parts: part:
-    if part == "" || part == "." then parts
-    else if part == ".." then (if parts == [] then [] else init parts)
-    else parts ++ [ part ]) [] (splitString "/" (toString path)));
-  dataDir = normalizePath cfg.dataDir;
-  coldDataDir = mapNullable normalizePath cfg.coldDataDir;
+  dataDir = nbLib.resolvePath cfg.dataDir;
+  coldDataDir = mapNullable nbLib.resolvePath cfg.coldDataDir;
   dataDirs = [ dataDir ] ++ optional (coldDataDir != null) coldDataDir;
   isUnder = dir: path: path == dir || hasPrefix "${dir}/" path;
-  # A path as one literal field of a unit's dependency and sandboxing
-  # settings, or of a tmpfiles.d line. Both split unquoted values at
-  # whitespace, unescape backslashes in double quotes, and expand `%`
-  # specifiers.
-  quotedPath = path: ''"${replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] path}"'';
+  unitDirs = map nbLib.unitPath dataDirs;
 
   args = [
     "--datadir=${dataDir}"
@@ -532,10 +524,11 @@ in {
       { assertion = !cfg.electrum.enable || cfg.shIndex;
         message = "services.rbitcoin.electrum requires services.rbitcoin.shIndex.";
       }
-      { assertion = all (dir: dir != "/") dataDirs;
+      { assertion = all (dir: !(elem dir nbLib.sharedDirs)) dataDirs;
         message = ''
-          services.rbitcoin.dataDir and coldDataDir must not be `/`: rbitcoin takes
-          ownership of its data directories.
+          services.rbitcoin.dataDir and coldDataDir must not be shared directories
+          such as `/mnt`. Use dedicated subdirectories: rbitcoin takes ownership
+          of them and restricts access to its user and group.
         '';
       }
       # rbitcoin compares the two paths as given and exits when they are equal
@@ -548,7 +541,7 @@ in {
           data directory.
         '';
       }
-      { assertion = let bitcoindDir = normalizePath bitcoind.dataDir; in
+      { assertion = let bitcoindDir = nbLib.resolvePath bitcoind.dataDir; in
           all (dir: !(isUnder bitcoindDir dir || isUnder dir bitcoindDir)) dataDirs;
         message = ''
           services.rbitcoin.dataDir and coldDataDir must not contain, or be inside,
@@ -566,7 +559,7 @@ in {
 
     environment.systemPackages = [ cfg.package (hiPrio cfg.cli) ];
 
-    systemd.tmpfiles.rules = map (dir: "d ${quotedPath dir} 0750 ${cfg.user} ${cfg.group} - -") dataDirs
+    systemd.tmpfiles.rules = map (dir: "d ${dir} 0750 ${cfg.user} ${cfg.group} - -") unitDirs
       # The socket's directory. Only rbitcoin, its owner, can create or
       # replace the socket there, so a client of the socket reaches rbitcoin
       # and nobody else, unlike a client of a TCP port. setgid gives the
@@ -581,7 +574,7 @@ in {
       # A local bitcoind is the usual `connect` peer
       after = [ "network.target" ] ++ optional bitcoind.enable "bitcoind.service" ++ torSocksUnits;
       bindsTo = torSocksUnits;
-      unitConfig.RequiresMountsFor = map quotedPath dataDirs;
+      unitConfig.RequiresMountsFor = unitDirs;
       serviceConfig = nbLib.defaultHardening // {
         # The cookie is written here instead of being a nix-bitcoin secret so
         # that it exists only at runtime and changes on every start. No
@@ -613,7 +606,7 @@ in {
         # On shutdown the node flushes its tip tables and mempool.
         TimeoutStopSec = "15min";
         LimitNOFILE = 65536;
-        ReadWritePaths = map quotedPath dataDirs ++ [ socketDir ];
+        ReadWritePaths = unitDirs ++ [ socketDir ];
         # The store sizes its caches from /proc/meminfo, which `ProcSubset=pid`
         # hides.
         ProcSubset = "all";

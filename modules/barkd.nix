@@ -234,12 +234,6 @@ let
   # The data dir without empty and `.` parts
   dataDirParts = filter (part: part != "" && part != ".") (splitString "/" cfg.dataDir);
   normalDataDir = "/" + concatStringsSep "/" dataDirParts;
-  # Directories that other users and services need to reach
-  sharedDirs = [
-    "/" "/boot" "/dev" "/etc" "/home" "/media" "/mnt" "/nix" "/nix/store" "/nix/var" "/opt"
-    "/proc" "/root" "/run" "/srv" "/sys" "/tmp" "/usr" "/var" "/var/cache" "/var/db"
-    "/var/empty" "/var/lib" "/var/lib/private" "/var/log" "/var/spool" "/var/tmp"
-  ];
 in {
   inherit options;
 
@@ -261,7 +255,7 @@ in {
       { assertion = !useBitcoind || bitcoind.prune == 0;
         message = "barkd requires bitcoind `txindex`, which does not support pruning.";
       }
-      { assertion = !(elem ".." dataDirParts) && !(elem normalDataDir sharedDirs);
+      { assertion = !(elem ".." dataDirParts) && !(elem normalDataDir nbLib.sharedDirs);
         message = ''
           services.barkd.dataDir (`${cfg.dataDir}`) must be a directory of barkd's own,
           without `..`. barkd's tmpfiles rule makes it owned by barkd with mode 0700,

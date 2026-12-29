@@ -730,6 +730,13 @@ let
   # `utils.escapeSystemdExecArg`.
   unitPath = path: ''"${replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] path}"'';
 
+  # Directories that other users and services need to reach
+  sharedDirs = [
+    "/" "/boot" "/dev" "/etc" "/home" "/media" "/mnt" "/nix" "/nix/store" "/nix/var" "/opt"
+    "/proc" "/root" "/run" "/srv" "/sys" "/tmp" "/usr" "/var" "/var/cache" "/var/db"
+    "/var/empty" "/var/lib" "/var/lib/private" "/var/log" "/var/spool" "/var/tmp"
+  ];
+
   # The path that the kernel opens for the absolute `path`. The kernel drops
   # empty parts and `.`, applies `..`, and follows the /var/run -> /run link
   # that NixOS always has where the walk reaches it. Other links stay as they are.

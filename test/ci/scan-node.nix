@@ -70,6 +70,10 @@ in
       # Uses the default signet servers. The network doesn't change the package.
       services.barkd.enable = true;
 
+      # bitcoind uses 8333 for P2P and 28332/28333 for LND's ZMQ feeds.
+      services.rbitcoin.enable = true;
+      services.rbitcoin.port = 28334;
+
       services.electrs.enable = true;
       services.fulcrum.enable = true;
       # electrs and fulcrum both default to 50001 (asserted in modules/fulcrum.nix)
