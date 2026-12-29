@@ -29,7 +29,7 @@
 | `mempool-frontend` | [3.3.3](https://github.com/mempool/mempool/releases/tag/v3.3.3) | local |
 | `mempool-rust-gbt` | [3.3.3](https://github.com/mempool/mempool/releases/tag/v3.3.3) | local |
 | `nbxplorer` | [2.6.25](https://github.com/btcpayserver/NBXplorer/releases/tag/v2.6.25) | unstable |
-| `rtl` | [0.15.18](https://github.com/Ride-The-Lightning/RTL/releases/tag/v0.15.18) | unstable |
+| `rtl` | [0.15.19](https://github.com/Ride-The-Lightning/RTL/releases/tag/v0.15.19) | unstable |
 | `trustedcoin` | [0.8.7](https://github.com/nbd-wtf/trustedcoin/releases/tag/v0.8.7) | unstable |
 | `unbeholden-lnurl` | [0.7.1](https://github.com/unbeholdendev/unbeholden-lnurl/releases/tag/v0.7.1) | local |
 | `unbeholden-wallet` | [0.4.0](https://github.com/unbeholdendev/unbeholden-wallet/releases/tag/v0.4.0) | local |
