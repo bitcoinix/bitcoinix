@@ -502,6 +502,13 @@ let
     imports = [ module ];
     nix-bitcoin.configVersion = version;
   }) == [];
+  # lnd from a package with these attributes, such as `version`
+  lndPackage = attrs: {
+    services.lnd = {
+      enable = true;
+      package = { type = "derivation"; name = "lnd"; outPath = "/nix/store/lnd"; } // attrs;
+    };
+  };
   hasNoticeAt = version: phrase: module: lib.any (lib.hasInfix phrase) (evaluate {
     imports = [ module ];
     nix-bitcoin.configVersion = version;
@@ -5615,6 +5622,47 @@ let
         noClightning = [ false false ];
         acknowledged = [ false false ];
       };
+    };
+    # lnd 0.21 can lose incoming payments that lnd 0.22 hasn't finished settling
+    testVersioningLnd0220 = let
+      phrase = "lnd is updated to 0.22.0. Don't go back to lnd 0.21";
+      stillOld = "Your configuration still uses lnd 0.21.8-beta";
+    in {
+      expr = {
+        lnd = hasNoticeAt "0.2.2" phrase { services.lnd.enable = true; };
+        # Enables lnd
+        rtl = hasNoticeAt "0.2.2" phrase {
+          services.rtl = { enable = true; nodes.lnd.enable = true; };
+        };
+        noLnd = hasNoticeAt "0.2.2" phrase { services.clightning.enable = true; };
+        # Also shown when lnd stays at 0.21, because lnd 0.22 can arrive with a later nixpkgs
+        oldPackage = map (p: hasNoticeAt "0.2.2" p (lndPackage { version = "0.21.8-beta"; }))
+          [ phrase stillOld ];
+        newPackage = hasNoticeAt "0.2.2" stillOld (lndPackage { version = "0.22.0-beta"; });
+        unknownVersion = hasNoticeAt "0.2.2" phrase (lndPackage {});
+        acknowledged = hasNoticeAt "0.2.3" phrase {
+          services.lnd.enable = true;
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = {
+        lnd = true; rtl = true; noLnd = false; oldPackage = [ true true ]; newPackage = false;
+        unknownVersion = true; acknowledged = false;
+      };
+    };
+    # A nixpkgs with an old Go, or the user's own package, can keep lnd at 0.21
+    testLndOldVersionWarning = let
+      warned = module: lib.any (lib.hasInfix "which gets no security fixes any more")
+        (evaluate module).warnings;
+    in {
+      expr = {
+        default = warned { services.lnd.enable = true; };
+        old = warned (lndPackage { version = "0.21.8-beta"; });
+        new = warned (lndPackage { version = "0.22.0-beta"; });
+        unknownVersion = warned (lndPackage {});
+        disabled = warned { imports = [ (lndPackage { version = "0.21.8-beta"; }) ]; services.lnd.enable = lib.mkForce false; };
+      };
+      expected = { default = false; old = true; new = false; unknownVersion = false; disabled = false; };
     };
     testOnionAccessRejectsUnknownUser = {
       expr = map (lib.hasInfix "no-such-user") (failedAssertions onionAccessUnknownUser);

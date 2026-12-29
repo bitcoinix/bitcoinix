@@ -42,7 +42,6 @@ let self = {
       electrs
       extra-container
       fulcrum
-      lnd
       lndconnect
       lndinit
       nbxplorer;
@@ -92,6 +91,25 @@ let self = {
         });
       })
       else pkgs.charge-lnd;
+
+    # lnd 0.22 needs Go 1.27.5. Keep the lnd of a nixpkgs with an older Go
+    # (`useVersionLockedPkgs = false` allows any revision).
+    # TODO-EXTERNAL: Remove this override once nixos-unstable has
+    # https://github.com/NixOS/nixpkgs/pull/604385
+    lnd =
+      if pkgs.lib.versionOlder pkgs.lnd.version "0.22.0"
+        && pkgs.lib.versionAtLeast (pkgs.lnd.go or pkgs.go).version "1.27.5"
+      then pkgs.lnd.overrideAttrs (final: _: {
+        version = "0.22.0-beta";
+        src = pkgs.fetchFromGitHub {
+          owner = "lightningnetwork";
+          repo = "lnd";
+          rev = "v${final.version}";
+          hash = "sha256-I3NXlnjxgozpyczg9eQq8YtwujL0eNlQ9KPBdKs3DxI=";
+        };
+        vendorHash = "sha256-Mo4zI5q0yzo0GxTxUCDUqivDZ0YWTB0Y7IpjuoQ+Urc=";
+      })
+      else pkgs.lnd;
 
     clboss = pkgs.clboss.overrideAttrs (old: {
       patches = (old.patches or []) ++ [

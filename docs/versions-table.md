@@ -22,7 +22,7 @@
 | `hwi` | [3.2.0](https://github.com/bitcoin-core/HWI/releases/tag/3.2.0) | local |
 | `i2pd` | [2.61.0](https://github.com/PurpleI2P/i2pd/releases/tag/2.61.0) | unstable |
 | `krops` | [1.31.1](https://cgit.krebsco.de/krops/tree/CHANGELOG.md?h=v1.31.1) | local |
-| `lnd` | [0.21.8-beta](https://github.com/lightningnetwork/lnd/releases/tag/v0.21.8-beta) | unstable |
+| `lnd` | [0.22.0-beta](https://github.com/lightningnetwork/lnd/releases/tag/v0.22.0-beta) | unstable |
 | `lndconnect` | [0.2.1](https://github.com/LN-Zap/lndconnect/releases/tag/v0.2.1) | unstable |
 | `lndinit` | [0.1.38-beta](https://github.com/lightninglabs/lndinit/releases/tag/v0.1.38-beta) | unstable |
 | `mempool-backend` | [3.3.3](https://github.com/mempool/mempool/releases/tag/v3.3.3) | local |

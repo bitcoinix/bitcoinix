@@ -81,7 +81,7 @@
   },
   "lnd": {
     "channel": "unstable",
-    "version": "0.21.8-beta"
+    "version": "0.22.0-beta"
   },
   "lndconnect": {
     "channel": "unstable",

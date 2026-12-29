@@ -125,8 +125,8 @@ let
     "FeeReport" "ForwardingHistory" "GetChanInfo" "GetInfo" "GetNetworkInfo"
     "GetNodeInfo" "GetTransactions" "ListChannels" "ListInvoices" "ListPayments"
     "ListPeers" "NewAddress" "OpenChannelSync" "PendingChannels" "QueryRoutes"
-    "RestoreChannelBackups" "SendCoins" "SignMessage" "UpdateChannelPolicy"
-    "VerifyChanBackup" "VerifyMessage" "WalletBalance"
+    "RestoreChannelBackups" "SendCoins" "SignMessage" "SubscribeInvoices"
+    "UpdateChannelPolicy" "VerifyChanBackup" "VerifyMessage" "WalletBalance"
   ] ++ [ "/routerrpc.Router/SendPaymentV2" "/routerrpc.Router/TrackPaymentV2" ];
   # lnd has these RPCs only when its package has the build tags `invoicesrpc` and
   # `walletrpc`. bitcoinix's lnd has both. Without them, RTL still starts, but its
@@ -134,6 +134,10 @@ let
   optionalLndRpcs = [
     "/invoicesrpc.Invoices/CancelInvoice" "/invoicesrpc.Invoices/LookupInvoiceV2"
     "/invoicesrpc.Invoices/SubscribeSingleInvoice"
+    # RTL's Offers tab. Since lnd 0.22.
+    "/invoicesrpc.Invoices/CreateOffer" "/invoicesrpc.Invoices/DecodeOffer"
+    "/invoicesrpc.Invoices/DisableOffer" "/invoicesrpc.Invoices/EnableOffer"
+    "/invoicesrpc.Invoices/ListOffers"
   ] ++ map (rpc: "/walletrpc.WalletKit/${rpc}") [
     "BumpFee" "LabelTransaction" "LeaseOutput" "ListUnspent" "ReleaseOutput"
   ];
