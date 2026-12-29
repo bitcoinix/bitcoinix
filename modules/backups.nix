@@ -23,6 +23,9 @@ let
         stopping barkd, together with the mnemonic that belongs to it. Only the
         copies are archived, never the live database or mnemonic.
 
+        When Orchard is enabled, stage its database and settings key together
+        without stopping Orchard. Archive only the staged copies, not its data directory.
+
         The backup leaves out the Lightning channel databases, because restoring a
         copy of them can lose all funds in their channels. See
         docs/service/backups.md.
@@ -169,6 +172,15 @@ let
     "- ${barkdBackupDir}"
   ];
 
+  # Before extraFiles: never include Orchard's live data. Orchard can write its data dir,
+  # so root must not read it. Besides the staged files, it holds only the generated
+  # `config.json`, and `tmp` with copies of the mint's database.
+  orchardLines = optionals orchard.enable [
+    "- ${escapeGlob (dataPath orchard.dataDir)}"
+    "${orchardBackupDir}/current"
+    "- ${orchardBackupDir}"
+  ];
+
   # duplicity reads each line as a glob and rejects `//`, so normalise the paths and
   # escape their glob chars. `toString` keeps a path literal out of the store.
   dataPath = path: normalisePath (toString path);
@@ -189,7 +201,7 @@ let
 
   # Data that a narrower `services.duplicity.root` leaves out of the backup, in full or in part
   outsideBackupRoot = filter (path: !inBackupRoot path)
-    (unique (filter (line: !hasPrefix "- " line) (mintLines ++ barkdLines) ++ nodeDataPaths));
+    (unique (filter (line: !hasPrefix "- " line) (mintLines ++ barkdLines ++ orchardLines) ++ nodeDataPaths));
 
   # Potential backup file paths are matched against filelist
   # entries from top to bottom.
@@ -200,7 +212,7 @@ let
 
     ${concatStringsSep "\n" (filter matchesBackupRoot mintLines)}
 
-    ${concatStringsSep "\n" (filter matchesBackupRoot barkdLines)}
+    ${concatStringsSep "\n" (filter matchesBackupRoot (barkdLines ++ orchardLines))}
 
     ${builtins.concatStringsSep "\n" cfg.extraFiles}
 
@@ -305,8 +317,14 @@ let
   barkd = config.services.barkd;
   barkdBackupDir = "/var/lib/barkd-backup";
 
+  orchard = config.services.orchard;
+  orchardBackupDir = "/var/lib/orchard-backup";
+
   dumpServices = postgresqlBackupServices
     ++ optional (backupWallets && localBitcoind) "bitcoind-wallet-backup.service"
+    # Before the mint's backup, which restarts Orchard. The copy blocks Orchard's
+    # writes, and a blocked database migration could fail its start.
+    ++ optional orchard.enable "orchard-backup.service"
     ++ optional mint.enable "cdk-mintd-backup.service"
     ++ optional barkd.enable "barkd-backup.service";
 in {
@@ -328,7 +346,15 @@ in {
       } ++ optional barkd.enable {
         assertion = !overlapsStaging barkdBackupDir barkd.dataDir;
         message = "services.barkd.dataDir must not overlap ${barkdBackupDir}, which is reserved for backup staging.";
-      };
+      } ++ optionals orchard.enable (map (dir: {
+        assertion = !any (overlapsStaging dir) [ orchard.dataDir orchard.setupKeyFile ];
+        message = "Orchard data and setup key must not overlap ${dir}, which is reserved for backup staging.";
+      }) [ mintBackupDir barkdBackupDir orchardBackupDir ] ++ [{
+        assertion = !any (overlapsStaging orchardBackupDir) (
+          optionals mint.enable ([ mint.dataDir mint.seedFile ] ++ optional mint.onchain.enable mint.onchain.mnemonicFile)
+          ++ optional barkd.enable barkd.dataDir);
+        message = "Mint data, mint secrets and Bark data must not overlap ${orchardBackupDir}, which is reserved for backup staging.";
+      }]);
 
       warnings = optional (outsideBackupRoot != [])
         "services.backups: `services.duplicity.root` leaves these paths out of the backup, in full or in part: ${concatStringsSep ", " outsideBackupRoot}";
@@ -359,6 +385,9 @@ in {
             # Like the mint snapshot, a backup must not take an old copy for current
             rm -rf -- ${barkdBackupDir}/current
           ''}
+          ${optionalString orchard.enable ''
+            rm -rf -- ${orchardBackupDir}/current
+          ''}
           for unit in ${toString dumpServices}; do
             if ! ${config.systemd.package}/bin/systemctl start "$unit"; then
               echo "$unit" >> "$RUNTIME_DIRECTORY/failed-dumps"
@@ -376,15 +405,26 @@ in {
           # Run postStart after the backup has finished
           Type = "oneshot";
           RuntimeDirectory = "duplicity";
-          # Invalidate old mint and barkd snapshots inside duplicity's read-only
+          # Invalidate old snapshots inside duplicity's read-only
           # sandbox. The staging directories may not exist before the first backup.
           ReadWritePaths = optional mint.enable "-${mintBackupDir}"
-            ++ optional barkd.enable "-${barkdBackupDir}";
+            ++ optional barkd.enable "-${barkdBackupDir}"
+            ++ optional orchard.enable "-${orchardBackupDir}";
         };
       };
 
       systemd.tmpfiles.rules = optional backupWallets
-        "d '${walletBackupDir}' 0700 ${bitcoind.user} ${bitcoind.group} - -";
+        "d '${walletBackupDir}' 0700 ${bitcoind.user} ${bitcoind.group} - -"
+        # Both mount namespaces need the directory before the first backup.
+        ++ optional orchard.enable "d ${orchardBackupDir} 0700 ${orchard.user} ${orchard.group} - -";
+
+      # Only the backup unit needs access among the units running as Orchard.
+      systemd.services.orchard = mkIf orchard.enable {
+        serviceConfig.InaccessiblePaths = [ orchardBackupDir ];
+      };
+      systemd.services.orchard-proxy = mkIf (orchard.enable && !config.nix-bitcoin.netns-isolation.enable) {
+        serviceConfig.InaccessiblePaths = [ orchardBackupDir ];
+      };
 
       systemd.services.barkd-backup = mkIf barkd.enable {
         description = "Copy the Bark wallet's mnemonic and database for the backup";
@@ -448,6 +488,58 @@ in {
           # sqlite3 rolls back a transaction that an interrupted barkd left in the
           # database, like barkd itself does on its next start
           ReadWritePaths = [ (nbLib.unitPath barkd.dataDir) ];
+          PrivateNetwork = true;
+          RestrictAddressFamilies = "AF_UNIX";
+        };
+      };
+
+      systemd.services.orchard-backup = mkIf orchard.enable {
+        description = "Copy Orchard's database and settings key for the backup";
+        path = [ pkgs.sqlite pkgs.diffutils ];
+        script = ''
+          # sqlite3 runs commands from `~/.sqliterc`
+          export HOME=/var/empty
+          current=$STATE_DIRECTORY/current
+          next=$STATE_DIRECTORY/.next
+          rm -rf -- "$current" "$next"
+          cd -- ${escapeShellArg (dataPath orchard.dataDir)}
+          shopt -s nullglob
+          for file in orchard.db crypto.key orchard.db-*; do
+            # A single check, because Orchard can create or remove its journal at any time
+            type=$(stat -c %F -- "$file" 2>/dev/null) || continue
+            if [[ $type != regular* ]]; then
+              echo "Expected a regular file at $PWD/$file." >&2
+              exit 1
+            fi
+          done
+          # Orchard creates both at its first start
+          if [[ ! -s orchard.db || ! -s crypto.key ]]; then
+            echo "Orchard needs both orchard.db and crypto.key for a backup." >&2
+            exit 1
+          fi
+          mkdir -- "$next"
+          # `cmp` below fails for a larger file, which could stall the backup
+          head -c 4096 -- crypto.key > "$next/crypto.key"
+          # If the database vanishes after the check, fail instead of creating an empty one
+          sqlite3 -bail 'file:orchard.db?mode=rw' '.timeout 60000' "VACUUM INTO '$next/orchard.db'"
+          cmp -- crypto.key "$next/crypto.key"
+          mv -T -- "$next" "$current"
+        '';
+        # Don't keep a partial copy after a failure or timeout
+        postStop = ''
+          rm -rf -- "$STATE_DIRECTORY/.next"
+        '';
+        serviceConfig = nbLib.defaultHardening // {
+          Type = "oneshot";
+          User = orchard.user;
+          Group = orchard.group;
+          # A file can change after the type check. Bound the whole copy,
+          # allowing for SQLite's one-minute busy timeout.
+          TimeoutStartSec = "2min";
+          StateDirectory = "orchard-backup";
+          StateDirectoryMode = "0700";
+          UMask = "0077";
+          ReadWritePaths = [ (nbLib.unitPath (dataPath orchard.dataDir)) ];
           PrivateNetwork = true;
           RestrictAddressFamilies = "AF_UNIX";
         };
