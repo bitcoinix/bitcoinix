@@ -45,9 +45,11 @@ let
       example = [ "127.0.0.1:18444" ];
       description = ''
         When nonempty, restrict regular outbound peer connections to these
-        peers (`host:port`). With `tor.proxy`, rbitcoin can still broadcast
-        locally submitted transactions to up to two other peers from its
-        address book. Incoming connections are controlled by `listen`.
+        peers (`host:port`) once caught up. During catch-up, rbitcoin may fill
+        unused connection slots with peers from its address book. With
+        `tor.proxy`, rbitcoin can still broadcast locally submitted transactions
+        to up to two other peers from its address book. Incoming connections
+        are controlled by `listen`.
       '';
     };
     dataDir = mkOption {

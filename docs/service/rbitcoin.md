@@ -58,7 +58,7 @@ Things to know before enabling it:
   `store/seqsigwit.reloc` in the hot directory records the split and
   rbitcoin refuses to start without `coldDataDir`, so undoing it means
   moving the files back and deleting that marker. The
-  [upstream operations guide](https://github.com/rbitcoin-org/rbitcoin/blob/v0.10.0/docs/operator/operations.md)
+  [upstream operations guide](https://github.com/rbitcoin-org/rbitcoin/blob/v0.10.3/docs/operator/operations.md)
   lists the exact files.
 - **Upgrades can be one-way.** A new rbitcoin version may rewrite the data
   directory to a newer schema on its first start, and the older version then
@@ -122,10 +122,12 @@ Things to know before enabling it:
   host of your network also needs `services.rbitcoin.tor.enforce = false;`,
   which otherwise allows only local addresses.
 
-  `connect` limits regular outbound connections to the listed peers. With
-  the Tor proxy enabled, rbitcoin can still broadcast locally submitted
-  transactions to up to two other peers from its address book. It also
-  accepts incoming connections unless you set `services.rbitcoin.listen = false;`.
+  Once caught up, `connect` limits regular outbound connections to the
+  listed peers. During catch-up, rbitcoin may fill unused connection slots
+  with peers from its address book, including saved peers. With the Tor
+  proxy enabled, rbitcoin can still broadcast locally submitted transactions
+  to up to two other peers from its address book. It also accepts incoming
+  connections unless you set `services.rbitcoin.listen = false;`.
 - **Large addresses.** `services.rbitcoin.maxShCreates` (default 10000)
   refuses unpaged history and balance queries for scripts with more outputs,
   so mempool cannot show such addresses. Each of these queries loads every

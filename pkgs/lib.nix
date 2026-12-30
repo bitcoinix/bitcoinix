@@ -744,7 +744,7 @@ let
     if part == "" || part == "." then dirs
     else if part == ".." then (if dirs == [] then [] else init dirs)
     else let next = dirs ++ [ part ]; in if next == [ "var" "run" ] then [ "run" ] else next
-  ) [] (splitString "/" path));
+  ) [] (splitString "/" (toString path)));
 
   mkCertExtraAltNames = cert:
     builtins.concatStringsSep "," (

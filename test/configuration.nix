@@ -3489,7 +3489,7 @@ let
     };
     testRbitcoinNormalizesDataDirs = let
       config = evaluate {
-        services.rbitcoin = { enable = true; dataDir = "/srv/./rbitcoin//"; coldDataDir = "/srv/a/../cold"; };
+        services.rbitcoin = { enable = true; dataDir = /srv/./rbitcoin; coldDataDir = "/srv/a/../cold"; };
       };
     in {
       expr = lib.filter (lib.hasInfix "rbitcoin") config.systemd.tmpfiles.rules;
