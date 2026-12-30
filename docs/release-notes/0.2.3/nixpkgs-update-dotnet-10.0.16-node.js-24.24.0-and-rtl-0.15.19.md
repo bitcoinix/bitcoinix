@@ -15,8 +15,8 @@ fixes 4 high, 11 medium and 1 low severity CVEs, mostly in TLS and HTTP/2.
 
 `services.rtl` is updated from 0.15.18 to
 [0.15.19](https://github.com/Ride-The-Lightning/RTL/releases/tag/v0.15.19). RTL now also marks
-an lnd invoice as paid when lnd reports other states between open and settled. RTL's new
-Offers tab for lnd needs lnd 0.22.0, so it doesn't work with bitcoinix's lnd 0.21.8.
+an lnd invoice as paid when lnd reports other states between open and settled. RTL also has
+a new Offers tab, which needs lnd 0.22.
 
 GnuTLS no longer links unbound's library. The CVE scan reported nine CVEs in unbound 1.26.2,
 which nodes had only through GnuTLS. bitcoinix doesn't run an unbound daemon.
