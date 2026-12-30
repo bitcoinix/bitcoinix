@@ -32,6 +32,8 @@ let
     };
     dataDir = mkOption {
       type = types.path;
+      # A path literal in a string would copy the data dir into the Nix store
+      apply = toString;
       default = "/var/lib/clightning";
       description = "The data directory for Core Lightning.";
     };
