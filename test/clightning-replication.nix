@@ -245,6 +245,27 @@ makeTestVM {
           check_dir_modes("/var/cache/clightning-replication")
           check_mount_lifecycle("/var/cache/clightning-replication/sshfs")
 
+      with subtest("clightning doesn't run without its SSHFS mount"):
+          mountpoint = "/var/cache/clightning-replication/sshfs"
+          for signal in ["TERM", "KILL"]:
+              since = client.succeed("date +%s").strip()
+              client.succeed(f"pkill -{signal} -u clightning -f '/bin/sshfs '", "systemctl is-active clightning-replication-mounts")
+              # lightningd aborts at a failed write to the replica, then systemd restarts it
+              client.succeed("systemctl kill --kill-whom=main --signal=SIGKILL clightning")
+              client.wait_until_succeeds(
+                  f"journalctl -u clightning --since @{since} | grep -F 'The replication mount {mountpoint} is missing'",
+                  timeout=120,
+              )
+              client.fail("systemctl is-active clightning")
+              client.succeed("systemctl stop clightning")
+              # After SIGKILL, the dead mount still covers the dir
+              client.succeed(f"umount -l {mountpoint} || true")
+              client.fail(f"findmnt --mountpoint {mountpoint}")
+              client.succeed(f"test ! -e {replica_db}")
+              client.succeed("systemctl restart clightning-replication-mounts", "systemctl start clightning")
+              client.wait_for_unit("clightning.service")
+              client.succeed(f"runuser -u clightning -- test -e {replica_db}")
+
       switch_to_system("replicationRemoteEncrypted")
       with subtest("remote replication encrypted"):
           replica_db = "/var/cache/clightning-replication/plaintext/lightningd.sqlite3"
