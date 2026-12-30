@@ -138,6 +138,7 @@ def test_rpc_whitelist():
         "setban": "setban 192.0.2.1 remove",
         "generatetoaddress": "generatetoaddress 1 invalid",
         "submitpackage": "submitpackage '[]'",
+        "gettxspendingprevout": "gettxspendingprevout '[]'",
     }
 
     def is_forbidden(user, method):
@@ -172,6 +173,8 @@ def test_rpc_whitelist():
         assert_rpc_access(user, ["getblockcount"] + grants, denied)
 
     assert_grants("public", [])
+    # lnd looks up mempool spends of its inputs with this call
+    assert_rpc_access("public", ["gettxspendingprevout"], [])
     if data["clightning"]:
         assert_grants("clightning", ["getblockfrompeer"] if data["clightning-bcli"] else [])
     if data["mempool"]:

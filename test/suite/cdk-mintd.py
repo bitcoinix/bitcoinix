@@ -201,6 +201,7 @@ def test_cdk_mintd_lightning():
     mint_url = f"http://{ip('cdk-mintd')}:{data['port']}"
     cli = f"{data['walletCli']} --work-dir /tmp/cdk-wallet-lightning --unit sat --non-interactive"
     wait_for_lnd_server()
+    since = succeed("date +%s").strip()
     peer = succeed_json("lightning-cli -J getinfo")["id"]
     succeed("bitcoin-cli -rpcwallet=test -generate 1")
     address = succeed_json("lncli newaddress p2wkh")["address"]
@@ -250,6 +251,11 @@ def test_cdk_mintd_lightning():
         tracked = succeed_json(f"{data['lndCli']} trackpayment --json {invoice['payment_hash']}")
         assert tracked["status"] == "SUCCEEDED", tracked
         assert tracked["payment_preimage"] == preimage.group(1), tracked
+
+    # lnd carries on when the whitelist denies one of its calls, so only this shows it
+    denied = succeed(f"journalctl -u bitcoind -o cat --since @{since} | "
+                     "grep -F 'RPC User public not allowed to call method' || true")
+    assert denied == "", denied
 
 
 # Mines blocks after the common regtest checks have checked the fixture height.

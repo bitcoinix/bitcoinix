@@ -33,6 +33,7 @@
   "getrawmempool"
   "gettxout"
   "gettxoutproof"
+  "gettxspendingprevout"
   "verifytxoutproof"
   # Mining
   "getmininginfo"
