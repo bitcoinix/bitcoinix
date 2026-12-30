@@ -1339,6 +1339,41 @@ let
         noVouchers = [];
       };
     };
+    # Credentials in the ntfy URL would be in the world-readable store
+    testLnurlRejectsNtfyUrlCredentials = let
+      failed = url: failedAssertions (lnurlConfig "lnd" {
+        services.unbeholden-lnurl.settings.notifications.ntfy = { inherit url; topic = "test"; };
+      });
+      rejected = url: map
+        (lib.hasPrefix "services.unbeholden-lnurl: remove the credentials from `notifications.ntfy.url`.")
+        (failed url);
+      queryRejected = ntfy: map
+        (lib.hasPrefix "services.unbeholden-lnurl: remove the `?` and the query after it")
+        (failedAssertions (lnurlConfig "lnd" {
+          services.unbeholden-lnurl.settings.notifications = { inherit ntfy; };
+        }));
+    in {
+      expr = {
+        password = rejected "https://user:password@ntfy.example.com";
+        user = rejected "https://user@ntfy.example.com";
+        # As for Go's url.Parse, an `@` after the host isn't userinfo
+        path = failed "https://ntfy.example.com/user@example.com";
+        # ntfy accepts credentials in the query. The service appends the topic to the URL.
+        # The `@` in the query must not count as userinfo
+        urlQuery = queryRejected { url = "https://ntfy.example.com?auth=dGVzdA&email=user@example.com"; topic = "test"; };
+        topicQuery = queryRejected { url = "https://ntfy.example.com"; topic = "test?auth=dGVzdA"; };
+        topicNotString = queryRejected { url = "https://ntfy.example.com"; topic = 1; };
+        fragment = failed "https://ntfy.example.com#user@example.com";
+        notString = failed 1;
+        plain = failed "https://ntfy.example.com";
+        noNtfy = failedAssertions (lnurlConfig "lnd" {});
+      };
+      expected = {
+        password = [ true ]; user = [ true ];
+        urlQuery = [ true ]; topicQuery = [ true ]; topicNotString = [];
+        path = []; fragment = []; notString = []; plain = []; noNtfy = [];
+      };
+    };
     # A key file at another path replaces the secret
     testLnurlCustomKeyFiles = let
       secrets = settings: let
@@ -2121,6 +2156,50 @@ let
         storedPaymentsToken = false; names = true; storeName = true;
         withdrawOnly = [ true false ]; tokenOnly = [ false true ];
         install = true; acknowledged = false;
+      };
+    };
+    # Before 0.2.3, credentials in the ntfy URL could be in the Nix store
+    testVersioningLnurlNtfyUrlCredentials = let
+      phrase = "Unbeholden LNURL now rejects credentials in `notifications.ntfy.url`.";
+      notice = hasNoticeAt "0.2.2" phrase;
+      ntfy = url: { notifications.ntfy = { inherit url; topic = "test"; }; };
+      lnurl = url: { services.unbeholden-lnurl = { enable = true; settings = ntfy url; }; };
+      password = "https://user:password@ntfy.example.com";
+    in {
+      expr = {
+        password = notice (lnurl password);
+        user = notice (lnurl "https://user@ntfy.example.com");
+        # As for Go's url.Parse, an `@` after the host isn't userinfo
+        path = notice (lnurl "https://ntfy.example.com/user@example.com");
+        urlQuery = notice (lnurl "https://ntfy.example.com/test?auth=dGVzdA&x=");
+        topicQuery = notice {
+          services.unbeholden-lnurl = {
+            enable = true;
+            settings.notifications.ntfy = { url = "https://ntfy.example.com"; topic = "test?auth=dGVzdA"; };
+          };
+        };
+        fragment = notice (lnurl "https://ntfy.example.com#user@example.com");
+        notString = notice (lnurl 1);
+        noUrl = notice {
+          services.unbeholden-lnurl = { enable = true; settings.notifications.ntfy.topic = "test"; };
+        };
+        plain = notice (lnurl "https://ntfy.example.com");
+        noNtfy = notice { services.unbeholden-lnurl.enable = true; };
+        disabled = notice { services.unbeholden-lnurl.settings = ntfy password; };
+        # The token file must be readable only by the service user
+        install = hasNoticeAt "0.2.2" "install -o lnurl -g lnurl -m 400 <token> <file>" {
+          imports = [ (lnurl password) ];
+          services.unbeholden-lnurl.user = "lnurl";
+        };
+        acknowledged = hasNoticeAt "0.2.3" phrase {
+          imports = [ (lnurl password) ];
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = {
+        password = true; user = true; urlQuery = true; topicQuery = true; path = false; plain = false;
+        fragment = false; notString = false; noUrl = false;
+        noNtfy = false; disabled = false; install = true; acknowledged = false;
       };
     };
     # Before 0.2.2, BTCPay Server used `services.tor.client.socksListenAddress`
