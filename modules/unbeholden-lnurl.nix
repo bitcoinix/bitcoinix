@@ -63,8 +63,9 @@ let
             default = null;
             description = ''
               SOCKS5 proxy for notifications, webhooks, Nostr publishing and Lightning
-              Address lookups. Optional URL credentials support authentication and
-              Tor stream isolation; percent-encode reserved characters in credentials.
+              Address lookups. Credentials in the URL are world-readable in the Nix
+              store. With Tor, they only isolate streams. Don't put a password here
+              that a proxy checks. Percent-encode reserved characters in credentials.
             '';
           };
           verify_key_file = mkOption {
@@ -108,7 +109,9 @@ let
             description = ''
               ntfy settlement notifications. For a token, set `token_file` to the path
               of a runtime file, as a string. The module rejects `token` and a Nix path,
-              which would put the token in the Nix store.
+              which would put the token in the Nix store. The URL and topic are
+              world-readable in the store, and the module rejects credentials in the URL
+              and a query (`?`) in either one.
             '';
           };
           notifications.webhooks = mkOption {
@@ -200,6 +203,15 @@ let
   ntfyConfig = cfg.settings.notifications.ntfy;
   # The service treats an empty value as unset, and `removeNulls` drops null
   isSet = value: value != null && value != "";
+  # As Go's url.Parse, which the service's HTTP client uses. After an optional
+  # scheme, `//` starts the authority, which ends at the first `/`, `?` or `#`.
+  # An `@` in it ends the userinfo. Go rejects some userinfo, but it's in the
+  # store all the same, so this counts it too.
+  hasUserinfo = url: isString url
+    && builtins.match "([a-zA-Z][a-zA-Z0-9+.-]*:)?//[^/?#]*@.*" url != null;
+  # The service posts to `<url>/<topic>` without escaping, so a `?` in either one
+  # starts the query, where ntfy also accepts credentials (`auth`)
+  hasQuery = value: isString value && hasInfix "?" value;
   storedSecrets =
     mapAttrsToList (name: _: "payments.clients.${name}.token_file")
       (filterAttrs (_: client: client ? token || !isRuntimePath (client.token_file or null))
@@ -424,6 +436,30 @@ in {
         The service then reads the secret from the default file,
         `unbeholden-lnurl-withdraw` in `nix-bitcoin.secretsDir`. Or set
         `withdraw_secret_file` to the path of a runtime file, as a string.
+      '';
+    } {
+      # Go's HTTP client sends the userinfo as basic auth, unless a token sets
+      # the Authorization header
+      assertion = !hasUserinfo (ntfyConfig.url or null);
+      message = ''
+        services.unbeholden-lnurl: remove the credentials from `notifications.ntfy.url`.
+        The URL is in the world-readable Nix store, so every local user can read them.
+        With an ntfy token, the service ignores them anyway. Unless you trust every
+        local user, change the password at the ntfy server, or delete the token there
+        if the URL holds one. Use an ntfy access token instead. Set `token_file` to
+        the path of a runtime file with the token, as a string. See the 0.2.3 upgrade
+        notes.
+      '';
+    } {
+      assertion = !hasQuery (ntfyConfig.url or null) && !hasQuery (ntfyConfig.topic or null);
+      message = ''
+        services.unbeholden-lnurl: remove the `?` and the query after it from
+        `notifications.ntfy.url` and `notifications.ntfy.topic`. ntfy accepts
+        credentials in the query, and every local user can read both settings in the
+        Nix store. The module rejects every query, also one with only ntfy options
+        like `priority`. If the query held credentials, replace them unless you trust
+        every local user, and set `token_file` to the path of a runtime file with an
+        ntfy access token, as a string. See the 0.2.3 upgrade notes.
       '';
     } {
       assertion = torTrustedProxies == [];
