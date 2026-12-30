@@ -420,11 +420,12 @@ in {
         ExecStart = "${cfg.package}/bin/lnd --configfile='${cfg.dataDir}/lnd.conf'";
         User = cfg.user;
         TimeoutSec = "15min";
-        # `always`, not `on-failure`: when bitcoind stays unreachable, lnd's
-        # chain backend health check gives up and lnd shuts down cleanly with
-        # exit status 0. `on-failure` then left lnd down after bitcoind came
-        # back. `systemctl stop lnd` still stops lnd for good, because an
-        # explicit stop never triggers `Restart=`.
+        # `always`, not `on-failure`: lnd also comes back after a clean exit,
+        # such as `lncli stop`. When a health check gives up, for example
+        # because bitcoind stays unreachable, lnd shuts itself down with a
+        # non-zero status, but before 0.22 with status 0. `systemctl stop lnd`
+        # still stops lnd for good, because an explicit stop never triggers
+        # `Restart=`.
         Restart = "always";
         RestartSec = "10s";
         ReadWritePaths = [ cfg.dataDir ];
