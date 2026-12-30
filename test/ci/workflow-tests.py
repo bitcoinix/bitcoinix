@@ -17,6 +17,11 @@ linters = json.loads(Path(sys.argv.pop(1)).read_text())
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_restore_scenario(self):
+        jobs = workflow['jobs']
+        self.assertIn('restore', jobs['test_scenario']['strategy']['matrix']['scenario'])
+        self.assertIn('test_scenario', jobs['ci_gate']['needs'])
+
     def test_lint_matrix(self):
         # Each linter must have its own `lint` job, so that it is reported as its own check
         self.assertEqual(sorted(workflow['jobs']['lint']['strategy']['matrix']['linter']),

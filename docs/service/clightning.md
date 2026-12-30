@@ -204,3 +204,65 @@ destination (e.g., an NFS or SMB share) to `local.directory`. Declare the share 
 `fileSystems`, so that `clightning` doesn't start without it.\
 You might want to disable `local.setupDirectory` in order to create the mount directory
 yourself with custom permissions.
+
+### Restore from a replica
+
+Keep the old node off. Set `services.clightning.replication.enable = false;`
+before deployment. A fresh database can overwrite the replica at startup.
+Preserve the original replica separately. Use it only if you can verify
+it contains the **last channel state** for this node and network. If in
+doubt, use [wallet recovery](#restore-a-core-lightning-wallet) below.
+
+With `clightning` [masked](restore.md#hold-services), put the matching
+`hsm_secret` (0400) and a consistent, decrypted copy of the replica as
+`lightningd.sqlite3` (0600) in an empty network directory
+(`/var/lib/clightning/bitcoin` on mainnet, 0700). Set the owner and group
+to `clightning`. Remove `/run/systemd/system.control/clightning.service`,
+run `systemctl daemon-reload` and `systemctl start clightning`. Check
+`lightning-cli getinfo`, `listfunds` and `listpeerchannels`. Skip the
+rescan and `emergencyrecover`. Re-enable replication to a fresh target
+after verification.
+
+## Restore a Core Lightning wallet
+
+On a fresh host, [stage the backup, sync bitcoind and mask services](restore.md)
+before deploying this service. Run as root in `bash -eo pipefail`.
+Disable `services.clightning.replication.enable` first. A fresh database can
+overwrite the replica. Prefer [restoring a current replica](#restore-from-a-replica).
+Never use a [channel database from an archive](backups.md#lightning-channel-databases).
+
+Replace `bitcoin` with your network directory. Set `height` to a block
+shortly **before your first deposit**. Negative `rescan=-<height>` starts
+at that absolute height on every restart. Use 1 only if necessary.
+
+```bash
+height=850000
+dir=/var/lib/clightning/bitcoin
+src=/root/restore/backup"$dir"
+install -d -o clightning -g clightning -m 700 "$dir"
+if [ ! -e "$dir/lightningd.sqlite3" ]; then
+  install -o clightning -g clightning -m 400 "$src/hsm_secret" "$dir/"
+  if [ -s "$src/emergency.recover" ]; then
+    install -o clightning -g clightning -m 400 "$src/emergency.recover" "$dir/"
+  fi
+fi
+cmp "$src/hsm_secret" "$dir/hsm_secret"
+install -d -m 755 /run/systemd/system/clightning.service.d
+echo "[Service]
+ExecStartPre=/run/current-system/sw/bin/sed -i '1i rescan=-$height' /var/lib/clightning/config" \
+  > /run/systemd/system/clightning.service.d/rescan.conf
+rm -f /run/systemd/system.control/clightning.service
+systemctl daemon-reload
+systemctl start clightning
+```
+
+Compare `blockheight` in `lightning-cli getinfo` with `bitcoin-cli getblockcount`.
+As soon as they match, remove the override. The module rewrites the config at startup.
+
+```bash
+rm -f /run/systemd/system/clightning.service.d/rescan.conf
+systemctl daemon-reload
+systemctl restart clightning
+```
+
+Return to [channel payouts](restore.md#channel-payouts) after restoring your wallets.

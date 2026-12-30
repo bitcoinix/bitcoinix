@@ -28,6 +28,7 @@
   - [Nodeinfo](service/nodeinfo.md)
   - [SSH](service/sshd.md)
   - [Backups](service/backups.md)
+    - [Restore a node](service/restore.md)
   - [electrs and Fulcrum](service/electrs.md)
   - [RTL](service/rtl.md)
   - [BTCPay Server](service/btcpayserver.md)

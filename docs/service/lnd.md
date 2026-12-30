@@ -129,3 +129,62 @@ custom macaroons. All earlier macaroons stop working. Then:
 - Create new connection URLs with `lndconnect` or `lndconnect-wg` and connect your
   wallets again.
 - Bake new macaroons for the macaroons that you baked yourself.
+
+## Restore an lnd wallet
+
+On a fresh host, [stage the backup, sync bitcoind and mask services](restore.md)
+before deploying this service. Run as root in `bash -eo pipefail`.
+
+Never copy a [channel database](backups.md#lightning-channel-databases).
+Adjust `mainnet` for your network. A seed wallet with automatic unlock
+can show zero even when synced. On first start defer automatic unlock and
+macaroon creation. Choose a [recovery window](https://github.com/lightningnetwork/lnd/blob/master/docs/recovery.md)
+larger than the longest gap of unused addresses.
+
+```bash
+src=/root/restore/backup/var/lib/lnd
+seed=/var/lib/lnd/lnd-seed-mnemonic
+if [ -e "$seed" ]; then cmp "$src/lnd-seed-mnemonic" "$seed"; else
+  install -o lnd -g lnd -m 400 "$src/lnd-seed-mnemonic" "$seed"
+fi
+scb="$src/chain/bitcoin/mainnet/channel.backup"
+if [ -s "$scb" ]; then
+  install -d -o lnd -g lnd -m 700 /var/lib/lnd-restore
+  install -o lnd -g lnd -m 400 "$scb" /var/lib/lnd-restore/
+fi
+install -d -m 755 /run/systemd/system/lnd.service.d
+cat > /run/systemd/system/lnd.service.d/recover.conf <<'END_RECOVERY'
+[Service]
+ExecStartPre=/run/current-system/sw/bin/sed -i /^wallet-unlock-password-file=/d /var/lib/lnd/lnd.conf
+#ExecStartPre=/run/current-system/sw/bin/sed -i '1i reset-wallet-transactions=true' /var/lib/lnd/lnd.conf
+ExecStartPost=
+Restart=no
+END_RECOVERY
+rm -f /run/systemd/system.control/lnd.service
+systemctl daemon-reload
+systemctl start lnd
+state=$(lncli state | jq -er .state)
+if [ "$state" = LOCKED ]; then
+  lncli unlock --stdin --recovery_window=2500 < /etc/nix-bitcoin-secrets/lnd-wallet-password
+fi
+```
+
+Wait for `recovery_finished` in `lncli getrecoveryinfo` and `synced_to_chain`
+in `lncli getinfo`. Check `lncli walletbalance`. An interrupted scan resumes
+from the last scanned block. Repeat the block above with the same window.
+
+To scan **earlier blocks again** with a larger window, do this before
+importing or opening channels. Run `systemctl stop lnd`, then repeat the
+block above with a larger `recovery_window` and uncomment `#ExecStartPre`
+for that start only. This clears wallet transaction history and scans from
+the wallet birthday. Keep `wallet.db`. For a resume, leave the line commented.
+
+Once verified, restore normal startup to avoid another reset.
+
+```bash
+rm -f /run/systemd/system/lnd.service.d/recover.conf
+systemctl daemon-reload
+systemctl restart lnd
+```
+
+Return to [channel payouts](restore.md#channel-payouts) after restoring your wallets.
