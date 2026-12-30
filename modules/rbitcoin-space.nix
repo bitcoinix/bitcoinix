@@ -24,6 +24,7 @@ let
       default = "/var/lib/rbitcoin-space";
       description = ''
         The explorer's SQLite store, one `<network>.sqlite` file per network.
+        Use a dedicated directory outside the node's data directories.
         The backfill rebuilds only its block rows. The block audits, the
         mempool history and the replacement record are recorded as they
         happen and are lost for good with the file.
@@ -87,6 +88,11 @@ let
   cfg = config.services.rbitcoin-space;
   nbLib = config.nix-bitcoin.lib;
   rbitcoin = config.services.rbitcoin;
+  dataDir = nbLib.resolvePath cfg.dataDir;
+  nodeDirs = map nbLib.resolvePath (
+    [ rbitcoin.dataDir config.services.bitcoind.dataDir ]
+    ++ optional (rbitcoin.coldDataDir != null) rbitcoin.coldDataDir
+  );
 
   # The explorer reads each network's settings under its own prefix.
   # rbitcoin's `testnet` is testnet3, which the explorer does not support.
@@ -108,7 +114,7 @@ let
 
   env = {
     LISTEN_ADDR = bracketed cfg.address cfg.port;
-    DATA_DIR = cfg.dataDir;
+    DATA_DIR = dataDir;
     BROADCAST_ENABLED = cfg.broadcast;
     # The service runs under systemd, which adds its own timestamps
     LOG_FORMAT = "text";
@@ -191,6 +197,15 @@ in {
 
   config = mkIf cfg.enable {
     assertions = [
+      { assertion = !(elem dataDir nbLib.sharedDirs) && all (dir:
+          dir != dataDir && !(hasPrefix "${dir}/" dataDir || hasPrefix "${dataDir}/" dir)
+        ) nodeDirs;
+        message = ''
+          services.rbitcoin-space.dataDir must be a dedicated directory, not a shared
+          path or one overlapping rbitcoin's or bitcoind's data directories.
+          The explorer takes ownership of ${dataDir} with mode 0700.
+        '';
+      }
       { assertion = supported;
         message = ''
           services.rbitcoin-space supports services.rbitcoin.network mainnet, signet,
@@ -223,7 +238,7 @@ in {
     };
 
     systemd.tmpfiles.rules = [
-      "d ${nbLib.unitPath cfg.dataDir} 0700 ${cfg.user} ${cfg.group} - -"
+      "d ${nbLib.unitPath dataDir} 0700 ${cfg.user} ${cfg.group} - -"
     ];
 
     systemd.services.rbitcoin-space = {
@@ -255,7 +270,7 @@ in {
         Group = cfg.group;
         Restart = "on-failure";
         RestartSec = "10s";
-        ReadWritePaths = [ (nbLib.unitPath cfg.dataDir) ];
+        ReadWritePaths = [ (nbLib.unitPath dataDir) ];
         # One descriptor per open socket; it serves up to 1,024 connections
         LimitNOFILE = 65536;
       } // nbLib.allowedIPAddresses cfg.tor.enforce;

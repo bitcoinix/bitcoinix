@@ -3612,6 +3612,20 @@ let
       expected = { proxiedBinds = true; directBinds = false; proxyFlags = [ true true ]; directFlags = false; };
     };
     # The explorer's data directory, like rbitcoin's
+    testRbitcoinSpaceDedicatedDataDir = let
+      rejected = dataDir: lib.any (lib.hasInfix "services.rbitcoin-space.dataDir must be")
+        (failedAssertions (evaluate {
+          services.rbitcoin-space = { enable = true; inherit dataDir; };
+          services.rbitcoin.dataDir = "/srv/node/hot";
+          services.rbitcoin.coldDataDir = "/srv/archive";
+          services.bitcoind.dataDir = "/srv/core";
+        }));
+    in {
+      expr = map rejected [
+        "/mnt/sub/.." "/srv/node" "/srv/./node/hot" "/srv/archive/db" "/srv/core" /srv/node-explorer
+      ];
+      expected = [ true true true true true false ];
+    };
     testRbitcoinSpaceQuotesUnitPaths = {
       expr = rbitcoinOddPaths.systemd.services.rbitcoin-space.serviceConfig.ReadWritePaths;
       expected = [ ''"/srv/Explorer's store %%m"'' ];

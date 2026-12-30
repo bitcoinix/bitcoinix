@@ -70,7 +70,9 @@ Things to know:
   connect from it, and so does a reverse proxy on the host. Listing it is the same as
   listing loopback without `netns-isolation`. Only a proxy in a namespace of its own,
   like nginx, connects from an address of its own.
-- **Data.** `services.rbitcoin-space.dataDir` (default `/var/lib/rbitcoin-space`) holds a
+- **Data.** Give `services.rbitcoin-space.dataDir` (default `/var/lib/rbitcoin-space`)
+  its own directory separate from rbitcoin and bitcoind. The explorer takes ownership
+  of the directory and sets its permissions to `0700`. It holds a
   SQLite store, `<network>.sqlite` (e.g. `mainnet.sqlite`). A backfill fills its block
   rows and keeps the node about half busy while it runs (`BACKFILL_BUSY_PERCENT`,
   default 50). Only those block rows come back if the file is lost. The block audits,
