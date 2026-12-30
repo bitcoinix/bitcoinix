@@ -4623,6 +4623,42 @@ let
         plainString = true;
       };
     };
+    # A path value like `dataDir = /srv/data;`, without quotes, must stay a plain
+    # path. In a string it would copy the dir into the store. This finds the path
+    # options in ../modules, so it covers new ones too.
+    testPathOptionsStayOutOfTheStore = let
+      # The web root is public and usually a package. The socket is internal.
+      exempt = [ "services.mempool.frontend.staticContentRoot" "services.lnd.restSocket" ];
+      isPathType = type: type.name == "path"
+        || type.name == "nullOr" && type.nestedTypes.elemType.name == "path";
+      pathOptions = builtins.filter (option:
+        lib.any (file: lib.hasPrefix "${toString ../modules}/" (toString file)) option.declarations
+        && !(option.readOnly or false) && isPathType option.type
+        && !(lib.elem (lib.showOption option.loc) exempt)
+      ) (lib.collect lib.isOption base.options.services);
+      # It doesn't exist on this machine, so a copy would fail
+      config = evaluate {
+        imports = map (option: lib.setAttrByPath option.loc /nonexistent/data) pathOptions;
+      };
+      # Booleans, so that a failure report doesn't copy a path value to the store
+      isPlain = option: let value = lib.getAttrFromPath option.loc config; in
+        builtins.isString value && value == "/nonexistent/data" && !builtins.hasContext value;
+      names = map (option: lib.showOption option.loc) pathOptions;
+    in {
+      expr = {
+        copied = map (option: lib.showOption option.loc) (builtins.filter (option: !isPlain option) pathOptions);
+        finds = map (name: lib.elem name names) [
+          "services.bitcoind.dataDir" "services.lnd.dataDir" "services.nbxplorer.dataDir"
+          "services.clightning.replication.local.directory" ];
+        # `toString null` would be an empty string
+        unsetReplicaDir = modulesOnly.services.clightning.replication.local.directory;
+      };
+      expected = {
+        copied = [];
+        finds = [ true true true true ];
+        unsetReplicaDir = null;
+      };
+    };
     # NixOps reads the secrets dir on the machine that deploys, so a path value
     # mustn't be copied into the store there
     testNixopsSecretsDir = let

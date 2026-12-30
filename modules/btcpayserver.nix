@@ -23,6 +23,8 @@ let
       };
       dataDir = mkOption {
         type = types.path;
+        # A path literal in a string would copy the data dir into the Nix store
+        apply = toString;
         default = "/var/lib/btcpayserver";
         description = "The data directory for btcpayserver.";
       };
@@ -89,6 +91,8 @@ let
       };
       dataDir = mkOption {
         type = types.path;
+        # A path literal in a string would copy the data dir into the Nix store
+        apply = toString;
         default = "/var/lib/nbxplorer";
         description = "The data directory for nbxplorer.";
       };
