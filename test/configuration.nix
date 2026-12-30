@@ -5295,6 +5295,68 @@ let
         noWallet = { unit = false; started = false; };
       };
     };
+    testOrchardBackupStaging = let
+      conflicts = services: lib.any (lib.hasInfix "reserved for backup staging") (failedAssertions (evaluate {
+        services = lib.recursiveUpdate {
+          orchard.enable = true;
+          backups.enable = true;
+        } services;
+      }));
+    in {
+      expr = map conflicts [
+        {}
+        { orchard.dataDir = "/var/lib/orchard-backup"; }
+        { orchard.setupKeyFile = "/var/lib/orchard-backup/current/setup"; }
+        { orchard.dataDir = "/var/lib/cdk-mintd-backup/current"; }
+        { orchard.dataDir = "/var/lib/barkd-backup/./data"; }
+        { cdk-mintd.dataDir = "/var/lib/orchard-backup/mint"; }
+        { barkd = { enable = true; dataDir = "/var/lib/orchard-backup/bark"; }; }
+      ];
+      expected = [ false true true true true true true ];
+    };
+    # The backup has the staged copy and never Orchard's data dir, also with `extraFiles`
+    testBackupsCopyOrchardDatabase = let
+      backupsWith = module: let
+        config = evaluate {
+          imports = [ module ];
+          services.backups = { enable = true; extraFiles = [ "/srv" ]; };
+        };
+        unit = config.systemd.services.orchard-backup or null;
+      in {
+        lines = lib.filter (line: lib.hasInfix "rchard" line || line == "/srv")
+          (map lib.strings.trim (lib.splitString "\n" (builtins.readFile config.services.duplicity.includeFileList)));
+        started = lib.hasInfix "orchard-backup.service" config.systemd.services.duplicity.preStart;
+        entersDataDir = unit != null && lib.hasInfix "cd -- '/srv/My Orchard[1] %c'" unit.script;
+        readWritePaths = if unit == null then null else unit.serviceConfig.ReadWritePaths;
+      };
+    in {
+      expr = {
+        enabled = backupsWith { services.orchard = { enable = true; dataDir = "/srv//My Orchard[1] %c/"; }; };
+        disabled = backupsWith {};
+      };
+      expected = {
+        enabled = {
+          lines = [
+            "- /srv/My Orchard[[]1] %c"
+            "/var/lib/orchard-backup/current"
+            "- /var/lib/orchard-backup"
+            "/srv"
+          ];
+          started = true;
+          entersDataDir = true;
+          readWritePaths = [ ''"/srv/My Orchard[1] %%c"'' ];
+        };
+        disabled = { lines = [ "/srv" ]; started = false; entersDataDir = false; readWritePaths = null; };
+      };
+    };
+    testVersioningBackupsIncludeOrchard = {
+      expr = map (hasNotice "Backups now include Orchard's data.") [
+        { services.orchard.enable = true; services.backups.enable = true; }
+        { services.orchard.enable = true; }
+        { services.backups.enable = true; }
+      ];
+      expected = [ true false false ];
+    };
     # Before 0.2.0, the backups included the Lightning channel databases and no
     # consistent wallet copies
     testVersioningBackupsContent = {
