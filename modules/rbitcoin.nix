@@ -54,6 +54,7 @@ let
     };
     dataDir = mkOption {
       type = types.path;
+      apply = toString;
       default = if cfg.network == "mainnet" then "/var/lib/rbitcoin"
         else "/var/lib/rbitcoin-${cfg.network}";
       defaultText = ''"/var/lib/rbitcoin" on mainnet, "/var/lib/rbitcoin-<network>" otherwise'';
@@ -66,6 +67,7 @@ let
     };
     coldDataDir = mkOption {
       type = with types; nullOr path;
+      apply = mapNullable toString;
       default = null;
       description = ''
         Optional second data directory for the large, rarely read witness
