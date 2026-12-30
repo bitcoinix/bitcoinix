@@ -59,6 +59,8 @@ let
     local = {
       directory = mkOption {
         type = types.nullOr types.path;
+        # A path literal in a string would copy the replica into the Nix store
+        apply = mapNullable toString;
         default = null;
         example = "/var/backup/clightning";
         description = ''
