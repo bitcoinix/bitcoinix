@@ -44,9 +44,10 @@ let
     read the topic.
     Unless you trust every local user, make a new token at the ntfy server and
     delete the old one there. Copy the token with
-    `install -o ${cfg.user} -g ${cfg.group} -m 400 <secret> <file>` to a file
-    outside the store and `nix-bitcoin.secretsDir`, and set `token_file` to
-    that path, as a string, instead of `token` or a Nix path.
+    `install -o ${cfg.user} -g ${cfg.group} -m 400 <secret> <file>` to a
+    persistent file outside /run, the store and `nix-bitcoin.secretsDir`, and
+    set `token_file` to that path, as a string, instead of `token` or a Nix
+    path. A file that a secrets tool like agenix makes at each boot is fine.
   '';
 in
 {

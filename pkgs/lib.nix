@@ -739,6 +739,34 @@ let
     else let next = dirs ++ [ part ]; in if next == [ "var" "run" ] then [ "run" ] else next
   ) [] (splitString "/" path));
 
+  # Whether the absolute `path` leads into the Nix store or through an enabled
+  # `environment.etc` entry, judged by each path that the kernel walks through, as
+  # `resolvePath` gives it. An entry can keep its file in the store, from a
+  # `text`, a Nix path or a store source, or with `system.etc.overlay` as a copy.
+  # Modelling how NixOS builds /etc, with globs, modes, the overlay, clashing
+  # targets and `..` in targets, is fragile. So this refuses every path through an
+  # entry, which the user can always replace with the file's own path. A target
+  # of `.` makes every path under /etc match. For a path under /etc, this forces
+  # the target of every entry and the `enable` of a matching one, so these must
+  # not depend on the warnings. It can't see what tmpfiles rules, activation
+  # scripts or other links make elsewhere, like a tmpfiles rule or a script that
+  # holds the secret in its text.
+  storeOrEtcPath = let
+    # Links into the store that NixOS keeps in place on a running system
+    storeLinks = [ "/etc/static" "/run/current-system" "/run/booted-system" ];
+    inStore = dir: hasPrefix "${builtins.storeDir}/" dir || elem dir storeLinks
+      || hasPrefix "/nix/var/nix/profiles/" dir || hasPrefix "/nix/var/nix/gcroots/" dir;
+    # By target. An attribute name can't have the store context that a target can.
+    etcEntries = groupBy (entry: builtins.unsafeDiscardStringContext
+      (self.resolvePath "/etc/${entry.target}")) (attrValues config.environment.etc);
+    managed = dir: (dir == "/etc" || hasPrefix "/etc/" dir)
+      && any (entry: entry.enable) (etcEntries.${dir} or []);
+  in path: let
+    parts = splitString "/" path;
+    walked = genList (n: self.resolvePath (concatStringsSep "/" (take (n + 1) parts)))
+      (length parts);
+  in any (dir: inStore dir || managed dir) walked;
+
   mkCertExtraAltNames = cert:
     builtins.concatStringsSep "," (
       (map (domain: "DNS:${domain}") cert.extraDomains) ++
