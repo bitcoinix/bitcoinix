@@ -113,8 +113,8 @@ check_migrations_finalized() {
         [[ $exampleVersion == "$version" ]] ||
             die "Set nix-bitcoin.configVersion in $example to $version in the release-preparation commit."
         if [[ $example == */flake.nix ]]; then
-            examplePin=$(sed -nE 's#^[[:space:]]*(bitcoinix|nix-bitcoin)\.url = "github:bitcoinix/bitcoinix/v([^"]+)";$#\2#p' "$example")
-            [[ $examplePin == "$version" ]] ||
+            examplePin=$(sed -nE 's#^[[:space:]]*(bitcoinix|nix-bitcoin)\.url = "([^"]+)";$#\2#p' "$example")
+            [[ $examplePin == "github:bitcoinix/bitcoinix/v$version" ]] ||
                 die "Set the bitcoinix release pin in $example to v$version of bitcoinix/bitcoinix in the release-preparation commit."
         fi
     done

@@ -595,6 +595,13 @@ for example in "${exampleFiles[@]}"; do
             has_tag 0.1.0 && fail "$example: release pin of $repo left a tag"
         done
 
+        # A correct pin must not hide a second, wrong one
+        new_world
+        sed -i '/bitcoinix\/v0.1.0/{p;s|bitcoinix/bitcoinix|someone/bitcoinix|}' "$work/$example"
+        add_commit "two release pins in $example"
+        expect_failure "$example: two release pins" "v0.1.0 of bitcoinix/bitcoinix" --yes 0.1.0
+        has_tag 0.1.0 && fail "$example: two release pins left a tag"
+
         new_world
         sed -i -E '/(bitcoinix|nix-bitcoin)\.url = /d' "$work/$example"
         add_commit "missing release pin in $example"
