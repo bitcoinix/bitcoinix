@@ -80,6 +80,11 @@ makeTestVM {
       services.clightning.replication.sshfs.destination = "nb-replication@server:writable";
     };
 
+    replicationRemoteShortTimeout = {
+      imports = [ nodes.replicationRemote ];
+      services.clightning.replication.sshfs.retryTimeout = 10;
+    };
+
     replicationRemoteEncrypted = {
       imports = [ nodes.replicationRemote ];
       services.clightning.replication.encrypt = true;
@@ -244,6 +249,140 @@ makeTestVM {
           server.succeed("ls /var/backup/nb-replication/writable/lightningd.sqlite3")
           check_dir_modes("/var/cache/clightning-replication")
           check_mount_lifecycle("/var/cache/clightning-replication/sshfs")
+
+      with subtest("remote replication retries when sshd is unreachable for ~30 s"):
+          import time
+          client.succeed("systemctl stop clightning-replication-mounts")
+          server.succeed("systemctl stop sshd.service")
+          since = client.succeed("date +%s").strip()
+          client.succeed("systemctl start --no-block clightning.service")
+          client.wait_until_succeeds(
+              "test $(systemctl show -P ActiveState clightning-replication-mounts) = activating"
+              " && systemctl list-jobs --no-legend clightning.service | grep -q 'clightning\.service.*start'",
+              timeout=30,
+          )
+          client.fail("systemctl is-active clightning.service")
+          time.sleep(30)
+          client.succeed("test $(systemctl show -P ActiveState clightning-replication-mounts) = activating")
+          client.succeed(f"journalctl -u clightning-replication-mounts --since @{since} | grep -q 'SSHFS mount failed, retrying'")
+          # Once sshd comes back, the next retry mounts SSHFS and the queued clightning start runs
+          server.succeed("systemctl start sshd.service")
+          server.wait_for_unit("sshd.service")
+          client.wait_for_unit("clightning-replication-mounts.service", timeout=90)
+          client.wait_for_unit("clightning.service", timeout=60)
+          client.succeed("runuser -u clightning -- lightning-cli getinfo")
+          client.succeed("findmnt --mountpoint /var/cache/clightning-replication/sshfs")
+
+      with subtest("remote replication cancels queued clightning start on stop during retry"):
+          client.succeed("systemctl stop clightning-replication-mounts")
+          server.succeed("systemctl stop sshd.service")
+          client.succeed("systemctl start --no-block clightning.service")
+          client.wait_until_succeeds(
+              "test $(systemctl show -P ActiveState clightning-replication-mounts) = activating"
+              " && systemctl list-jobs --no-legend clightning.service | grep -q 'clightning\.service.*start'",
+              timeout=30,
+          )
+          client.succeed("systemctl stop clightning.service")
+          client.succeed("test -z \"$(systemctl list-jobs --no-legend clightning.service)\"")
+          server.succeed("systemctl start sshd.service")
+          server.wait_for_unit("sshd.service")
+          client.wait_for_unit("clightning-replication-mounts.service", timeout=60)
+          client.succeed("test $(systemctl show -P ActiveState clightning) = inactive")
+          client.succeed("test -z \"$(systemctl list-jobs --no-legend clightning.service)\"")
+          client.succeed("systemctl start clightning.service")
+          client.wait_for_unit("clightning.service", timeout=60)
+
+      with subtest("remote replication mount restart keeps a stopped clightning down"):
+          client.succeed("systemctl stop clightning.service")
+          client.succeed("systemctl restart clightning-replication-mounts.service")
+          client.wait_for_unit("clightning-replication-mounts.service", timeout=60)
+          client.succeed("test $(systemctl show -P ActiveState clightning) = inactive")
+          client.succeed("systemctl start clightning.service")
+          client.wait_for_unit("clightning.service", timeout=60)
+
+      with subtest("remote replication mount restart keeps clightning down after lightning-cli stop"):
+          client.succeed("runuser -u clightning -- lightning-cli stop")
+          client.wait_until_succeeds(
+              "test $(systemctl show -P ActiveState clightning) = inactive",
+              timeout=30,
+          )
+          client.succeed("systemctl restart clightning-replication-mounts.service")
+          client.wait_for_unit("clightning-replication-mounts.service", timeout=60)
+          client.succeed("test $(systemctl show -P ActiveState clightning) = inactive")
+          client.succeed("systemctl start clightning.service")
+          client.wait_for_unit("clightning.service", timeout=60)
+
+      with subtest("remote replication cleans up a dead FUSE mount on restart"):
+          client.succeed("systemctl stop clightning.service")
+          client.succeed("systemctl kill --signal=SIGKILL clightning-replication-mounts.service")
+          client.wait_until_succeeds("! pgrep -u clightning sshfs", timeout=15)
+          client.succeed("findmnt --nocanonicalize --mountpoint /var/cache/clightning-replication/sshfs")
+          rc, out = client.execute("runuser -u clightning -- ls /var/cache/clightning-replication/sshfs 2>&1")
+          client.log(f"dead FUSE mount ls (rc={rc}): {out.strip()}")
+          assert rc != 0 and "Transport endpoint is not connected" in out, (rc, out)
+          client.succeed("systemctl restart clightning-replication-mounts.service")
+          client.succeed("runuser -u clightning -- ls /var/cache/clightning-replication/sshfs/lightningd.sqlite3")
+          client.succeed("systemctl start clightning.service")
+          client.wait_for_unit("clightning.service", timeout=60)
+
+      switch_to_system("replicationRemoteShortTimeout")
+      with subtest("remote replication fails clightning on dependency after retryTimeout"):
+          import json
+          import time
+          retry_timeout = 10
+          attempt_timeout = 60
+          client.succeed("systemctl stop clightning-replication-mounts")
+          server.succeed("systemctl stop sshd.service")
+          cursor = client.succeed(
+              "journalctl -u clightning-replication-mounts -n 1 --show-cursor -q"
+              " | sed -n 's/^-- cursor: //p'"
+          ).strip()
+          since = client.succeed("date +%s").strip()
+          start = time.monotonic()
+          status, _ = client.execute("systemctl start clightning.service")
+          elapsed = time.monotonic() - start
+          assert status != 0
+          assert elapsed >= retry_timeout - 1, f"failed too early: {elapsed:.2f}s"
+          assert elapsed < retry_timeout + attempt_timeout + 15, f"failed too late: {elapsed:.2f}s"
+          journal_cmd = "journalctl -u clightning-replication-mounts -o json"
+          if cursor:
+              journal_cmd += f" --after-cursor '{cursor}'"
+          else:
+              journal_cmd += f" --since @{since}"
+          entries = [
+              json.loads(line)
+              for line in client.succeed(journal_cmd).splitlines()
+              if line.strip()
+          ]
+          attempt_times = [
+              int(e["__MONOTONIC_TIMESTAMP"]) / 1e6
+              for e in entries
+              if isinstance(e.get("MESSAGE"), str)
+              and e["MESSAGE"].startswith("SSHFS mount attempt ")
+          ]
+          assert len(attempt_times) >= 2, f"expected retries in journal, got {len(attempt_times)} attempts"
+          first_attempt = attempt_times[0]
+          for idx, ts in enumerate(attempt_times, start=1):
+              offset = ts - first_attempt
+              assert offset <= retry_timeout, (
+                  f"attempt {idx} started after retryTimeout ({offset:.3f}s > {retry_timeout}s)"
+              )
+          assert attempt_times[-1] - first_attempt >= 5, (
+              f"retries finished too quickly: {attempt_times[-1] - first_attempt:.3f}s"
+          )
+          assert any(
+              isinstance(e.get("MESSAGE"), str)
+              and f"SSHFS mount did not succeed within {retry_timeout}s" in e["MESSAGE"]
+              for e in entries
+          ), "expected timeout error in mount unit journal"
+          client.succeed(f"journalctl -u clightning.service --since @{since} | grep -q 'Dependency failed'")
+          client.succeed("test $(systemctl show -P ActiveState clightning) = inactive")
+          client.succeed("test $(systemctl show -P ActiveState clightning-replication-mounts) = failed")
+          server.succeed("systemctl start sshd.service")
+          server.wait_for_unit("sshd.service")
+          client.succeed("systemctl reset-failed clightning-replication-mounts clightning")
+          client.succeed("systemctl start clightning.service")
+          client.wait_for_unit("clightning.service", timeout=60)
 
       switch_to_system("replicationRemoteEncrypted")
       with subtest("remote replication encrypted"):
