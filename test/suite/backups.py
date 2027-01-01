@@ -155,6 +155,8 @@ def test_backups():
     if "barkd" in enabled_tests:
         check_barkd_backup(backup_files, run_duplicity)
 
+    check_linked_backup_paths(backup_files)
+
 
 def check_barkd_backup(backup_files, run_duplicity):
     """barkd writes its SQLite database while the backup runs. The backup has a
@@ -283,3 +285,86 @@ def check_barkd_backup(backup_files, run_duplicity):
     succeed(f"{as_barkd} touch {mnemonic}")
     assert_backup_fails("has a mnemonic, but no database")
     succeed(f"rm {mnemonic}", "systemctl start duplicity")
+
+
+def check_linked_backup_paths(backup_files):
+    """duplicity stores a symlink as a link. A data dir that is a symlink, or
+    that has one in its path, must fail the backup. A real dir must pass, and
+    a link inside the dir must not fail it."""
+    data_dir = test_data["backups"]["bitcoindDir"]
+    real_dir = f"{data_dir}.real"
+    inside = f"{data_dir}/blocks-on-another-disk"
+
+    def invocation_id():
+        return succeed("systemctl show -P InvocationID duplicity").strip()
+
+    def fail_backup(path, link):
+        previous = invocation_id()
+        # These backups fail fast, so their starts would hit systemd's start limit
+        succeed("systemctl reset-failed duplicity")
+        machine.fail("systemctl start duplicity")
+        invocation = invocation_id()
+        assert invocation != previous, "The backup didn't run"
+        journal = f"journalctl -b -o cat _SYSTEMD_INVOCATION_ID={invocation}"
+        error = (
+            f"The backup path {path} is a symlink or has a symlink in its path: {link}."
+        )
+        advice = "Set the matching option to the real path, or replace the symlink with that path."
+        succeed(f"{journal} | grep -F {shlex.quote(error)}")
+        succeed(f"{journal} | grep -F {shlex.quote(advice)}")
+
+    # The data dir itself is a symlink
+    succeed(f"mv {shlex.quote(data_dir)} {shlex.quote(real_dir)}",
+            f"ln -s {shlex.quote(real_dir)} {shlex.quote(data_dir)}")
+    try:
+        fail_backup(data_dir, data_dir)
+    finally:
+        succeed(f"rm {shlex.quote(data_dir)}",
+                f"mv {shlex.quote(real_dir)} {shlex.quote(data_dir)}")
+
+    # The wallet copies are a staged directory inside the data dir.
+    wallet_dir = f"{data_dir}/wallet-backups"
+    if machine.execute(f"test -d {shlex.quote(wallet_dir)}")[0] == 0:
+        succeed(f"mv {shlex.quote(wallet_dir)} {shlex.quote(wallet_dir)}.real",
+                f"ln -s {shlex.quote(wallet_dir)}.real {shlex.quote(wallet_dir)}")
+        try:
+            fail_backup(wallet_dir, wallet_dir)
+        finally:
+            succeed(f"rm {shlex.quote(wallet_dir)}",
+                    f"mv {shlex.quote(wallet_dir)}.real {shlex.quote(wallet_dir)}")
+
+    # A parent of a dump path is a symlink. The dump file itself stays a real file.
+    dump_parent = "/var/backup"
+    dumps = [
+        "/var/backup/postgresql/btcpaydb.sql.gz",
+        "/var/backup/postgresql/nbxplorer.sql.gz",
+    ]
+    if "btcpayserver" in enabled_tests and machine.execute(f"test -e {dump_parent}/postgresql")[0] == 0:
+        succeed(f"mv {dump_parent} {dump_parent}.real",
+                f"ln -s {dump_parent}.real {dump_parent}")
+        try:
+            fail_backup(dumps[0], dump_parent)
+        finally:
+            succeed(f"rm {dump_parent}",
+                    f"mv {dump_parent}.real {dump_parent}")
+
+        # A first backup has no dump yet. The dump service creates it after the
+        # early check, so the check before duplicity must see the linked parent.
+        succeed(*[f"rm -f {shlex.quote(dump)}" for dump in dumps])
+        succeed(f"mv {dump_parent} {dump_parent}.real",
+                f"ln -s {dump_parent}.real {dump_parent}")
+        try:
+            fail_backup(dumps[0], dump_parent)
+        finally:
+            succeed(f"rm {dump_parent}",
+                    f"mv {dump_parent}.real {dump_parent}")
+
+    # A link inside the data dir does not fail the backup
+    succeed(f"ln -s blocks {shlex.quote(inside)}")
+    try:
+        succeed("systemctl reset-failed duplicity", "systemctl start duplicity")
+        files = backup_files()
+        if data_dir.lstrip("/") not in files:
+            raise Exception(f"Backup has no '{data_dir}': {files}")
+    finally:
+        succeed(f"rm {shlex.quote(inside)}")

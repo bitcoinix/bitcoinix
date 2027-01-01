@@ -20,6 +20,17 @@ With a narrower `services.duplicity.root`, the backup has only the parts of thes
 that are in the root. Evaluation warns about each of these paths that the root leaves out
 in full or in part.
 
+The backup fails before it starts if one of these paths, a staged backup directory,
+a database dump, the directory of the bitcoind wallet copies, or
+`services.duplicity.root`, is a symlink or has a symlink in its path. Only paths
+inside `services.duplicity.root` are checked. duplicity would store the symlink and
+leave out the files behind it. The error names the path. Set the matching option to
+the real path, or replace the symlink with that path. A path that does not exist is
+left out until a dump or snapshot creates it; the backup checks again before duplicity
+starts. A symlink inside a data directory, such as a `blocks` directory on another
+disk, does not fail the backup. The backup stores that symlink as a link. Paths in
+`services.backups.extraFiles` are not checked.
+
 ## Lightning channel databases
 
 The backup never includes lnd's `graph` directory, which holds `channel.db`, or
