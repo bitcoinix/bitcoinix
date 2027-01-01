@@ -3,12 +3,12 @@
 | Package | Version | Channel |
 |---|---|---|
 | `bark-wallet` | [0.9.0](https://gitlab.com/ark-bitcoin/bark/-/releases/bark-0.9.0) | unstable |
-| `bitcoind` | [32.1](https://bitcoincore.org/en/releases/32.1/) | unstable |
+| `bitcoind` | [32.2](https://bitcoincore.org/en/releases/32.2/) | unstable |
 | `btcpayserver` | [2.5.0](https://github.com/btcpayserver/btcpayserver/releases/tag/v2.5.0) | unstable |
 | `cashu-cdk` | [0.18.8](https://github.com/cashubtc/cdk/releases/tag/v0.18.8) | unstable |
 | `cashu-orchard` | [1.12.1](https://github.com/cashubtc/orchard/releases/tag/v1.12.1) | local |
 | `charge-lnd` | [0.3.2](https://github.com/accumulator/charge-lnd/releases/tag/v0.3.2) | unstable |
-| `clboss` | [0.17.3](https://github.com/ksedgwic/clboss/releases/tag/v0.17.3) | unstable |
+| `clboss` | [0.17.4](https://github.com/ksedgwic/clboss/releases/tag/v0.17.4) | unstable |
 | `clightning` | [26.12.1](https://github.com/ElementsProject/lightning/releases/tag/v26.12.1) | unstable |
 | `clightning-plugins/clnrest` | [0.2.0](https://github.com/ElementsProject/lightning/tree/v26.12.1/plugins/rest-plugin) | local |
 | `clightning-plugins/currencyrate` | [0.1.0](https://github.com/ElementsProject/lightning/tree/v26.12.1/plugins/currencyrate-plugin) | local |
@@ -22,13 +22,13 @@
 | `hwi` | [3.2.0](https://github.com/bitcoin-core/HWI/releases/tag/3.2.0) | local |
 | `i2pd` | [2.61.0](https://github.com/PurpleI2P/i2pd/releases/tag/2.61.0) | unstable |
 | `krops` | [1.31.1](https://cgit.krebsco.de/krops/tree/CHANGELOG.md?h=v1.31.1) | local |
-| `lnd` | [0.21.8-beta](https://github.com/lightningnetwork/lnd/releases/tag/v0.21.8-beta) | unstable |
+| `lnd` | [0.22.0-beta](https://github.com/lightningnetwork/lnd/releases/tag/v0.22.0-beta) | unstable |
 | `lndconnect` | [0.2.1](https://github.com/LN-Zap/lndconnect/releases/tag/v0.2.1) | unstable |
 | `lndinit` | [0.1.38-beta](https://github.com/lightninglabs/lndinit/releases/tag/v0.1.38-beta) | unstable |
 | `mempool-backend` | [3.3.3](https://github.com/mempool/mempool/releases/tag/v3.3.3) | local |
 | `mempool-frontend` | [3.3.3](https://github.com/mempool/mempool/releases/tag/v3.3.3) | local |
 | `mempool-rust-gbt` | [3.3.3](https://github.com/mempool/mempool/releases/tag/v3.3.3) | local |
-| `nbxplorer` | [2.6.25](https://github.com/btcpayserver/NBXplorer/releases/tag/v2.6.25) | unstable |
+| `nbxplorer` | [2.6.27](https://github.com/btcpayserver/NBXplorer/releases/tag/v2.6.27) | unstable |
 | `rtl` | [0.15.19](https://github.com/Ride-The-Lightning/RTL/releases/tag/v0.15.19) | unstable |
 | `trustedcoin` | [0.8.7](https://github.com/nbd-wtf/trustedcoin/releases/tag/v0.8.7) | unstable |
 | `unbeholden-lnurl` | [0.7.1](https://github.com/unbeholdendev/unbeholden-lnurl/releases/tag/v0.7.1) | local |

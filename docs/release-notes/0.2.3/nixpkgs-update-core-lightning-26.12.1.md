@@ -30,9 +30,9 @@ Core Lightning 26.12 also changes behaviour for operators:
   transaction to confirm.
 - `listpeers` no longer accepts `level=io`; io logs are only in the log file.
 - `getroutes` answers with the codes 215 and 220 when the channels of the source or of the
-  destination hold less than the amount. bitcoinix patches clboss 0.17.3 to read them as
-  "no route at this amount", like code 205. Without the patch, clboss would open no
-  channels to candidates whose channels hold less than the channel size it probes.
+  destination hold less than the amount. clboss 0.17.4, which bitcoinix ships, reads
+  them as "no route at this amount", like code 205. Older clboss versions open no
+  channels to candidates whose channels hold less than the channel size they probe.
 
 Core Lightning 26.12 upgrades its database on the first start, and Core Lightning 26.06
 refuses to start with the upgraded database. Before you roll back to a system generation with

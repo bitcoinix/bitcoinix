@@ -5,7 +5,7 @@
   },
   "bitcoind": {
     "channel": "unstable",
-    "version": "32.1"
+    "version": "32.2"
   },
   "btcpayserver": {
     "channel": "unstable",
@@ -25,7 +25,7 @@
   },
   "clboss": {
     "channel": "unstable",
-    "version": "0.17.3"
+    "version": "0.17.4"
   },
   "clightning": {
     "channel": "unstable",
@@ -81,7 +81,7 @@
   },
   "lnd": {
     "channel": "unstable",
-    "version": "0.21.8-beta"
+    "version": "0.22.0-beta"
   },
   "lndconnect": {
     "channel": "unstable",
@@ -105,7 +105,7 @@
   },
   "nbxplorer": {
     "channel": "unstable",
-    "version": "2.6.25"
+    "version": "2.6.27"
   },
   "rtl": {
     "channel": "unstable",

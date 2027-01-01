@@ -612,9 +612,9 @@ def test_i2pd_sam_socket():
 # Impure: restarts lnd. Runs after `regtest`, so lnd is synced.
 @test("lnd-restart-on-clean-exit")
 def test_lnd_restart_on_clean_exit():
-    # `lncli stop` shuts lnd down cleanly (exit status 0), like lnd's chain
-    # backend health check does when bitcoind stays unreachable. lnd must come
-    # back on its own (`Restart = "always"`).
+    # `lncli stop` shuts lnd down cleanly (exit status 0). lnd must come back
+    # on its own (`Restart = "always"`), as it does after a failed health
+    # check, which exits with another status.
     #
     # Pause the charge-lnd timer first. A tick needs a running lnd (`requisite`),
     # so it fails if its requisite check runs while lnd's unit is deactivating.

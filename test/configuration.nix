@@ -5793,6 +5793,24 @@ let
         acknowledged = [ false false ];
       };
     };
+    # lnd 0.21 can lose incoming payments that lnd 0.22 hasn't finished settling
+    testVersioningLnd0220 = let
+      phrase = "lnd is updated to 0.22.0. Don't go back to lnd 0.21";
+    in {
+      expr = {
+        lnd = hasNoticeAt "0.2.2" phrase { services.lnd.enable = true; };
+        # Enables lnd
+        rtl = hasNoticeAt "0.2.2" phrase {
+          services.rtl = { enable = true; nodes.lnd.enable = true; };
+        };
+        noLnd = hasNoticeAt "0.2.2" phrase { services.clightning.enable = true; };
+        acknowledged = hasNoticeAt "0.2.3" phrase {
+          services.lnd.enable = true;
+          nix-bitcoin.versioning.releasedVersion = "0.2.3";
+        };
+      };
+      expected = { lnd = true; rtl = true; noLnd = false; acknowledged = false; };
+    };
     testOnionAccessRejectsUnknownUser = {
       expr = map (lib.hasInfix "no-such-user") (failedAssertions onionAccessUnknownUser);
       expected = [ true ];
