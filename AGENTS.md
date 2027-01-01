@@ -19,6 +19,14 @@ satisfy this policy. PR descriptions, comments and reviews written with such too
 end with the same `Assisted-by:` line, so readers know which model produced the text
 or code.
 
+## Simple code
+
+Correctness comes before simplicity. Of two correct solutions, take the simpler one.
+Before you ask for a review, read your full diff again and ask: "Is this as simple as it
+can be?" Remove what the change doesn't need, such as extra options, helpers, branches,
+comments and repeated tests, then run the affected tests again. Never give up correct
+behavior, security hardening, error handling or test strength to make the code shorter.
+
 ## Pull requests
 
 PRs land on `master` as merge commits. GitHub takes the merge commit title from the
