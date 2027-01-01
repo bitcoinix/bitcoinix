@@ -52,6 +52,13 @@ let
     "::/0" "::/128" "::/129" "127.0.0.1/32" "127.0.0.1/33"
     "127.0.0.1/255.255.255.0" "localhost" "localhost:80" "[::1]:00080"
     "127.0.0.1\n" " ::1" "1::2::3" "[::1]" "::ffff:01.2.3.4"
+    # Spellings that `ss` prints differently: zero runs, ties between them,
+    # leading zeros, upper case and embedded IPv4
+    "0:0:0:0:0:0:0:1" "0000::0001" "0:0:0:0:0:0:0:0" "2001:DB8:0:0:0:0:0:1" "2001:0db8::0001"
+    "1:0:0:2:0:0:3:4" "1:0:2:0:0:0:3:4" "1:0:0:0:2:0:0:0" "1:0:0:0:0:0:0:0" "0:1:2:3:4:5:6:7"
+    "1:2:3:4:5:6:0:0" "1:0:2:3:4:5:6:7" "fe80:0:0:0:0:0:0:1" "::0.0.1.2" "::1.2.3.4"
+    "::ffff:0:1" "0:0:0:0:0:ffff:7f00:1" "::ffff:0.0.0.0" "::fffe:1.2.3.4" "1::1.2.3.4"
+    "0:0:0:0:1:ffff:1.2.3.4" "::0:ffff:1.2.3.4"
   ];
   cases = map (text: {
     inherit text;
@@ -59,6 +66,7 @@ let
     ipv6 = addressTypes.isIPv6 text;
     range = addressTypes.types.ipAddressOrRange.check text;
     endpoint = addressTypes.types.ipAddressWithPort.check text;
+    canonical = if addressTypes.isIPAddress text then addressTypes.canonicalIPAddress text else null;
   }) candidates;
 in pkgs.runCommand "bitcoinix-address-parsers" {} ''
   ${pkgs.python3}/bin/python ${./address-parsers.py} \
