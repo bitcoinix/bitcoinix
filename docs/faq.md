@@ -2,8 +2,8 @@
 
 ## Why does Core Lightning fail on my pruned node?
 
-You may see `lightning-cli: Connecting to 'lightning-rpc': Connection refused`. Check the
-log with `journalctl -eu clightning`. Core Lightning needs every block since it last ran.
+`lightning-cli` may fail with `Connection refused`. Check the log with
+`journalctl -eu clightning`. Core Lightning needs every block since it last ran.
 When Bitcoin Core has already pruned one of them, the `bcli` plugin asks Bitcoin Core to
 fetch it from a peer with `getblockfrompeer`. This needs connected peers that still serve
 the block.

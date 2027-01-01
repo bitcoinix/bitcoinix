@@ -336,7 +336,7 @@ def test_clightning():
         as_member = f"runuser -u {shlex.quote(member)} --"
         succeed(f"{as_member} lightning-cli getinfo >/dev/null")
         machine.fail(f"{as_member} touch {probe}")
-    check_lightning_cli_config(data_dir, user)
+    check_lightning_cli_config(data)
 
     enabled_plugins = test_data["clightning-plugins"]
     if enabled_plugins:
@@ -372,24 +372,211 @@ def test_clightning():
             succeed(f"test -f {shlex.quote(directory + '/lightningd-db/gocryptfs.conf')}")
 
 
-def check_lightning_cli_config(data_dir, user):
-    """Root runs lightning-cli as the clightning user, which owns the config that
-    lightning-cli reads. So an include in that config can't open a file of root.
-    lightning-cli gets a copy of the config with the include. With the include in
-    the live config, clightning's clients would fail too, like RTL when it starts."""
-    config = f"{data_dir}/config"
-    canary = "/run/lightning-cli-test-canary"
-    copy_dir = "/run/lightning-cli-test"
-    copy = f"{copy_dir}/config"
-    succeed(
-        f"install -m 600 <(echo '# lightning-cli-test-canary') {canary}",
-        f"install -d -o {user} -m 700 {copy_dir}",
-        f"runuser -u {user} -- sh -c 'cp {config} {copy} && echo include {canary} >> {copy}'",
-    )
-    status, output = machine.execute(f"lightning-cli --conf={copy} getinfo 2>&1")
-    succeed(f"rm -r {canary} {copy_dir}")
-    assert status != 0 and f"Opening and reading {canary}: Permission denied" in output, output
+def check_lightning_cli_config(data):
+    """Verify lightning-cli config and socket isolation without modifying the
+    live clightning node. Against a scratch clightning-owned data dir with a
+    real clightning-owned listener and an operator-owned trap socket + FIFO,
+    run the installed `lightning-cli --lightning-dir=<scratch>` wrapper (also
+    exercising its generated Nix-store config) and check that it:
+    - ignores `include` and `rpc-file` planted in both data-dir configs,
+    - verifies the socket with no subcommand,
+    - refuses any caller `--conf` both with a valid socket and with a broken
+      socket (exit 2, no socket check, zero hits on either socket),
+    - refuses any caller `--rpc-file` (relative, inside the data dir, or
+      outside it) with exit 2 and zero trap hits, printing the unwrapped
+      `lightning-cli` command with `--conf=/dev/null`, `--lightning-dir` and
+      `--rpc-file=<absolute path of its socket>` (and verifies that unwrapped
+      command skips planted configs),
+    - verifies `--network=<other>` and rejects a symlink there (exit 2),
+    - rejects a symlink or FIFO at `lightning-rpc` (exit 2, zero trap hits),
+    - allows `--version` on failed verification and offline `help <command>`
+      (exit 0) when no socket exists, while rejecting other positional words
+      with exit 2,
+    - follows a symlinked `dataDir` itself when its target belongs to
+      clightning (or root)."""
+    net_dir, user, group, cln_bin = data["networkDir"], data["user"], data["group"], data["cliBin"]
+    network = os.path.basename(net_dir)
 
+    # Root and operator calls against the live node work (including no-args `help`)
+    assert succeed_json("lightning-cli getinfo")["id"]
+    live_help = succeed("timeout 10 runuser -u operator -- lightning-cli")
+    assert "getinfo" in live_help, live_help
+
+    scratch_root = "/run/lightning-cli-scratch"
+    scratch_data = f"{scratch_root}/data"
+    scratch_link = f"{scratch_root}/data-link"
+    scratch_net = f"{scratch_data}/{network}"
+    other_net = "signet" if network != "signet" else "regtest"
+    scratch_other = f"{scratch_data}/{other_net}"
+    scratch_rpc = f"{scratch_net}/lightning-rpc"
+    scratch_other_rpc = f"{scratch_other}/lightning-rpc"
+    scratch_run = f"{scratch_root}/cln"
+    scratch_hits = f"{scratch_run}/good.hits"
+    scratch_pid = f"{scratch_run}/good.pid"
+
+    op_dir = f"{scratch_root}/op"
+    op_sock = f"{op_dir}/trap.sock"
+    op_fifo = f"{op_dir}/trap.fifo"
+    op_hits = f"{op_dir}/trap.hits"
+    op_pid = f"{op_dir}/trap.pid"
+    op_conf = f"{op_dir}/caller.conf"
+
+    as_user = f"runuser -u {shlex.quote(user)} --"
+
+    def run_cli(dir_arg, extra_args=""):
+        cmd = (
+            f"timeout 10 runuser -u operator -- lightning-cli "
+            f"--lightning-dir={shlex.quote(dir_arg)} {extra_args} 2>&1"
+        )
+        return machine.execute(cmd)
+
+    def hit_count(path):
+        return int(succeed(f"wc -c < {shlex.quote(path)}").strip())
+
+    def start_cln_listener():
+        succeed(
+            f"{as_user} rm -f {shlex.quote(scratch_rpc)}",
+            f"{as_user} sh -c 'umask 017; setsid nc -N -lUk \"$1\" >>\"$2\" 2>/dev/null </dev/null & echo $! >\"$3\"' _ "
+            f"{shlex.quote(scratch_rpc)} {shlex.quote(scratch_hits)} {shlex.quote(scratch_pid)}",
+        )
+        machine.wait_until_succeeds(f"test -S {shlex.quote(scratch_rpc)}", timeout=10)
+
+    def stop_cln_listener():
+        machine.execute(f"test -f {shlex.quote(scratch_pid)} && kill $(cat {shlex.quote(scratch_pid)}) 2>/dev/null || true")
+        succeed(f"{as_user} rm -f {shlex.quote(scratch_rpc)} {shlex.quote(scratch_pid)}")
+
+    succeed(
+        f"rm -rf {shlex.quote(scratch_root)}",
+        f"install -d -m 755 {shlex.quote(scratch_root)}",
+        f"install -d -o {shlex.quote(user)} -g {shlex.quote(group)} -m 750 {shlex.quote(scratch_data)}",
+        f"install -d -o {shlex.quote(user)} -g {shlex.quote(group)} -m 710 {shlex.quote(scratch_net)}",
+        f"install -d -o {shlex.quote(user)} -g {shlex.quote(group)} -m 710 {shlex.quote(scratch_other)}",
+        f"ln -s {shlex.quote(scratch_data)} {shlex.quote(scratch_link)}",
+        f"install -d -o {shlex.quote(user)} -g {shlex.quote(group)} -m 750 {shlex.quote(scratch_run)}",
+        f"install -o {shlex.quote(user)} -g {shlex.quote(group)} -m 640 /dev/null {shlex.quote(scratch_hits)}",
+        f"install -d -o operator -m 700 {shlex.quote(op_dir)}",
+        f"runuser -u operator -- mkfifo -m 600 {shlex.quote(op_fifo)}",
+        f"runuser -u operator -- sh -c 'umask 077; setsid nc -N -lUk \"$1\" >>\"$2\" 2>/dev/null </dev/null & echo $! >\"$3\"' _ "
+        f"{shlex.quote(op_sock)} {shlex.quote(op_hits)} {shlex.quote(op_pid)}",
+        f"runuser -u operator -- sh -c 'printf \"rpc-file=%s\\ninclude %s\\nnetwork=%s\\n\" \"$1\" \"$2\" \"$3\" > \"$4\"' _ "
+        f"{shlex.quote(op_sock)} {shlex.quote(op_fifo)} {shlex.quote(other_net)} {shlex.quote(op_conf)}",
+    )
+    machine.wait_until_succeeds(f"test -S {shlex.quote(op_sock)}", timeout=10)
+
+    try:
+        # Plant hostile rpc-file + FIFO include in both scratch data-dir configs
+        emit_hostile = f"printf 'rpc-file=%s\\ninclude %s\\n' {shlex.quote(op_sock)} {shlex.quote(op_fifo)}"
+        succeed(
+            f"{emit_hostile} | {as_user} tee {shlex.quote(scratch_data + '/config')} >/dev/null",
+            f"{emit_hostile} | {as_user} tee {shlex.quote(scratch_net + '/config')} >/dev/null",
+        )
+        # Plant symlink in scratch/other/lightning-rpc -> operator trap socket
+        succeed(f"{as_user} ln -s {shlex.quote(op_sock)} {shlex.quote(scratch_other_rpc)}")
+        start_cln_listener()
+
+        # 1. Normal command ignores both planted configs and hits verified clightning socket
+        before = hit_count(scratch_hits)
+        run_cli(scratch_data, "getinfo")
+        assert hit_count(scratch_hits) > before, "lightning-cli did not connect to verified socket"
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 2. Option-only call with no subcommand also verifies and connects to the clightning socket
+        before = hit_count(scratch_hits)
+        run_cli(scratch_data, "")
+        assert hit_count(scratch_hits) > before, "no-subcommand call did not connect to verified socket"
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 2b. Caller --conf is refused even while scratch_rpc is valid (exit 2, zero hits)
+        qconf = shlex.quote(op_conf)
+        before = hit_count(scratch_hits)
+        for args in (f"--conf={qconf} getinfo", f"--conf {qconf} getinfo"):
+            status, output = run_cli(scratch_data, args)
+            assert status == 2 and "--conf is not supported" in output, (args, status, output)
+        assert hit_count(scratch_hits) == before, "--conf call connected to verified socket"
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 2c. Advised unwrapped binary with --conf=/dev/null and absolute --rpc-file skips planted configs
+        before = hit_count(scratch_hits)
+        machine.execute(
+            f"timeout 10 runuser -u operator -- {shlex.quote(cln_bin)} "
+            f"--conf=/dev/null --lightning-dir={shlex.quote(scratch_data)} "
+            f"--rpc-file={shlex.quote(scratch_rpc)} getinfo 2>&1"
+        )
+        assert hit_count(scratch_hits) > before, "unwrapped --conf=/dev/null did not connect"
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 3. --network=other verifies <scratch>/other/lightning-rpc and refuses symlink (exit 2)
+        status, output = run_cli(scratch_data, f"--network={other_net} getinfo")
+        assert status == 2 and "must not be a symlink" in output and scratch_other_rpc in output, (status, output)
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 4. Symlinked dataDir itself works through the installed wrapper
+        before = hit_count(scratch_hits)
+        run_cli(scratch_link, "getinfo")
+        assert hit_count(scratch_hits) > before, "symlinked dataDir failed via lightning-cli"
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 5. Swap scratch lightning-rpc for a symlink to trap.sock
+        stop_cln_listener()
+        succeed(f"{as_user} ln -s {shlex.quote(op_sock)} {shlex.quote(scratch_rpc)}")
+
+        # 5a. Normal command fails with exit 2 and zero trap hits
+        status, output = run_cli(scratch_data, "getinfo")
+        assert status == 2 and "must not be a symlink" in output and scratch_rpc in output, (status, output)
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 5b. No subcommand fails with exit 2 and zero trap hits
+        status, output = run_cli(scratch_data, "")
+        assert status == 2 and "must not be a symlink" in output and scratch_rpc in output, (status, output)
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 5c. Any caller --conf is also refused before socket checks when the socket is broken
+        for args in (f"--conf={qconf} getinfo", f"--conf {qconf} getinfo"):
+            status, output = run_cli(scratch_data, args)
+            assert status == 2 and "--conf is not supported" in output, (args, status, output)
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 5d. Any caller --rpc-file (relative, inside data dir, or outside) is refused (exit 2)
+        for val in ("lightning-rpc", scratch_rpc, op_sock):
+            qval = shlex.quote(val)
+            for args in (f"--rpc-file={qval} getinfo", f"--rpc-file {qval} getinfo"):
+                status, output = run_cli(scratch_data, args)
+                assert (
+                    status == 2
+                    and "--rpc-file is not supported" in output
+                    and cln_bin in output
+                    and "--conf=/dev/null" in output
+                    and "--lightning-dir" in output
+                    and "--rpc-file=<absolute path of its socket>" in output
+                ), (args, status, output)
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 5e. Failed verification + --version succeeds (exit 0, falls back to /dev/null)
+        status, output = run_cli(scratch_data, "--version")
+        assert status == 0 and output.strip().startswith("v"), (status, output)
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 5f. Failed verification + positional word only fails with exit 2
+        for args in ("help", "-- --version"):
+            status, output = run_cli(scratch_data, args)
+            assert status == 2 and "must not be a symlink" in output and scratch_rpc in output, (args, status, output)
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 6. With no socket, `help <command>` falls back to /dev/null and shows the man page (exit 0)
+        succeed(f"{as_user} rm -f {shlex.quote(scratch_rpc)}")
+        status, output = run_cli(scratch_data, "help getinfo")
+        assert status == 0 and "getinfo" in output.lower(), (status, output)
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+
+        # 7. FIFO at lightning-rpc fails immediately with exit 2 without hanging
+        succeed(f"{as_user} mkfifo {shlex.quote(scratch_rpc)}")
+        status, output = run_cli(scratch_data, "getinfo")
+        assert status == 2 and "is not a socket" in output and scratch_rpc in output, (status, output)
+        machine.fail(f"test -s {shlex.quote(op_hits)}")
+    finally:
+        stop_cln_listener()
+        machine.execute(f"test -f {shlex.quote(op_pid)} && kill $(cat {shlex.quote(op_pid)}) 2>/dev/null || true")
+        succeed(f"rm -rf {shlex.quote(scratch_root)}")
 
 @test("lnd")
 def test_lnd():
