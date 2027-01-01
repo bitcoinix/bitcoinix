@@ -91,7 +91,7 @@ root-owned directories, readable and searchable by the mint user and not writabl
 by other users (mode `0755`). Startup refuses missing, inaccessible or unsafe
 guard paths rather than treating their marker as missing.
 On a replacement host, install the recovery masks below **before the first
-deployment that enables the service**, even if `/secrets` is already restored.
+deployment that enables the service**, even if `/etc/nix-bitcoin-secrets` is already restored.
 This needs no mint account; the protected deployment creates the user and group
 needed to restore the data. Only when deliberately replacing a mint, use a
 **new signing seed**, an empty data directory and temporary `allowNewMint = true`.
@@ -181,7 +181,7 @@ service, or the mint gets a new address.
    ```bash
    install -d -m 0755 /run/systemd/system.control
    for unit in duplicity cdk-mintd-backup cdk-mintd; do
-     ln -s /dev/null "/run/systemd/system.control/$unit.service"
+     ln -sfn /dev/null "/run/systemd/system.control/$unit.service"
    done
    systemctl daemon-reload
    systemctl show -p LoadState duplicity cdk-mintd-backup cdk-mintd
@@ -192,28 +192,36 @@ service, or the mint gets a new address.
    and run `systemctl stop orchard`. Otherwise the mint starts Orchard in step 5 with
    its old or a new, empty database.
 
-   Confirm all units show `LoadState=masked` before continuing. On a new host,
-   now deploy the configuration enabling the mint to create its user, group and
-   data directory. Keep the masks in place, and check `LoadState=masked` again
-   after deployment. If a backup timer is configured, stop `duplicity.timer`
-   again immediately after deployment, which may have started it. These masks
-   last until reboot; keep the node running until recovery finishes.
-
-   Also restore `var/lib/nixos/cdk-mintd/initialized` from the backup when
+   Confirm all units show `LoadState=masked`. **Before deploying**, restore
+   `var/lib/nixos/cdk-mintd/initialized` from the backup when
    available. It is outside the `current` snapshot. Keep its parent directory
    owned by `root:root` with mode `0755`, and the marker owned by `root:root`
    with mode `0600`. Preserve an existing marker.
+
+   On a new host, now deploy the configuration enabling the mint to create its
+   user, group and data directory. Keep the masks in place and check
+   `LoadState=masked` again. If a backup timer is configured, stop
+   `duplicity.timer` again immediately after deployment. A reboot removes
+   the masks. For a [whole-node restore](restore.md#hold-services), use that
+   guide's masks and temporary deployment instead of step 1.
 2. Restore the snapshot to a temporary, root-only directory. Use your
    `services.backups.destination` (default `file:///var/lib/localBackups`) and
    the restored `backup-encryption-env` secret:
 
    ```bash
-   install -d -m 0700 /root/cdk-restore
    (
+     set -e
+     dir=/root/cdk-restore
+     install -d -m 700 "$dir"
+     tmp=$(mktemp -d "$dir/restore.XXXXXXXX")
+     if [ -e "$dir/snapshot" ] || [ -L "$dir/snapshot" ]; then
+       mv -T "$dir/snapshot" "$tmp/previous"
+     fi
      set -a
-     . /secrets/backup-encryption-env
+     . /etc/nix-bitcoin-secrets/backup-encryption-env
      duplicity restore --path-to-restore var/lib/cdk-mintd-backup/current \
-       file:///var/lib/localBackups /root/cdk-restore/snapshot
+       file:///var/lib/localBackups "$tmp/new"
+     mv -T "$tmp/new" "$dir/snapshot"
    )
    ```
 
@@ -258,7 +266,9 @@ service, or the mint gets a new address.
    backup masks or restart the timer. The restore also removes Orchard's masks.
    To keep Orchard's current data instead, remove `orchard.service` and
    `orchard-backup.service` from the same directory, run `systemctl daemon-reload`
-   and start Orchard. Only after resolving any state lost since the
+   and start Orchard. For a whole-node restore, return to
+   [Finish](restore.md#finish) with backups still masked.
+   For a mint-only restore, only after resolving any state lost since the
    snapshot, remove the `duplicity.service`
    and `cdk-mintd-backup.service` masks from the same directory, run
    `systemctl daemon-reload`, run `systemctl reset-failed duplicity.timer` and

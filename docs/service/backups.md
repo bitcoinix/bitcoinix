@@ -8,8 +8,12 @@ default. See the Backups section in
 and the [module](https://github.com/bitcoinix/bitcoinix/blob/master/modules/backups.nix)
 for the options.
 
+Keep the backup and a separate copy of `backup-encryption-password` off the node.
+With generated secrets, the password is inside the archive too, but you need it
+to open the archive. See [Restore a node](restore.md) before deploying a replacement.
+
 The backup includes the data directories of bitcoind, lnd, Core Lightning, NBXplorer,
-BTCPay Server, RTL and barkd, dumps of the BTCPay Server databases, `/var/lib/tor`,
+BTCPay Server, Unbeholden LNURL, RTL and barkd, dumps of the BTCPay Server databases, `/var/lib/tor`,
 `/var/lib/nixos` and, with `nix-bitcoin.generateSecrets`, the secrets directory.
 RTL's data directory holds its 2FA secret. Instead of barkd's live wallet database and
 mnemonic, the backup has a consistent copy of both; see [Bark](barkd.md#wallet-and-backups).
@@ -28,8 +32,10 @@ the SQLite files set by `services.clightning.wallet` and each network's replica
 at the configured replication destination. The daemons write these files while
 the backup runs, so a copy can be torn. A copy is also outdated as soon as a channel changes.
 A node that runs from an outdated channel database can broadcast a revoked channel
-state, and the peer can then take all funds in that channel. Never restore a copied
-channel database. Backups made before bitcoinix 0.2.0 contain them.
+state, and the peer can then take all funds in that channel. Never restore a channel
+database from an archive. Backups made before bitcoinix 0.2.0 contain them.
+For Core Lightning, prefer [restoring a current replica](clightning.md#restore-from-a-replica)
+if available. Disable replication before starting a replacement node.
 
 To recover Lightning funds, use these files from the backup instead. Both ways ask
 each peer to force close its channel, so they need the peer to be reachable. They
@@ -38,17 +44,19 @@ get back settled funds, but not funds in pending payments.
 - lnd: the seed `/var/lib/lnd/lnd-seed-mnemonic` and the static channel backup
   `/var/lib/lnd/chain/bitcoin/mainnet/channel.backup`.
   Restore the seed on a node where lnd hasn't created a wallet yet, and bitcoinix
-  creates the wallet from it. Keep the restored `channel.backup` outside lnd's data
+  creates the wallet from it. [Scan for on-chain funds](lnd.md#restore-an-lnd-wallet)
+  at first start. Keep the restored `channel.backup` outside lnd's data
   directory, because lnd replaces its own copy with the channels it knows. Then run
   `lncli restorechanbackup --multi_file <path to channel.backup>`. See lnd's
   [recovery guide](https://github.com/lightningnetwork/lnd/blob/master/docs/recovery.md),
   also for recovering on-chain funds.
 - Core Lightning: `hsm_secret` and `emergency.recover` in `/var/lib/clightning/bitcoin/`.
   Restore both to that directory, owned by the `clightning` user, before Core Lightning
-  first starts on the node. Then run `lightning-cli emergencyrecover`. See Core
+  first starts on the node. [Rescan for earlier deposits](clightning.md#restore-a-core-lightning-wallet).
+  Then run `lightning-cli emergencyrecover`. See Core
   Lightning's [recovery guide](https://docs.corelightning.org/docs/recovery).
 
-For a copy of the Core Lightning database that's always current, use
+For a live copy of the Core Lightning database, use
 [database replication](clightning.md#core-lightning-database-replication). When Core Lightning
 stores its database in PostgreSQL, don't add it to
 `services.backups.postgresqlDatabases`. Its dump is an outdated copy of the channel
@@ -97,12 +105,19 @@ Restore the staged files to a root-only directory, as root. Use your
 `services.backups.destination` and the `backup-encryption-env` secret that belongs to it:
 
 ```bash
-install -d -m 700 /root/orchard-restore
 (
+  set -e
+  dir=/root/orchard-restore
+  install -d -m 700 "$dir"
+  tmp=$(mktemp -d "$dir/restore.XXXXXXXX")
+  if [ -e "$dir/snapshot" ] || [ -L "$dir/snapshot" ]; then
+    mv -T "$dir/snapshot" "$tmp/previous"
+  fi
   set -a
   . /etc/nix-bitcoin-secrets/backup-encryption-env
   duplicity restore --path-to-restore var/lib/orchard-backup/current \
-    file:///var/lib/localBackups /root/orchard-restore/snapshot
+    file:///var/lib/localBackups "$tmp/new"
+  mv -T "$tmp/new" "$dir/snapshot"
 )
 ```
 

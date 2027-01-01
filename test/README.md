@@ -169,6 +169,17 @@ and SAM port. Both scenarios run in CI and in `./run-tests.sh buildable`.
 Lightning peer and payment tests. Use `cdk-mintd-cln` or `cdk-mintd-onchain`
 for the other mint configurations.
 
+Run `./run-tests.sh -s restore` for a whole-node recovery on regtest. The peer
+keeps the chain while the test shuts down the original node and deploys its
+replacement on a fresh disk. Only the encrypted duplicity destination and the
+offline password cross over. The test runs the Bash examples in the
+[restore guide](../docs/service/restore.md) and the linked service pages.
+It syncs bitcoind with the Tor client running, restores an onion key, retries recovery steps and
+checks wallet spends, both channel payouts after later payments, ecash
+redemption, an LNURL voucher claim, the Orchard login and a BTCPay store.
+It makes a new backup, resumes the timer and checks that no masks remain. The `test_scenario` CI
+matrix runs it on code changes.
+
 #### Debugging
 ```bash
 # Start a shell inside a test VM. No tests are executed.

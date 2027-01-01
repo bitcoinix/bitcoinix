@@ -314,6 +314,7 @@ buildable=(
     regtest
     hardened
     clightning-replication
+    restore
     lndPruned
     rtlIPv6
     bitcoindGroupRead

@@ -86,3 +86,51 @@ while it's the backend. So if your Core Lightning has channels, set
 Otherwise the switch stops Core Lightning, and nothing watches its channels. Both
 daemons use port 9735 by default, so also give lnd another port, for example
 `services.lnd.port = 9736;`.
+
+## Restore BTCPay Server
+
+On a fresh host, first [stage the backup and mask the services](restore.md).
+Keep them masked until both databases and the data directories are ready.
+Run the following as root in `bash -eo pipefail`.
+
+NBXplorer holds hot wallet keys. The dumps create databases, so save
+the empty ones first.
+For `.sql.zstd` or `.sql`, use `zstd -dc` or `cat` in place of `gzip -dc`
+and change the suffix. A retry preserves partial imports.
+
+```bash
+cd /root/restore
+restore_psql() { runuser -u postgres -- psql -XAt -v ON_ERROR_STOP=1 -d postgres "$@"; }
+for db in btcpaydb nbxplorer; do
+  if [ -f "$db.done" ]; then continue; fi
+  if [ "$(restore_psql -c "SELECT 1 FROM pg_database WHERE datname='$db'")" = 1 ]; then
+    save=${db}_empty
+    if [ "$(restore_psql -c "SELECT 1 FROM pg_database WHERE datname='$save'")" = 1 ]; then
+      save=${db}_partial_$(date +%s)
+    fi
+    restore_psql -c "ALTER DATABASE $db RENAME TO $save"
+  fi
+  gzip -dc "backup/var/backup/postgresql/$db.sql.gz" | restore_psql >/dev/null
+  touch "$db.done"
+done
+if [ ! -f files.done ]; then
+  for user in btcpayserver nbxplorer; do
+    cp -a "backup/var/lib/$user/." "/var/lib/$user/"
+    chown -hR "$user:$user" "/var/lib/$user"
+  done
+  touch files.done
+fi
+cd /root
+rm -f /run/systemd/system.control/{nbxplorer,btcpayserver,btcpayserver-admin}.service
+systemctl daemon-reload
+systemctl start btcpayserver
+```
+
+Check stores and wallets. After verification, drop only the empty databases
+created by this procedure. Inspect any `_partial_` copies before removing them.
+
+```bash
+for db in btcpaydb_empty nbxplorer_empty; do
+  runuser -u postgres -- dropdb --if-exists "$db"
+done
+```

@@ -121,3 +121,28 @@ direct. Zap receipts go to relays that the payer chooses, so without the proxy a
 pays a zap learns the node's IP address, even when the Lightning Address is published
 only as an onion. Likewise, without the proxy, paying a Lightning Address through the payments
 API tells that address's server the node's IP address.
+
+## Restore Unbeholden LNURL
+
+On a fresh host, [stage the backup and mask the service](restore.md) before
+deployment. Restore the data while the service is masked. Run as root in
+`bash -eo pipefail`.
+
+```bash
+dir=/var/lib/unbeholden-lnurl
+if [ ! -f /root/restore/lnurl.done ]; then
+  cp -a /root/restore/backup"$dir/." "$dir/"
+  chown -hR unbeholden-lnurl:unbeholden-lnurl "$dir"
+  touch /root/restore/lnurl.done
+fi
+```
+
+Reconcile voucher claims, payment IDs and budgets since the snapshot
+**before starting**. If unsure, leave the service disabled. Check voucher
+state with `unbeholden-lnurl-vouchers`. Treat its output as secret.
+
+```bash
+rm -f /run/systemd/system.control/unbeholden-lnurl.service
+systemctl daemon-reload
+systemctl start unbeholden-lnurl
+```
