@@ -2,6 +2,25 @@
 
 > The examples assume the `secure-node.nix` preset; see [Using services](../services.md).
 
+## TLS certificate renewal
+
+When `lnd-cert` expires within 30 days or has already expired, secret generation
+issues a new self-signed certificate using the existing `lnd-key`. A running lnd
+restarts to load it, and the bitcoinix services on the node that use lnd pick it up
+too. Other clients that pin the public key keep the same pin. Those that pin the
+whole certificate or its fingerprint reject the new certificate until you update
+their pin from `lnd-cert` in the [secrets directory](../configuration.md#secrets-dir).
+
+With `nix-bitcoin.generateSecrets`, `setup-secrets` checks on boot and whenever
+it runs again. A deployment that leaves the unit unchanged can skip the check.
+If the node stays up, run `systemctl restart setup-secrets` as root in the last
+30 days before expiry. With the krops deployment shell, run `deploy` during
+that time. With an expired certificate, lnd fails to start and keeps retrying.
+It starts again once the certificate is renewed.
+
+If you supply the certificate without using the generator, arrange renewal
+yourself. lnd can't replace an expired certificate in the secrets directory.
+
 ## Custom macaroons
 
 `services.lnd.macaroons.<name>` gives a service its own macaroon with only the
