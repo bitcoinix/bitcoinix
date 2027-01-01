@@ -119,6 +119,10 @@ sudo ./test/run-tests.sh container          # fast container; needs systemd + ro
   scenarios, `nix flake check --all-systems`, `test/nixos-search/ci-test.sh`,
   `test/ci/deployment-examples.sh`, and one `lint` job per linter. Builds are cached in the `bitcoinix` Cachix cache. The rulesets on `master`
   and release tags require the `ci_gate` job; add any new CI job to its `needs`.
+- Upgrade tests (`-s upgrade`, `-s upgrade-switch`; `test/upgrade.nix`) take a node with
+  real state from the last release, pinned in `test/last-release.nix`, to the checkout. CI runs
+  them on `master` and on PRs that touch `modules/`, `pkgs/`, the flake or the release version.
+  See `test/README.md`.
 - Documentation-only PRs skip VM, deployment-example and nixos-search jobs; see
   `test/README.md#ci-scheduling-and-caching`. Fast checks still run.
 - Docs (`.github/workflows/docs.yml`) are only build-checked on PRs. https://docs.bitcoinix.net

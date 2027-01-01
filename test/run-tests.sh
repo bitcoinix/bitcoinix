@@ -328,6 +328,8 @@ buildable=(
     wireguard-lndconnect
     wireguardIptablesLegacy
     trustedcoin
+    upgrade
+    upgrade-switch
 )
 buildable() { buildTests buildable "$@"; }
 

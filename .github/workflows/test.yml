@@ -7,7 +7,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 # The Cachix signing key is passed only to the jobs that push to the cache
-# (build_test_drivers, test_scenario, cache_flake_info). A secret that any step of a
+# (build_test_drivers, test_scenario, upgrade_test, cache_flake_info). A secret that any step of a
 # job references stays in the runner process for the whole job, so step scoping is
 # not a boundary. nixos_search runs flake-info, a third-party binary, outside the
 # Nix build sandbox and therefore gets no key at all.
@@ -41,6 +41,12 @@ jobs:
             && steps.paths.outputs.all == 'true'
             && steps.paths.outputs.all_count < 3000
             && steps.paths.outputs.docs_count == steps.paths.outputs.all_count }}
+      # Same fallbacks as above. Master pushes always run the upgrade tests.
+      upgrade: >-
+        ${{ github.event_name != 'pull_request'
+            || steps.paths.outputs.all != 'true'
+            || steps.paths.outputs.all_count >= 3000
+            || steps.paths.outputs.upgrade == 'true' }}
     steps:
       # Uses the PR files API, including both sides of renames; no checkout needed.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -54,6 +60,9 @@ jobs:
             all: []
             docs:
               - '{docs/**,theme/**,assets/**,README.md,dev/README.md,book.toml}'
+            # What a node runs, the release version and the files that the tests use
+            upgrade:
+              - '{modules/**,pkgs/**,flake.nix,flake.lock,versions.json,version.nix,test/{upgrade.nix,upgrade.py,upgrade-state.py,last-release.nix,tests.nix,lib/make-test-vm.nix,suite/helpers.py},test/ci/build*.sh,.github/workflows/test.yml}'
 
   # VM integration tests
   build_test_drivers:
@@ -119,6 +128,28 @@ jobs:
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
       - name: Run VM scenario
         run: nix shell --inputs-from . nixpkgs#{bash,coreutils,cachix} -c ./test/ci/build.sh ${{ matrix.scenario }}
+
+  # Upgrade a node with real state from the last release to this checkout.
+  # Not part of `test_scenario`, because the scenarios run for every code change and
+  # these tests also need the whole system of the last release.
+  upgrade_test:
+    needs: changes
+    if: needs.changes.outputs.upgrade == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CACHIX_SIGNING_KEY: ${{ secrets.CACHIX_SIGNING_KEY }}
+    strategy:
+      # Report which way to upgrade is broken
+      fail-fast: false
+      matrix:
+        test: [upgrade, upgrade-switch]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+      - name: Run upgrade test
+        run: nix shell --inputs-from . nixpkgs#{bash,coreutils,cachix} -c ./test/ci/build.sh ${{ matrix.test }}
 
   # Fast checks
   check_flake:
@@ -270,6 +301,7 @@ jobs:
       - changes
       - build_test_drivers
       - test_scenario
+      - upgrade_test
       - check_flake
       - lint
       - nixos_search
@@ -285,10 +317,12 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          UPGRADE: ${{ needs.changes.outputs.upgrade }}
           RUN_SCENARIOS: ${{ needs.build_test_drivers.outputs.run_scenario_tests }}
           EVENT_NAME: ${{ github.event_name }}
           BUILD_TEST_DRIVERS: ${{ needs.build_test_drivers.result }}
           TEST_SCENARIO: ${{ needs.test_scenario.result }}
+          UPGRADE_TEST: ${{ needs.upgrade_test.result }}
           CHECK_FLAKE: ${{ needs.check_flake.result }}
           LINT: ${{ needs.lint.result }}
           NIXOS_SEARCH: ${{ needs.nixos_search.result }}
@@ -298,6 +332,7 @@ jobs:
         run: |
           echo "build_test_drivers: $BUILD_TEST_DRIVERS"
           echo "test_scenario: $TEST_SCENARIO"
+          echo "upgrade_test: $UPGRADE_TEST"
           echo "check_flake: $CHECK_FLAKE"
           echo "lint: $LINT"
           echo "nixos_search: $NIXOS_SEARCH"
@@ -325,6 +360,12 @@ jobs:
               else
                   [[ $RUN_SCENARIOS == false && $TEST_SCENARIO == skipped ]]
               fi
+          fi
+          # Skipped only on PRs that change none of the paths of filter `upgrade`
+          if [[ $UPGRADE == true ]]; then
+              [[ $UPGRADE_TEST == success ]]
+          else
+              [[ $UPGRADE == false && $EVENT_NAME == pull_request && $UPGRADE_TEST == skipped ]]
           fi
           if [[ $EVENT_NAME == push ]]; then
               [[ $CACHE_FLAKE_INFO == success ]]

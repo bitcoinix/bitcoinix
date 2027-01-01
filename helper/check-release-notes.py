@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cache
 from html.parser import HTMLParser
+import json
 import os
 from pathlib import Path
 import posixpath
@@ -17,10 +18,11 @@ from urllib.parse import unquote, urlsplit
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 NOTE = re.compile(rf"docs/(?P<guide>release-notes|upgrading)/(?P<version>{VERSION})(?:\.md|/(?P<draft>.+))", re.S)
-NOTICE = re.compile(rf"modules/versioning/({VERSION})/[^/]+\.nix")
+NOTICE = re.compile(rf"modules/versioning/(?P<version>{VERSION})/[^/]+\.nix")
 DRAFT_LINK = re.compile(rf"(?:^|/)(?:upgrading|release-notes)/(?P<version>{VERSION})/.+\.(?:md|markdown|html)$", re.I | re.S)
 INDEXES = ("docs/SUMMARY.md", "docs/upgrading.md", "docs/release-notes.md")
 GUIDES = {"release-notes": "Release notes", "upgrading": "Upgrading to config version"}
+UPGRADE_TEST_PIN = "test/last-release.nix"
 CONFIG_VERSION = re.compile(r'\bnix-bitcoin\.configVersion\s*=\s*"([^"]+)"\s*;')
 
 
@@ -279,6 +281,30 @@ def check_new_notices(base, finalized):
                    "Move it and its drafts to the next open milestone.")
 
 
+def check_upgrade_test(documents, base, number):
+    pin = json.loads(subprocess.check_output(["nix", "eval", "--json", "--file", UPGRADE_TEST_PIN]))
+    tag = f"v{pin['version']}"
+    # As below, a checkout may lack the tag. CI fetches all tags.
+    if git("tag", "--list", tag).strip():
+        commit = git("rev-parse", f"refs/tags/{tag}^{{commit}}").decode().strip()
+        if pin["rev"] != commit:
+            yield f"{UPGRADE_TEST_PIN}: rev must be {commit}, the commit of tag {tag}."
+
+    # A release can be pinned only after its tag exists. Then require the update
+    # when a PR adds notes for a later version. The release-preparation PR is exempt.
+    if not base or pin["version"] == number or version_at(base) != version(number):
+        return
+    if not git("tag", "--list", f"v{number}").strip():
+        return
+    added = (documents | paths(None, "modules/versioning")) - paths(base, "docs", "modules/versioning")
+    for path in sorted(added):
+        note = NOTE.fullmatch(path) or NOTICE.fullmatch(path)
+        if note and version(note["version"]) > version(number):
+            yield (f"{UPGRADE_TEST_PIN}: update the pin from {pin['version']} to the released version "
+                   f"{number} before adding {path}. See dev/README.md.")
+            return
+
+
 def tree_blobs(revision, directories):
     result = {}
     for entry in git("ls-tree", "-rz", revision, "--", *directories).split(b"\0")[:-1]:
@@ -477,6 +503,7 @@ def check(number, base):
         yield from check_new_notices(prepared, finalized)
         if parent:
             yield from check_new_notices(parent, previous)
+    yield from check_upgrade_test(documents, base, number)
     numbers = {number}
     if parent:
         for path in documents | paths(parent, "docs/upgrading", "docs/release-notes"):

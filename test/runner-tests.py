@@ -3,12 +3,14 @@
 from contextlib import nullcontext, redirect_stdout
 import io
 from pathlib import Path
+import re
 import sys
 import unittest
 
 
 suite_path = Path(sys.argv.pop(1))
 suite = compile(suite_path.read_text(), str(suite_path), "exec")
+upgrade_test = Path(sys.argv.pop(1)).read_text()
 
 
 class MachineStub:
@@ -28,6 +30,36 @@ class MachineStub:
         if self.execute_handler is None:
             raise AssertionError(f"Unexpected execute call: {command}")
         return self.execute_handler(command, timeout)
+
+
+class UpgradeTests(unittest.TestCase):
+    def test_log_errors(self):
+        context = {"re": re}
+        exec(upgrade_test, context)
+        errors = [
+            "[3277] ERROR:  relation \"wallets\" does not exist at character 25",
+            "Dec 29 16:15:18.532 [err] Reading config failed--see warnings above.",
+            "2026-12-29T16:15:18Z [error] Failed to write the block index",
+            "2026-12-29T16:15:18Z Error: Unable to bind to 127.0.0.1:18443",
+            "2026-12-29 16:15:18.532 [ERR] LNWL: unable to query estimator",
+            "2026-12-29T16:15:18.532Z **BROKEN** lightningd: a bug",
+            "fail: NBXplorer.Indexer.BTC: Unhandled exception in the indexer",
+            "crit: PayServer: a bug",
+            "fail: PayServer:      BTC: NBXplorer error `Internal Server Error`",
+            "[ERR] RPCS: [/lnrpc.Lightning/OpenChannel]: rpc error: code = Unavailable desc = transport is closing",
+            "lnd.service: Failed with result 'exit-code'.",
+        ]
+        others = [
+            "[3277] LOG:  database system is ready to accept connections",
+            "Dec 29 16:15:18.532 [notice] Bootstrapped 0% (starting): Starting",
+            "2026-12-29 16:15:18.532 [ERR] SRVR: Unable to retrieve initial bootstrap peers: no addresses found",
+            "[ERR] RPCS: error reading message: websocket: close 1006 (abnormal closure): unexpected EOF",
+            "[ERR] RPCS: WS: error writing message to upstream http server: io: read/write on closed pipe",
+        ]
+        self.assertEqual(context["unexpected_errors"]("\n".join(errors + others)), errors)
+        # The colours of .NET
+        coloured = "\x1b[41m\x1b[30mfail\x1b[39m\x1b[22m\x1b[49m: A[0]\n\x1b[41m\x1b[1m\x1b[37mcrit\x1b[0m: B[0]"
+        self.assertEqual(context["unexpected_errors"](coloured), ["fail: A[0]", "crit: B[0]"])
 
 
 class RunnerTests(unittest.TestCase):

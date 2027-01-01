@@ -1499,6 +1499,16 @@ let
       in (import ../pkgs { pkgs = operatorPkgs; }).nbPython3Packages.nbTestOverride or false;
       expected = true;
     };
+    # The upgrade test starts from the latest release. Its commit is known only after the
+    # release-preparation commit, so the release before it is valid, too.
+    # helper/check-release-notes.py requires the update when the next version is opened.
+    testUpgradeTestStartsFromLastRelease = {
+      expr = let
+        pages = map (lib.removeSuffix ".md") (builtins.attrNames (builtins.readDir ../docs/release-notes));
+        previous = lib.last (lib.naturalSort (lib.filter (lib.flip lib.versionOlder releasedVersion) pages));
+      in lib.elem (import ./last-release.nix).version [ releasedVersion previous ];
+      expected = true;
+    };
     testConfigVersionAssertion = {
       # Exercise both release states even after version.nix advances.
       expr = map (release: map (version: !(passesVersionCheckAt version {
