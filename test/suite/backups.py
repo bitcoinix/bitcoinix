@@ -295,9 +295,16 @@ def check_linked_backup_paths(backup_files):
     real_dir = f"{data_dir}.real"
     inside = f"{data_dir}/blocks-on-another-disk"
 
+    def invocation_id():
+        return succeed("systemctl show -P InvocationID duplicity").strip()
+
     def fail_backup(path, link):
+        previous = invocation_id()
+        # These backups fail fast, so their starts would hit systemd's start limit
+        succeed("systemctl reset-failed duplicity")
         machine.fail("systemctl start duplicity")
-        invocation = succeed("systemctl show -P InvocationID duplicity").strip()
+        invocation = invocation_id()
+        assert invocation != previous, "The backup didn't run"
         journal = f"journalctl -b -o cat _SYSTEMD_INVOCATION_ID={invocation}"
         error = (
             f"The backup path {path} is a symlink or has a symlink in its path: {link}."
@@ -355,7 +362,7 @@ def check_linked_backup_paths(backup_files):
     # A link inside the data dir does not fail the backup
     succeed(f"ln -s blocks {shlex.quote(inside)}")
     try:
-        succeed("systemctl start duplicity")
+        succeed("systemctl reset-failed duplicity", "systemctl start duplicity")
         files = backup_files()
         if data_dir.lstrip("/") not in files:
             raise Exception(f"Backup has no '{data_dir}': {files}")
