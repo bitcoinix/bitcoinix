@@ -373,6 +373,16 @@ in {
           seed='${cfg.dataDir}/lnd-seed-mnemonic'
 
           if [[ ! -e $seed && ! -L $seed ]]; then
+            # Channel data of a lost wallet: a wallet from a new seed can't use it
+            for channelData in '${cfg.dataDir}/graph/${bitcoind.network}'/channel.{db,sqlite} '${networkDir}/channel.backup'; do
+              if [[ -e $channelData || -L $channelData ]]; then
+                echo "Error: lnd has no wallet and no seed, but '$channelData' exists." \
+                     "A new wallet can't use it. To recover the channels or start anew," \
+                     "see docs/upgrading/0.2.3.md." >&2
+                exit 1
+              fi
+            done
+
             echo "Create lnd seed"
             seedTmp=$(mktemp -- "$seed.XXXXXX")
             if ! ${lndinit} gen-seed > "$seedTmp"; then

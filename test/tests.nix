@@ -353,6 +353,7 @@ let
       test.data.lnd-wallet-init = if cfg.lnd.enable then {
         inherit (cfg.lnd) dataDir networkDir user group;
         preStart = lndPreStart;
+        graphDir = "${cfg.lnd.dataDir}/graph/${cfg.bitcoind.network}";
       } else null;
       tests.lnd-macaroons = cfg.lnd.enable && cfg.lnd.macaroons != {};
       # Also without custom macaroons, as lnd still deletes stale ones then
