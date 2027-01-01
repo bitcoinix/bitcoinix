@@ -259,7 +259,19 @@ def test_lnd_wallet_init():
         f"{data['graphDir']}/channel.sqlite",
         f"{network_dir}/channel.backup",
     ]
-    succeed(f"runuser -u {user} -- mkdir -p {data['graphDir']}")
+    # A missing mount or wrong permissions must not hide them
+    graph_dir = data["graphDir"]
+    succeed(f"runuser -u {user} -- mkdir -p {graph_dir}")
+    for path, hide, restore in [
+        (graph_dir, "rmdir {0} && ln -s missing {0}", "rm {0} && runuser -u {1} -- mkdir {0}"),
+        (graph_dir, "chown root: {0} && chmod 700 {0}", "chown {1}: {0}"),
+        (network_dir, "chown root: {0} && chmod 700 {0}", "chown {1}: {0}"),
+    ]:
+        succeed(hide.format(path))
+        status, out = machine.execute(f"{pre_start} 2>&1")
+        assert status != 0 and "lnd can't access" in out, out
+        succeed(f"[[ ! -e {seed} && ! -e {wallet} ]]", restore.format(path, user))
+
     for channel_data in channel_files:
         succeed(f"runuser -u {user} -- sh -c 'echo data > {channel_data}'")
         status, out = machine.execute(f"{pre_start} 2>&1")
