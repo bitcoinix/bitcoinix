@@ -149,6 +149,20 @@ let
   # before when the dir belongs to another user.
   setsLocalDirMode = localDir != null && cfg.local.setupDirectory;
   localDirMode = mkBefore [ "-:${pkgs.coreutils}/bin/chmod ug-s,go-w ${unitPath localDir}" ];
+
+  # When a FUSE daemon exits, its mount disappears but clightning-replication-mounts
+  # stays active. lightningd would then create the replica on the primary disk.
+  # A mount whose daemon was killed stays listed, but can't be read.
+  checkMounts = ''
+    for dir in ${toString (optional useSshfs sshfsDir ++ optional cfg.encrypt plaintextDir)}; do
+      if ! { ${pkgs.util-linux}/bin/findmnt --mountpoint "$dir" > /dev/null \
+             && timeout 60 test -d "$dir/."; }; then
+        echo "The replication mount $dir is missing or not readable, so clightning can't run." >&2
+        echo "When the replication target is reachable, run: systemctl restart clightning-replication-mounts" >&2
+        exit 1
+      fi
+    done
+  '';
 in {
   inherit options;
 
@@ -193,6 +207,9 @@ in {
     systemd.services.clightning = {
       bindsTo = mkIf useMounts [ "clightning-replication-mounts.service" ];
       unitConfig = localDirMounts;
+      preStart = mkIf useMounts (mkBefore checkMounts);
+      # Fail when a mount disappeared while lightningd was starting
+      postStart = mkIf useMounts (mkAfter checkMounts);
       # With `encrypt`, clightning writes to gocryptfs, and clightning-replication-mounts
       # writes the local dir
       serviceConfig.ExecStartPre = mkIf (setsLocalDirMode && !cfg.encrypt) localDirMode;
