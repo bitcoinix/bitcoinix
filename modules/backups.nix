@@ -222,6 +222,47 @@ let
     - /
   '';
 
+  # duplicity stores a symlink as a link and does not enter a symlink in the
+  # path, so a backup of such a path reports success without the files.
+  # Check the paths this module adds. `extraFiles` can name a link on purpose.
+  # A link inside a data dir, such as blocks on another disk, stays allowed.
+  # Only paths the root includes. A narrower root leaves the others out, and a
+  # linked directory outside the root must not fail that partial backup.
+  # The wallet copies are a staged directory of their own, inside the data dir.
+  checkedBackupPaths = unique (
+    [ backupRoot ] ++ filter (path: inBackupRoot (normalisePath path)) (
+      nodeDataPaths
+      ++ optional (backupWallets && localBitcoind) (normalisePath walletBackupDir)
+      ++ optional mint.enable "${mintBackupDir}/current"
+      ++ optional barkd.enable "${barkdBackupDir}/current"
+      ++ optional orchard.enable "${orchardBackupDir}/current"
+    )
+  );
+  checkBackupPaths = ''
+    check_backup_path() {
+      local path=$1 rest prefix=""
+      # A missing path is left out, as before. A dangling symlink is not missing.
+      if [[ ! -e "$path" && ! -L "$path" ]]; then
+        return 0
+      fi
+      rest=''${path#/}
+      while [[ -n $rest ]]; do
+        if [[ $rest == */* ]]; then
+          prefix="$prefix/''${rest%%/*}"
+          rest=''${rest#*/}
+        else
+          prefix="$prefix/$rest"
+          rest=
+        fi
+        if [[ -L "$prefix" ]]; then
+          echo "The backup path $path is a symlink or has a symlink in its path: $prefix." >&2
+          echo "Set the matching option to the real path, or replace the symlink with that path." >&2
+          exit 1
+        fi
+      done
+    }
+  '' + concatMapStrings (path: "check_backup_path ${escapeShellArg path}\n") checkedBackupPaths;
+
   postgresqlBackupDir = config.services.postgresqlBackup.location;
   # File name suffixes used by the NixOS postgresqlBackup module
   postgresqlBackupSuffix = {
@@ -376,6 +417,7 @@ in {
         # A failed dump fails the unit, but only after all other files have been
         # backed up, so that a database problem doesn't block e.g. channel backups.
         preStart = ''
+          ${checkBackupPaths}
           ${optionalString mint.enable ''
             # Also invalidate the previous snapshot if the dump unit cannot
             # start at all (masked, start-limited or failing unit setup).
@@ -393,6 +435,9 @@ in {
               echo "$unit" >> "$RUNTIME_DIRECTORY/failed-dumps"
             fi
           done
+          # A dump or snapshot can create a path that was missing above. Check
+          # again, so a linked parent of that new path fails before duplicity.
+          ${checkBackupPaths}
         '';
         postStart = ''
           if [[ -e $RUNTIME_DIRECTORY/failed-dumps ]]; then

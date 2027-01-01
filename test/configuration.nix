@@ -4912,6 +4912,36 @@ let
         pathDataDir = [ true true ];
       };
     };
+    # A linked path fails the backup only when the root includes it. The wallet
+    # copies are checked with the other staged directories.
+    testBackupsCheckLinkedPaths = let
+      preStart = root: (evaluate {
+        services.backups.enable = true;
+        services.bitcoind.enable = true;
+        services.btcpayserver.enable = true;
+        services.duplicity.root = root;
+      }).systemd.services.duplicity.preStart;
+      checks = root: path: lib.count (line: line == "check_backup_path ${path}") (lib.splitString "\n" (preStart root));
+    in {
+      expr = {
+        # Checked before the dumps and again before duplicity
+        defaultDump = checks "/" "/var/backup/postgresql/btcpaydb.sql.gz";
+        defaultWallet = checks "/" "/var/lib/bitcoind/wallet-backups";
+        defaultData = checks "/" "/var/lib/bitcoind";
+        # A root of /var/lib leaves the dump directory out
+        narrowDump = checks "/var/lib" "/var/backup/postgresql/btcpaydb.sql.gz";
+        narrowData = checks "/var/lib" "/var/lib/bitcoind";
+        narrowRoot = checks "/var/lib" "/var/lib";
+      };
+      expected = {
+        defaultDump = 2;
+        defaultWallet = 2;
+        defaultData = 2;
+        narrowDump = 0;
+        narrowData = 2;
+        narrowRoot = 2;
+      };
+    };
     # The wallets of a remote bitcoind live on the other node
     testBackupsCopyLocalWallets = let
       copiesWallets = module: let
