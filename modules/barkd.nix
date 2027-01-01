@@ -279,6 +279,7 @@ in {
 
     systemd.services.barkd = {
       wantedBy = [ "multi-user.target" ];
+      unitConfig.RequiresMountsFor = [ (nbLib.unitPath cfg.dataDir) ];
       wants = [ "network-online.target" ];
       # Also the Tor SOCKS socket, so this connects to its port only while
       # systemd holds it
