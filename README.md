@@ -136,6 +136,7 @@ NixOS modules ([src](modules/modules.nix))
   * [Unbeholden Wallet](https://github.com/unbeholdendev/unbeholden-wallet): watch-only wallet in the browser that signs on an air-gapped device
   * [electrs](https://github.com/romanz/electrs): Electrum server
   * [Fulcrum](https://github.com/cculianu/Fulcrum): Electrum server (see [the module](modules/fulcrum.nix) for a comparison with electrs)
+  * [rbitcoin](https://github.com/rbitcoin-org/rbitcoin) ([experimental](docs/service/rbitcoin.md)): Bitcoin full node in Rust with a built-in Electrum server, usable as mempool's node instead of bitcoind
   * [BTCPay Server](https://github.com/btcpayserver/btcpayserver)
   * [Bark](https://gitlab.com/ark-bitcoin/bark): wallet daemon with a REST API for [Ark](https://docs.second.tech), off-chain payments with a unilateral on-chain exit ([docs](docs/service/barkd.md))
   * [Bitcoin Hardware Wallet Interface (HWI)](https://github.com/bitcoin-core/HWI)

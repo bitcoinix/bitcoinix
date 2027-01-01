@@ -717,7 +717,7 @@ let
   '';
 
   # Predicates and option types for network addresses, ranges, hosts and ports.
-  inherit (addressTypes) mkAddressType ipAddressBits isIPv4 isIPv6 isIPAddress;
+  inherit (addressTypes) mkAddressType ipAddressBits canonicalIPAddress isIPv4 isIPv6 isIPAddress;
   # Extends `lib.types`, so that `types.port` still works in code under
   # `with config.nix-bitcoin.lib;`, where the innermost `with` wins
   types = lib.types // addressTypes.types;
@@ -730,6 +730,13 @@ let
   # `utils.escapeSystemdExecArg`.
   unitPath = path: ''"${replaceStrings [ "\\" "\"" "%" ] [ "\\\\" "\\\"" "%%" ] path}"'';
 
+  # Directories that other users and services need to reach
+  sharedDirs = [
+    "/" "/boot" "/dev" "/etc" "/home" "/media" "/mnt" "/nix" "/nix/store" "/nix/var" "/opt"
+    "/proc" "/root" "/run" "/srv" "/sys" "/tmp" "/usr" "/var" "/var/cache" "/var/db"
+    "/var/empty" "/var/lib" "/var/lib/private" "/var/log" "/var/spool" "/var/tmp"
+  ];
+
   # The path that the kernel opens for the absolute `path`. The kernel drops
   # empty parts and `.`, applies `..`, and follows the /var/run -> /run link
   # that NixOS always has where the walk reaches it. Other links stay as they are.
@@ -737,7 +744,7 @@ let
     if part == "" || part == "." then dirs
     else if part == ".." then (if dirs == [] then [] else init dirs)
     else let next = dirs ++ [ part ]; in if next == [ "var" "run" ] then [ "run" ] else next
-  ) [] (splitString "/" path));
+  ) [] (splitString "/" (toString path)));
 
   mkCertExtraAltNames = cert:
     builtins.concatStringsSep "," (
