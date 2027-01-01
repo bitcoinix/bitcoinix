@@ -59,6 +59,8 @@ it starts.
   once and keeps it at `rtl-rune` in clightning's network dir. The rune has the comment
   `bitcoinix-rtl`. Each start of RTL revokes all other runes with this comment, for
   example the old rune after an update that changes RTL's methods.
+  The script gives Core Lightning operations 60 seconds in total. If the stored
+  rune is unreadable or isn't a regular file, RTL's start fails before revocation.
 
   To revoke the rune, for example after a leak, run
   `lightning-cli blacklistrune <id> <id>` with the `unique_id` that

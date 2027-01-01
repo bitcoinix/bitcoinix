@@ -237,6 +237,79 @@ let
     ${src}
   ''}";
 
+  # Bash code for root scripts that run commands as users who may be compromised.
+  # It defines `runAs <user> <command>...`, which prints the command's output.
+  # The user can stop the command, or change what it talks to. So root bounds the
+  # size of each output and the time of all calls together, `seconds` from here on.
+  # `task` completes the error message "Timed out ...".
+  runAsBounded = { seconds, task }: let
+    coreutils = "${pkgs.coreutils}/bin";
+    utilLinux = "${pkgs.util-linux}/bin";
+    # clightning's `showrunes` also lists revoked runes, and needs about 12 KiB for
+    # each rune with many methods. Root's bash and jq process 4 MiB in about a second.
+    maxOutputMiB = 4;
+  in ''
+    # Seconds since boot, which don't jump when the wall clock changes
+    read -r up _ < /proc/uptime
+    deadline=$(( ''${up%.*} + ${toString seconds} ))
+    # - The output goes to a file, because a stopped command would hold a pipe open.
+    # - `setpriv` execs the command, so `timeout` watches it directly. `runuser` would
+    #   stay in between, and stop itself when the command is stopped.
+    # - `env -i` keeps the caller's environment from the user.
+    # - `env -C /`, because `find` fails when the user can't access the working directory.
+    # - lightning-cli ignores write errors, so the signal must end it at the size limit.
+    runAs() (
+      user=$1
+      shift
+      gid=$(${coreutils}/id -g "$user") || exit
+      read -r up _ < /proc/uptime || exit
+      remaining=$(( deadline - ''${up%.*} ))
+      status=124
+      if (( remaining > 0 )); then
+        output=$(${coreutils}/mktemp) || exit
+        trap '${coreutils}/rm -f "$output"' EXIT
+        status=0
+        ${coreutils}/timeout -k 2 "$remaining" \
+          ${coreutils}/env -C / -i --default-signal=XFSZ PATH="$PATH" HOME=/var/empty \
+          ${utilLinux}/prlimit --fsize=${toString (maxOutputMiB * 1024 * 1024)} \
+          ${utilLinux}/setpriv --reuid="$user" --regid="$gid" --init-groups \
+          -- "$@" > "$output" || status=$?
+        # With status 1, lightning-cli prints lightningd's error, which the callers show
+        if (( status <= 1 )); then
+          ${coreutils}/cat "$output" || exit
+        fi
+      fi
+      case $status in
+        124|137) echo "Error: Timed out ${task}." >&2 ;;
+        # 128 + SIGXFSZ
+        153) echo "Error: The output of '$1' exceeds ${toString maxOutputMiB} MiB." >&2 ;;
+      esac
+      exit "$status"
+    )
+  '';
+
+  # Bash code for root scripts that copy a credential to a dir of `user`.
+  # The source dir can be writable by the user that owns the source, and the
+  # destination dir by `user`, so either of them could place symlinks there.
+  # So never access paths in these dirs as root:
+  # - Read the source as the user that owns it (`runuser`), into "$tmpFile",
+  #   a file in a fresh dir that only root can write to.
+  # - Install the file to its destination with `installAsUser <dest>`, which
+  #   runs as `user`. This only grants `user` rights it already has.
+  #   `install --compare` doesn't rewrite unchanged files.
+  installAsUser = user: group: ''
+    umask 077
+    tmpDir=$(mktemp -d)
+    trap 'rm -rf "$tmpDir"' EXIT
+    # Let `user` access "$tmpFile" (owned by `user`, mode 600), but not list the dir
+    chmod 711 "$tmpDir"
+    tmpFile=$tmpDir/file
+    installAsUser() {
+      chown ${user}:${group} "$tmpFile"
+      ${pkgs.util-linux}/bin/runuser -u ${user} -- install --compare -m 640 -D "$tmpFile" "$1"
+    }
+  '';
+
   # Bash code for preStart that sets `publicAddress` to the output of the
   # `getPublicAddressCmd` of `service`. `set -e` doesn't catch a failing `$(...)`
   # inside an `echo`, so this runs the command on its own. It also fails when the

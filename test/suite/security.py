@@ -460,7 +460,8 @@ def test_rtl_credentials():
                     f"{as_cln} mv -fT {src}.test {src}")
 
         def run_script():
-            succeed(script)
+            # clightning's user can't access this working directory
+            succeed(f"{as_cln} test ! -x /root", f"cd /root && {script}")
             assert_file_metadata(src, owner=cln["user"], mode="600", file_type="regular file")
             rune = succeed(f"cat {src}").rstrip("\n")
             assert_dest_ok(dest, f"printf 'LIGHTNING_RUNE=\"%s\"\\n' {shlex.quote(rune)}")
@@ -488,11 +489,27 @@ def test_rtl_credentials():
         assert run_script() == rune
         assert_canary_untouched()
 
-        # Each of these gets a new rune, and the start revokes the one before
-        succeed(f"{as_cln} ln -sfn {canary} {src}")
-        previous = run_script()
-        machine.fail(f"grep -q canary {src} {dest}")
+        # A stored rune that can't be read fails the start at once. It must not
+        # count as missing, which would revoke the working rune.
+        saved = f"{src}.saved"
+        succeed(f"{as_cln} mv -T {src} {saved}")
+        for create_src, error in (
+            (f"ln -s {canary} {src}", "is not a regular file"),
+            (f"ln -s {saved} {src}", "is not a regular file"),
+            (f"mkfifo {src}", "is not a regular file"),
+            (f"install -m 000 {saved} {src}", "Permission denied"),
+        ):
+            with machine.nested(f"unreadable rune file: {create_src}"):
+                succeed(f"{as_cln} {create_src}")
+                status, output = machine.execute(f"timeout 30 {script} 2>&1")
+                succeed(f"rm {src}")
+                assert status not in (0, 124) and error in output, (status, output)
+                assert succeed(count_runes) == runes
+                assert not show(rune).get("blacklisted")
         assert_canary_untouched()
+        succeed(f"{as_cln} mv -T {saved} {src}")
+        assert run_script() == rune
+        previous = rune
         foreign = [
             # The admin rune, a rune derived from it and another app's rune.
             # They don't have the marker and must not be revoked.
