@@ -371,8 +371,29 @@ in {
           fi
         else
           seed='${cfg.dataDir}/lnd-seed-mnemonic'
+          graphDir='${cfg.dataDir}/graph/${bitcoind.network}'
+
+          # Like lnd, create missing dirs only accessible to lnd. A dir that lnd
+          # can't access, or a symlink to a missing dir, would hide an existing
+          # wallet or channel data.
+          if ! (umask 077 && mkdir -p '${networkDir}' "$graphDir") ||
+             [[ ! -x '${networkDir}' || ! -x $graphDir ]]; then
+            echo "Error: lnd can't access '${networkDir}' or '$graphDir'." \
+                 "Fix the permissions or the mount." >&2
+            exit 1
+          fi
 
           if [[ ! -e $seed && ! -L $seed ]]; then
+            # Channel data of a lost wallet: a wallet from a new seed can't use it
+            for channelData in "$graphDir"/channel.{db,sqlite} '${networkDir}/channel.backup'; do
+              if [[ -e $channelData || -L $channelData ]]; then
+                echo "Error: lnd has no wallet and no seed, but '$channelData' exists." \
+                     "A new wallet can't use it. To recover the channels or start anew," \
+                     "see docs/upgrading/0.2.3.md." >&2
+                exit 1
+              fi
+            done
+
             echo "Create lnd seed"
             seedTmp=$(mktemp -- "$seed.XXXXXX")
             if ! ${lndinit} gen-seed > "$seedTmp"; then
@@ -396,8 +417,6 @@ in {
           echo "Create lnd wallet"
           # Create the wallet in a temp dir and move it into place after success.
           # A partial wallet.db would skip wallet creation on every later start.
-          # Like lndinit, create missing parent dirs only accessible to lnd.
-          (umask 077 && mkdir -p '${networkDir}')
           walletTmp=$(mktemp -d -- '${networkDir}/wallet-init.XXXXXX')
           if ! ${lndinit} -v init-wallet \
                --network=${bitcoind.network} \

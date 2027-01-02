@@ -36,9 +36,12 @@ each peer to force close its channel, so they need the peer to be reachable. The
 get back settled funds, but not funds in pending payments.
 
 - lnd: the seed `/var/lib/lnd/lnd-seed-mnemonic` and the static channel backup
-  `/var/lib/lnd/chain/bitcoin/mainnet/channel.backup`.
+  `/var/lib/lnd/chain/bitcoin/mainnet/channel.backup` (`regtest` instead of `mainnet`
+  on regtest).
   Restore the seed on a node where lnd hasn't created a wallet yet, and bitcoinix
-  creates the wallet from it. Keep the restored `channel.backup` outside lnd's data
+  creates the wallet from it. Without a wallet and a seed, lnd doesn't start while its
+  data directory has a `channel.backup`, `channel.db` or `channel.sqlite`, because a new
+  wallet can't use them. Keep the restored `channel.backup` outside lnd's data
   directory, because lnd replaces its own copy with the channels it knows. Then run
   `lncli restorechanbackup --multi_file <path to channel.backup>`. See lnd's
   [recovery guide](https://github.com/lightningnetwork/lnd/blob/master/docs/recovery.md),

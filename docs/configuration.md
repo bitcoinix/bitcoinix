@@ -362,7 +362,7 @@ Some services require extra steps:
 
   Copy your wallet password to `$secretsDir/lnd-wallet-password` (See: [Secrets dir](#secrets-dir)).
 
-  When lnd on the bitcoinix node starts without a wallet, as after the first deploy, it
+  When lnd on the bitcoinix node starts with an empty data dir, as after the first deploy, it
   creates a new wallet and writes its seed to `lnd-seed-mnemonic` in its data dir
   (`/var/lib/lnd` by default). This seed can't recover your migrated wallet. `rsync -a`
   keeps files that the old data dir doesn't have, so the file would stay. Before you copy

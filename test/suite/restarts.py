@@ -252,6 +252,36 @@ def test_lnd_wallet_init():
         assert succeed(state) == before
     succeed(f"rm {wallet} {seed}")
 
+    # Channel data without a wallet and a seed belongs to a lost wallet, so no new
+    # seed is created
+    channel_files = [
+        f"{data['graphDir']}/channel.db",
+        f"{data['graphDir']}/channel.sqlite",
+        f"{network_dir}/channel.backup",
+    ]
+    # A missing mount or wrong permissions must not hide them
+    graph_dir = data["graphDir"]
+    succeed(f"runuser -u {user} -- mkdir -p {graph_dir}")
+    for path, hide, restore in [
+        (graph_dir, "rmdir {0} && ln -s missing {0}", "rm {0} && runuser -u {1} -- mkdir {0}"),
+        (graph_dir, "chown root: {0} && chmod 700 {0}", "chown {1}: {0}"),
+        (network_dir, "chown root: {0} && chmod 700 {0}", "chown {1}: {0}"),
+    ]:
+        succeed(hide.format(path))
+        status, out = machine.execute(f"{pre_start} 2>&1")
+        assert status != 0 and "lnd can't access" in out, out
+        succeed(f"[[ ! -e {seed} && ! -e {wallet} ]]", restore.format(path, user))
+
+    for channel_data in channel_files:
+        succeed(f"runuser -u {user} -- sh -c 'echo data > {channel_data}'")
+        status, out = machine.execute(f"{pre_start} 2>&1")
+        assert status != 0 and f"no wallet and no seed, but '{channel_data}' exists" in out, out
+        succeed(
+            f"[[ ! -e {seed} && ! -e {wallet} && $(cat {channel_data}) == data ]]",
+            no_wallet_tmp,
+            f"rm {channel_data}",
+        )
+
     # An empty seed, left by a failed `lndinit gen-seed` of an earlier version
     succeed(f"runuser -u {user} -- install -m 400 /dev/null {seed}")
     status, out = machine.execute(f"{pre_start} 2>&1")
@@ -271,14 +301,19 @@ def test_lnd_wallet_init():
     assert_file_metadata(seed, owner=user, mode="400", file_type="regular file")
     seed_hash = succeed(f"sha256sum {seed}")
 
-    # The next start keeps the seed and creates the wallet
+    # The next start keeps the seed and creates the wallet, also next to channel
+    # data, as in a restore
     succeed(
         f"cat /root/lnd-wallet-password.orig > {password}",
         "rm /root/lnd-wallet-password.orig",
     )
-    start_lnd()
+    all_channel_files = " ".join(channel_files)
+    succeed(f"echo data | runuser -u {user} -- tee {all_channel_files}", pre_start)
     assert succeed(f"sha256sum {seed}") == seed_hash
-    succeed(f"[[ -s {network_dir}/wallet.db ]]", no_wallet_tmp)
+    succeed(f"[[ -s {wallet} ]]", no_wallet_tmp)
+    assert succeed(f"cat {all_channel_files}").split() == ["data"] * len(channel_files)
+    succeed(f"rm {all_channel_files}")
+    start_lnd()
 
     succeed("systemctl stop lnd", f"rm -rf {data_dir}", f"mv {data_dir}.orig {data_dir}")
     start_lnd()
